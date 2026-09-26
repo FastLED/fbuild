@@ -14,10 +14,11 @@ class EnforcePlatformBoundaryTests(unittest.TestCase):
         cls.observed = boundary.rows_from_findings(boundary.research.inventory())
 
     def test_committed_exact_occurrence_ledger_matches_whole_tree(self) -> None:
-        # Executable image hashing adds four target-OS gates in `health.rs`
-        # and seven Unix gates in `executable_hash.rs` to the previous 14
-        # rows. Its filesystem identity lives behind the platform facade.
-        self.assertEqual(len(self.expected), 25)
+        # Keep the row count explicit so additions to host mechanics require
+        # a deliberate inventory update. The merged serial PTY and daemon
+        # changes bring the total to 42 after moving executable metadata
+        # identity behind the platform boundary.
+        self.assertEqual(len(self.expected), 42)
         self.assertFalse(boundary.validate_ledger(self.expected))
         self.assertFalse(boundary.compare(self.expected, self.observed))
 
