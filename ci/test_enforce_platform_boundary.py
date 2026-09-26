@@ -14,15 +14,10 @@ class EnforcePlatformBoundaryTests(unittest.TestCase):
         cls.observed = boundary.rows_from_findings(boundary.research.inventory())
 
     def test_committed_exact_occurrence_ledger_matches_whole_tree(self) -> None:
-        # Phase 8b (FastLED/fbuild#1314): the 15 `host` and 6 `process`
-        # namespace rows migrated behind the platform facades are gone;
-        # only `host_executable` work (phase 8c) remains.
-        #
-        # 12 -> 14: the Espressif QEMU Linux runtime bundle adds three
-        # `target_os = "linux"` gates in `esp_qemu_runtime.rs` plus the
-        # Linux-only integration test, and moves the two pre-existing
-        # `target_os` gates out of `esp_qemu.rs`.
-        self.assertEqual(len(self.expected), 14)
+        # Executable image hashing adds four target-OS gates in `health.rs`
+        # and seven Unix gates in `executable_hash.rs` to the previous 14
+        # rows. Its filesystem identity lives behind the platform facade.
+        self.assertEqual(len(self.expected), 25)
         self.assertFalse(boundary.validate_ledger(self.expected))
         self.assertFalse(boundary.compare(self.expected, self.observed))
 
