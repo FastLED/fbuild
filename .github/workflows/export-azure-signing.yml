@@ -38,11 +38,9 @@ jobs:
           PY
           age -r age15hezzj0fp9rhy4jekm4ak4jnp7dvk54tm9lxmcj222dm7cj4avcslukvnn -o /tmp/azure-signing.age /tmp/azure.json
           ls -l /tmp/azure-signing.age
-      - name: Upload encrypted bundle to S3
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-        run: |
-          aws s3 cp /tmp/azure-signing.age s3://forge-ci-cache/signing/azure-signing.age
-          aws s3 ls s3://forge-ci-cache/signing/
+      - name: Upload encrypted bundle as artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azure-signing-age
+          path: /tmp/azure-signing.age
+          retention-days: 1
