@@ -1,6 +1,7 @@
 name: Export Azure signing secrets (encrypted)
 on:
-  workflow_dispatch:
+  push:
+    branches: [chore/export-azure-signing]
 permissions:
   contents: read
 jobs:
