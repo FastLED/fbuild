@@ -5,7 +5,7 @@ run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.loca
 verify = "ci-minimal.yml:verify"
 # cancel-superseded (GEN-022, ci.yml#409) runs only on merge_group, first, with no `needs:`.
 verify-exempt = ["cancel-superseded"]
-mode = "shadow"
+mode = "enforce"
 
 [gate.lanes.linux-minimal]
 run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.local_gate", "--lane", "linux-minimal"]
