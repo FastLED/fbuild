@@ -45,8 +45,12 @@ all-jobs = true
 event = "workflow_dispatch"
 inputs = { glibc_floor = "false" }
 
+# This lane is replay-qualified: ci-lint checks the act step records below, so
+# it keeps bosn's container replay. `./push` (prooft) runs the same dylint.yml
+# steps natively on the host instead -- `ci.local_gate --lane dylint` without
+# `--via-bosn` -- which reuses the host's warm soldr caches.
 [gate.lanes.dylint]
-run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.local_gate", "--lane", "dylint"]
+run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.local_gate", "--lane", "dylint", "--via-bosn"]
 tools = ["bosn", "uv"]
 
 [[gate.replay.jobs]]

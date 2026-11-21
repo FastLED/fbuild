@@ -79,6 +79,10 @@ tests = ["ci/test_workflow_concurrency.py"]
 [scripts.check_workspace_crates]
 tests = ["ci/test_crate_guard_parity.py"]
 
+[scripts.dylint_steps]
+# dylint.yml's step bodies, shared with the native local Dylint lane.
+tests = ["ci/test_local_dylint_gate.py"]
+
 [scripts.enforce_platform_boundary]
 tests = ["ci/test_enforce_platform_boundary.py"]
 

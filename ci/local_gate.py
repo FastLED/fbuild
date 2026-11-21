@@ -1,4 +1,7 @@
-"""Replay the selected Ubuntu or Dylint workflow through act2.
+"""Replay the selected Ubuntu workflow through act2; prove Dylint natively.
+
+The Dylint lane runs dylint.yml's steps on this host (``ci.local_dylint_gate``);
+``--via-bosn`` replays it through act2 like the Ubuntu lane.
 
 This proof covers native Linux x64 only. Board builds, extended/full mode and
 the other native hosts retain their remote validation.
@@ -42,7 +45,9 @@ class RunSelection:
     skipped_jobs: frozenset[str] = frozenset()
 
 
-UBUNTU_SELECTION = RunSelection(WORKFLOW, None, "workflow_dispatch", REQUIRED_JOBS, frozenset({"glibc-floor"}))
+UBUNTU_SELECTION = RunSelection(
+    WORKFLOW, None, "workflow_dispatch", REQUIRED_JOBS, frozenset({"glibc-floor"})
+)
 
 
 def wire_string(raw: dict[str, JsonValue], key: str) -> str:
@@ -192,10 +197,7 @@ def verify_run(
             raise ValueError(f"event-excluded job {job_id} did not skip")
     if any(
         job.status != "completed"
-        or (
-            job.conclusion != "success"
-            and job.job_id not in selection.skipped_jobs
-        )
+        or (job.conclusion != "success" and job.job_id not in selection.skipped_jobs)
         for job in proof.jobs
     ):
         raise ValueError("selected job evidence includes a non-successful job")
@@ -263,7 +265,12 @@ def load_aware_test_threads(cpus: int, load: float) -> int:
 def replay_concurrency() -> list[str]:
     threads = load_aware_test_threads(len(os.sched_getaffinity(0)), os.getloadavg()[0])
     print(f"Local replay concurrency: {threads} jobs and test threads", flush=True)
-    return ["--env", f"CARGO_BUILD_JOBS={threads}", "--env", f"RUST_TEST_THREADS={threads}"]
+    return [
+        "--env",
+        f"CARGO_BUILD_JOBS={threads}",
+        "--env",
+        f"RUST_TEST_THREADS={threads}",
+    ]
 
 
 def run_ubuntu(sha: str) -> None:
@@ -327,10 +334,28 @@ def validate_ci_scripts() -> None:
     )
 
 
+def require_linux_x64(*, docker: bool) -> None:
+    if platform.system() != "Linux" or platform.machine().lower() not in {
+        "x86_64",
+        "amd64",
+    }:
+        raise ValueError("Linux x64 tests require a native Linux x64 host")
+    if docker:
+        daemon = output(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"])
+        if daemon.strip().lower() not in {"linux/x86_64", "linux/amd64"}:
+            raise ValueError("Linux x64 tests require a native Linux x64 Docker daemon")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lane", choices=("linux-minimal", "dylint", "lint"))
-    lane = parser.parse_args().lane
+    parser.add_argument(
+        "--via-bosn",
+        action="store_true",
+        help="replay dylint.yml in bosn's act container instead of natively on this host",
+    )
+    args = parser.parse_args()
+    lane = args.lane
     if (
         output(["git", "symbolic-ref", "refs/remotes/origin/HEAD"]).strip()
         != "refs/remotes/origin/main"
@@ -340,20 +365,15 @@ def main() -> None:
         raise ValueError("commit the worktree before running the local gate")
     if lane is None:
         validate_ci_scripts()
-    daemon = output(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"])
-    if (
-        platform.system() != "Linux"
-        or platform.machine().lower() not in {"x86_64", "amd64"}
-        or daemon.strip().lower() not in {"linux/x86_64", "linux/amd64"}
-    ):
-        raise ValueError("Linux x64 tests require a native Linux x64 host and daemon")
+    # The host Dylint lane runs natively; only a bosn replay needs Docker.
+    require_linux_x64(docker=lane != "dylint" or args.via_bosn)
     sha = output(["git", "rev-parse", "HEAD"]).strip()
     if lane in (None, "linux-minimal"):
         run_ubuntu(sha)
     from ci.local_dylint_gate import run_dylint
 
     if lane in (None, "dylint"):
-        run_dylint(ROOT, sha)
+        run_dylint(ROOT, sha, via_bosn=args.via_bosn)
     from ci.local_lint_gate import run_lint
 
     # Opt-in for now: the cold run is expensive, and GATE-007's cache key only

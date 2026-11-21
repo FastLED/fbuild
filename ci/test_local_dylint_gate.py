@@ -1,12 +1,28 @@
 """The local Dylint lane proves every job of the workflow PRs actually run."""
 
 import copy
+import os
+import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from ci.local_dylint_gate import REQUIRED_STEPS, SELECTION, verify_dylint
+from ci import dylint_steps, local_dylint_gate
+from ci.local_dylint_gate import (
+    REQUIRED_STEPS,
+    SELECTION,
+    HostStep,
+    StepAction,
+    execute_host_steps,
+    host_proof,
+    verify_dylint,
+    verify_host_dylint,
+)
 from ci.local_gate import JsonValue
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def completed_record() -> dict[str, JsonValue]:
@@ -81,11 +97,15 @@ class DylintSelectionTests(unittest.TestCase):
             if item["lane"] == "dylint"
         ]
         self.assertEqual(len(selected), 1)
-        self.assertEqual(".github/workflows/" + selected[0]["workflow"], SELECTION.workflow)
+        self.assertEqual(
+            ".github/workflows/" + selected[0]["workflow"], SELECTION.workflow
+        )
         self.assertIsNone(SELECTION.job)
         self.assertTrue(selected[0]["all-jobs"])
         self.assertEqual(selected[0]["event"], SELECTION.event)
-        self.assertEqual(frozenset({"policy", "dylint", "gate"}), SELECTION.required_jobs)
+        self.assertEqual(
+            frozenset({"policy", "dylint", "gate"}), SELECTION.required_jobs
+        )
 
 
 class DylintProofTests(unittest.TestCase):
@@ -140,7 +160,9 @@ class DylintProofTests(unittest.TestCase):
         jobs = groups[0]["jobs"]
         assert isinstance(jobs, list)
         janitor = next(
-            job for job in jobs if isinstance(job, dict) and job["job_id"] == "queue-cache-janitor"
+            job
+            for job in jobs
+            if isinstance(job, dict) and job["job_id"] == "queue-cache-janitor"
         )
         janitor["conclusion"] = "success"
         with self.assertRaises(ValueError):
@@ -170,6 +192,162 @@ class DylintProofTests(unittest.TestCase):
         job["sections"].append(copy.deepcopy(job["sections"][0]))
         with self.assertRaises(ValueError):
             verify_dylint(raw, Path("/repo"), "a" * 40)
+
+
+def passing(env: dict[str, str]) -> None:
+    del env
+
+
+def failing(env: dict[str, str]) -> None:
+    del env
+    raise subprocess.CalledProcessError(1, ["soldr", "dylint"])
+
+
+def host_steps(
+    action: StepAction = passing, failing_name: str = ""
+) -> tuple[HostStep, ...]:
+    return tuple(
+        HostStep(step.job, step.name, failing if step.name == failing_name else action)
+        for step in local_dylint_gate.host_steps(Path("/repo"))
+    )
+
+
+def host_record(failing_name: str = "") -> dict[str, JsonValue]:
+    proofs = execute_host_steps(host_steps(failing_name=failing_name), {})
+    return host_proof(Path("/repo"), "a" * 40, None, proofs)
+
+
+class HostDylintTests(unittest.TestCase):
+    """The default lane runs dylint.yml's steps natively, not in an act container."""
+
+    def test_host_steps_cover_every_required_workflow_step_in_order(self) -> None:
+        workflow = (ROOT / SELECTION.workflow).read_text(encoding="utf-8")
+        steps = local_dylint_gate.host_steps(ROOT)
+        for required in REQUIRED_STEPS:
+            names = [step.name for step in steps if step.job == required.job]
+            self.assertEqual(list(required.names), names)
+            for name in names:
+                self.assertTrue(f"- name: {name}\n" in workflow, name)
+
+    def test_workflow_runs_the_shared_step_module(self) -> None:
+        """dylint.yml and the host gate run one implementation of the heavy steps."""
+        workflow = (ROOT / SELECTION.workflow).read_text(encoding="utf-8")
+        for step in ("fmt", "test-libraries", "workspace"):
+            self.assertTrue(f"python -m ci.dylint_steps {step}" in workflow, step)
+
+    def test_successful_host_run_proves_the_lane(self) -> None:
+        verify_host_dylint(host_record(), Path("/repo"), "a" * 40)
+
+    def test_failed_step_stops_the_run_and_cannot_prove_the_lane(self) -> None:
+        proofs = execute_host_steps(
+            host_steps(failing_name="Test Dylint libraries"), {}
+        )
+        verdicts = {proof.name: proof.conclusion for proof in proofs}
+        self.assertEqual("failure", verdicts["Test Dylint libraries"])
+        self.assertEqual("skipped", verdicts["Run dylint over workspace"])
+        self.assertEqual("skipped", verdicts["Require successful Dylint jobs"])
+        with self.assertRaises(ValueError):
+            verify_host_dylint(
+                host_proof(Path("/repo"), "a" * 40, None, proofs),
+                Path("/repo"),
+                "a" * 40,
+            )
+
+    def test_other_source_dirty_tree_or_bosn_record_cannot_prove_the_lane(self) -> None:
+        changes: tuple[dict[str, JsonValue], ...] = (
+            {"sha": "b" * 40},
+            {"workspace": "/elsewhere"},
+            {"dirty": " M crates/x.rs"},
+            {"engine": "act"},
+            {"inputs": {"all_targets": "false"}},
+            {"workflow": ".github/workflows/ci-minimal.yml"},
+        )
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify_host_dylint({**host_record(), **change}, Path("/repo"), "a" * 40)
+
+    def test_prepare_exports_the_tools_and_a_gate_owned_driver_dir(self) -> None:
+        env: dict[str, str] = {"PATH": "/usr/bin"}
+        with mock.patch.object(
+            dylint_steps, "prepare", return_value=["/t/a", "/t/b"]
+        ) as prepare:
+            local_dylint_gate.prepare_host(env, Path("/repo"))
+        self.assertEqual("/repo/target/dylint-gate/drivers", env["DYLINT_DRIVER_PATH"])
+        self.assertEqual(f"/t/a{os.pathsep}/t/b{os.pathsep}/usr/bin", env["PATH"])
+        self.assertEqual(
+            "/repo/target/dylint-gate/drivers",
+            prepare.call_args.args[0]["DYLINT_DRIVER_PATH"],
+        )
+
+
+class DylintStepTests(unittest.TestCase):
+    """The shared step bodies keep the workflow's target and package selection."""
+
+    def test_baseline_packages_are_derived_and_parse_regressions_fail(self) -> None:
+        baseline = "# header\ncrates/fbuild-serial/src/a.rs\tx\ncrates/fbuild-core/src/b.rs\ty\ncrates/fbuild-core/c.rs\tz\n"
+        self.assertEqual(
+            ["fbuild-core", "fbuild-serial"], dylint_steps.platform_packages(baseline)
+        )
+        self.assertEqual([], dylint_steps.platform_packages("# only a header\n"))
+        with self.assertRaises(SystemExit):
+            dylint_steps.platform_packages("src/lib.rs\tx\n")
+
+    def test_target_selection_matches_the_workflow_inputs(self) -> None:
+        shipping = dylint_steps.shipping_targets(ROOT)
+        self.assertIn(dylint_steps.HOST, shipping)
+        self.assertEqual(
+            shipping, dylint_steps.workspace_targets(True, False, [], ROOT)
+        )
+        self.assertEqual(
+            [dylint_steps.HOST, "x86_64-pc-windows-msvc", "x86_64-apple-darwin"],
+            dylint_steps.workspace_targets(False, True, ["fbuild-core"], ROOT),
+        )
+        self.assertEqual(
+            [dylint_steps.HOST], dylint_steps.workspace_targets(False, True, [], ROOT)
+        )
+        self.assertEqual(
+            [dylint_steps.HOST],
+            dylint_steps.workspace_targets(False, False, ["x"], ROOT),
+        )
+
+    def test_cross_passes_scope_packages_and_pyo3_like_the_workflow(self) -> None:
+        argv, env = dylint_steps.dylint_pass(
+            "x86_64-apple-darwin", True, ["fbuild-core"]
+        )
+        self.assertIn("--workspace", argv)
+        self.assertEqual({"PYO3_CROSS": "1", "PYO3_CROSS_PYTHON_VERSION": "3.10"}, env)
+        argv, env = dylint_steps.dylint_pass(
+            "x86_64-apple-darwin", False, ["fbuild-core"]
+        )
+        self.assertEqual(["--package", "fbuild-core"], argv[4:6])
+        self.assertEqual({}, env)
+        argv, env = dylint_steps.dylint_pass(dylint_steps.HOST, True, ["fbuild-core"])
+        self.assertEqual(
+            [
+                "soldr",
+                "dylint",
+                "--all",
+                "--",
+                "--workspace",
+                "--all-targets",
+                "--target",
+                dylint_steps.HOST,
+            ],
+            argv,
+        )
+        self.assertEqual({}, env)
+
+    def test_lint_manifests_match_the_workflow_find(self) -> None:
+        manifests = dylint_steps.lint_manifests(ROOT)
+        self.assertEqual(sorted(manifests), manifests)
+        self.assertTrue(manifests)
+        self.assertTrue(all(len(Path(item).parts) == 3 for item in manifests))
+
+    def test_fetch_never_shallows_a_full_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            subprocess.run(["git", "init", "-q", temp], check=True)
+            argv = dylint_steps.fetch_main(dict(os.environ), Path(temp))
+        self.assertEqual(["git", "fetch", "--no-tags", "origin", "main"], argv)
 
 
 if __name__ == "__main__":

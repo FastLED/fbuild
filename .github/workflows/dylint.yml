@@ -170,11 +170,7 @@ jobs:
       - name: Install rustfmt for the Dylint toolchain
         run: soldr rustup component add --toolchain nightly-2026-08-15 rustfmt
       - name: Check Dylint library formatting
-        run: |
-          while IFS= read -r manifest; do
-            RUSTUP_TOOLCHAIN=nightly-2026-08-15 \
-              soldr cargo fmt --manifest-path "$manifest" --all -- --check
-          done < <(find dylints -mindepth 2 -maxdepth 2 -name Cargo.toml | sort)
+        run: uv run --no-project python -m ci.dylint_steps fmt
       - name: Test Dylint libraries
         # UI fixtures execute on the Linux host; workspace checks below use
         # the same host lint libraries against each platform target.
@@ -188,32 +184,11 @@ jobs:
             echo "Dylint sources unchanged; skipping library UI fixtures"
             exit 0
           fi
-          # UI fixtures launch nested Cargo. Keep the rustup proxy visible so
-          # it can select each lint's pinned nightly.
-          CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          CARGO_BIN="${CARGO_HOME}/bin"
-          export PATH="${CARGO_BIN}:${PATH}"
-          export CARGO_TARGET_DIR="$PWD/target/dylint-tests"
-          # UI fixtures invoke Cargo outside soldr's Dylint front door.
-          # Reuse the verified driver path exported by setup-soldr's Dylint
-          # mode; it owns the driver cache outside SOLDR_CACHE_DIR.
-          : "${DYLINT_DRIVER_PATH:?}"
-          # Dylint's UI runner asks for the short nightly directory; Soldr
-          # 0.9.47+ stages the verified driver under both names.
-          host="$(RUSTUP_TOOLCHAIN=nightly-2026-08-15 soldr rustc -vV | sed -n 's/^host: //p')"
-          short="nightly-2026-08-15"
-          qualified="${short}-${host}"
-          test -f "$DYLINT_DRIVER_PATH/$qualified/dylint-driver"
-          test -f "$DYLINT_DRIVER_PATH/$short/dylint-driver"
-          test -d "${RUSTUP_HOME:?}/toolchains/$qualified"
-          # The driver reads RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN
-          # literally. Cargo's short nightly tag must resolve to the same
-          # installed sysroot while keeping the lint library's short tag.
-          ln -sfnT "$qualified" "$RUSTUP_HOME/toolchains/$short"
-          while IFS= read -r manifest; do
-            RUSTUP_TOOLCHAIN=nightly-2026-08-15 \
-              soldr cargo test --manifest-path "$manifest"
-          done < <(find dylints -mindepth 2 -maxdepth 2 -name Cargo.toml | sort)
+          # UI fixtures launch nested Cargo outside soldr's Dylint front door;
+          # ci/dylint_steps.py stages the rustup proxy, the verified driver
+          # (DYLINT_DRIVER_PATH, exported by setup-soldr) and the short nightly
+          # toolchain name. The local gate runs the same function natively.
+          uv run --no-project python -m ci.dylint_steps test-libraries
       - name: Run dylint over workspace
         env:
           ALL_TARGETS: ${{ inputs.all_targets }}
@@ -224,64 +199,11 @@ jobs:
           # leaves no TSVs, failing the release's full validation.
           SOLDR_VERDICTS: "off"
         run: |
-          status=0
-          # The Linux pass covers the whole workspace. Cross-target passes
-          # need only crates with target-specific source in the checked-in
-          # boundary baseline; deriving this list makes new platform code
-          # enter the cross-target check when its ledger is updated.
-          #
-          # An EMPTY baseline is phase 9's terminal state and is legitimate:
-          # no crate carries target-specific source any more, so there is
-          # nothing a cross-target pass could police. The row count is what
-          # tells an empty ledger apart from a parse regression, so a
-          # non-empty ledger must still yield packages.
-          baseline_rows="$(awk -F '\t' '!/^#/ && NF { n++ } END { print n+0 }' \
-            dylints/enforce_platform_boundary/src/baseline.txt)"
-          mapfile -t platform_packages < <(
-            awk -F '\t' '!/^#/ && $1 ~ /^crates\// { split($1, parts, "/"); print parts[2] }' \
-              dylints/enforce_platform_boundary/src/baseline.txt | sort -u
-          )
-          if test "$baseline_rows" -gt 0; then
-            # Every data row must name a crate package, and the derived list
-            # must be non-empty, or the filter above has stopped matching.
-            test "$(awk -F '\t' '!/^#/ && NF && $1 !~ /^crates\// { n++ } END { print n+0 }' \
-              dylints/enforce_platform_boundary/src/baseline.txt)" -eq 0
-            test "${#platform_packages[@]}" -gt 0
-          else
-            echo "platform-boundary baseline is empty: no cross-target passes needed"
-          fi
-          targets=(x86_64-unknown-linux-gnu)
-          if test "$ALL_TARGETS" = true; then
-            shipping_targets="$(uv run --no-project python -c 'import tomllib; print(*tomllib.load(open("Cargo.toml", "rb"))["workspace"]["metadata"]["soldr"]["targets"], sep="\n")')"
-            mapfile -t targets <<< "$shipping_targets"
-          elif test "$FULL_TARGETS" = true && test "${#platform_packages[@]}" -gt 0; then
-            targets+=(x86_64-pc-windows-msvc x86_64-apple-darwin)
-          fi
-          for triple in "${targets[@]}"; do
-            cross_env=()
-            if test "$ALL_TARGETS" = true && test "$triple" != x86_64-unknown-linux-gnu; then
-              cross_env=(PYO3_CROSS=1 PYO3_CROSS_PYTHON_VERSION=3.10)
-            fi
-            if test "$ALL_TARGETS" = true || test "$triple" = x86_64-unknown-linux-gnu; then
-              package_args=(--workspace)
-            else
-              package_args=()
-              for package in "${platform_packages[@]}"; do
-                package_args+=(--package "$package")
-              done
-            fi
-            observed="$PWD/target/platform-boundary-dylint-observed-$triple.tsv"
-            export FBUILD_PLATFORM_BOUNDARY_OBSERVED="$observed"
-            rm -f "$observed"
-            if ! env -u RUSTUP_TOOLCHAIN "${cross_env[@]}" soldr dylint --all -- "${package_args[@]}" --all-targets --target "$triple"; then
-              status=1
-              continue
-            fi
-            if ! uv run --no-project python ci/enforce_platform_boundary.py --dylint-observed "$observed" --print-totals; then
-              status=1
-            fi
-          done
-          test "$status" -eq 0
+          # Target and package selection, the cross-target PyO3 settings and the
+          # platform-boundary observation checks live in ci/dylint_steps.py, which
+          # the local gate also runs natively so the two cannot drift.
+          uv run --no-project python -m ci.dylint_steps workspace \
+            --all-targets "$ALL_TARGETS" --full-targets "$FULL_TARGETS"
           # Soldr's successful marker uses a host-qualified nightly, while
           # setup-soldr expects the same compiler identity with a short name.
           # Check all fields before letting the action cache these outputs.

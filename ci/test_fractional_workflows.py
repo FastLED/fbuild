@@ -16,7 +16,10 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 
 
 def _capable(grant, requested):
-    return all(LEVELS[level] <= LEVELS[grant.get(scope, "none")] for scope, level in requested.items())
+    return all(
+        LEVELS[level] <= LEVELS[grant.get(scope, "none")]
+        for scope, level in requested.items()
+    )
 
 
 def _callee_name(workflows, job):
@@ -49,7 +52,9 @@ def called_workflow_failures(workflows):
         for job_name, job in (workflow.get("jobs") or {}).items():
             requested = job.get("permissions") or {}
             if requested and not _capable(grant, requested):
-                failures.append(f"{name}:{job_name} requests {requested}; caller grants {grant}")
+                failures.append(
+                    f"{name}:{job_name} requests {requested}; caller grants {grant}"
+                )
             nested = _callee_name(workflows, job)
             if nested:
                 visit(nested, requested or declared or grant, seen | {name})
@@ -66,35 +71,55 @@ def called_workflow_failures(workflows):
 class FractionalWorkflowTests(unittest.TestCase):
     def test_windows_checks_real_modern_esptool_source_install(self):
         job = self.load("check-windows.yml")["jobs"]["check"]
-        smoke = next(step for step in job["steps"] if step.get("id") == "modern-esptool")
+        smoke = next(
+            step for step in job["steps"] if step.get("id") == "modern-esptool"
+        )
         self.assertEqual("windows-latest", job["runs-on"])
         self.assertEqual("pwsh", smoke["shell"])
         self.assertNotIn("if", smoke)
         self.assertFalse(smoke.get("continue-on-error", False))
         script = smoke["run"]
         for contract in (
-            "$env:RUNNER_TEMP", "[guid]::NewGuid()", "$env:FBUILD_CACHE_DIR",
+            "$env:RUNNER_TEMP",
+            "[guid]::NewGuid()",
+            "$env:FBUILD_CACHE_DIR",
             'SetEnvironmentVariable("FBUILD_ESPTOOL_PATH", $null, "Process")',
             "https://github.com/pioarduino/platform-espressif32/releases/download/55.03.35/platform-espressif32.zip",
-            "board = esp32-c6-devkitc-1", "framework = arduino",
+            "board = esp32-c6-devkitc-1",
+            "framework = arduino",
             "soldr cargo run -p fbuild-cli --bin fbuild -- install",
-            "--check --json", "$LASTEXITCODE -ne 0", "ConvertFrom-Json",
-            'name -eq "tool-esptoolpy"', 'version -ne "5.1.0"',
-            'status -ne "fetched"', 'status -ne "present"',
+            "--check --json",
+            "$LASTEXITCODE -ne 0",
+            "ConvertFrom-Json",
+            'name -eq "tool-esptoolpy"',
+            'version -ne "5.1.0"',
+            'status -ne "fetched"',
+            'status -ne "present"',
             "https://github.com/pioarduino/esptool/releases/download/v5.1.0/esptool.zip",
-            'Test-Path -LiteralPath $coldTool.install_path -PathType Leaf',
-            '$warmTool.install_path -ne $coldTool.install_path',
+            "Test-Path -LiteralPath $coldTool.install_path -PathType Leaf",
+            "$warmTool.install_path -ne $coldTool.install_path",
         ):
             self.assertIn(contract, script)
-        self.assertEqual(2, script.count("soldr cargo run -p fbuild-cli --bin fbuild -- install"))
+        self.assertEqual(
+            2, script.count("soldr cargo run -p fbuild-cli --bin fbuild -- install")
+        )
         self.assertEqual(2, script.count("$LASTEXITCODE -ne 0"))
 
     def test_macos_lipo_places_input_before_variadic_architectures(self):
         job = self.load("release-auto.yml")["jobs"]["macos-release-smoke"]
-        script = next(step["run"] for step in job["steps"] if "lipo " in step.get("run", ""))
-        commands = [shlex.split(line) for line in script.splitlines() if line.strip().startswith("lipo ")]
+        script = next(
+            step["run"] for step in job["steps"] if "lipo " in step.get("run", "")
+        )
+        commands = [
+            shlex.split(line)
+            for line in script.splitlines()
+            if line.strip().startswith("lipo ")
+        ]
         self.assertEqual(2, len(commands))
-        self.assertEqual({"$extension", ".wheel-smoke/bin/fbuild"}, {command[1] for command in commands})
+        self.assertEqual(
+            {"$extension", ".wheel-smoke/bin/fbuild"},
+            {command[1] for command in commands},
+        )
         for command in commands:
             # Apple's -verify_arch consumes every remaining argument as an
             # architecture; putting the input last makes its path an arch.
@@ -108,21 +133,36 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual("pwsh", smoke["shell"])
         self.assertNotIn("if", smoke)
         self.assertFalse(smoke.get("continue-on-error", False))
-        self.assertTrue(any("astral-sh/setup-uv@" in step.get("uses", "") for step in steps[:steps.index(smoke)]))
+        self.assertTrue(
+            any(
+                "astral-sh/setup-uv@" in step.get("uses", "")
+                for step in steps[: steps.index(smoke)]
+            )
+        )
         script = smoke["run"]
         for contract in (
-            "$env:RUNNER_TEMP", "[guid]::NewGuid()", "$env:FBUILD_CACHE_DIR",
+            "$env:RUNNER_TEMP",
+            "[guid]::NewGuid()",
+            "$env:FBUILD_CACHE_DIR",
             'SetEnvironmentVariable("FBUILD_ESPTOOL_PATH", $null, "Process")',
-            "platform = espressif32@4.4.0", "board = esp32dev", "framework = arduino",
+            "platform = espressif32@4.4.0",
+            "board = esp32dev",
+            "framework = arduino",
             "soldr cargo run -p fbuild-cli --bin fbuild -- install",
-            "--check --json", "$LASTEXITCODE -ne 0", "ConvertFrom-Json",
-            'name -eq "tool-esptoolpy"', 'version -ne "1.30300.0"',
-            'status -ne "fetched"', 'status -ne "present"',
-            'Test-Path -LiteralPath $coldTool.install_path -PathType Leaf',
-            '$warmTool.install_path -ne $coldTool.install_path',
+            "--check --json",
+            "$LASTEXITCODE -ne 0",
+            "ConvertFrom-Json",
+            'name -eq "tool-esptoolpy"',
+            'version -ne "1.30300.0"',
+            'status -ne "fetched"',
+            'status -ne "present"',
+            "Test-Path -LiteralPath $coldTool.install_path -PathType Leaf",
+            "$warmTool.install_path -ne $coldTool.install_path",
         ):
             self.assertIn(contract, script)
-        self.assertEqual(2, script.count("soldr cargo run -p fbuild-cli --bin fbuild -- install"))
+        self.assertEqual(
+            2, script.count("soldr cargo run -p fbuild-cli --bin fbuild -- install")
+        )
         self.assertNotIn("continue-on-error", script)
         self.assertNotRegex(script, r"(?im)^\s*&?\s*esptool(?:\.py|\.exe)?\s")
 
@@ -141,13 +181,20 @@ class FractionalWorkflowTests(unittest.TestCase):
                 self.assertEqual([tag], publish.PLATFORMS[subdir])
 
     def test_pr_verifier_is_advisory_without_gating_dispatch(self):
-        config = tomllib.loads((render_workflows.WORKFLOWS_DIR.parents[1] / "local-gate.toml").read_text())
+        config = tomllib.loads(
+            (render_workflows.WORKFLOWS_DIR.parents[1] / "local-gate.toml").read_text()
+        )
         self.assertEqual("shadow", config["gate"]["mode"])
         steps = self.load("ci-minimal.yml")["jobs"]["verify"]["steps"]
-        verifier = next(step for step in steps if "local-gate verify" in step.get("run", ""))
+        verifier = next(
+            step for step in steps if "local-gate verify" in step.get("run", "")
+        )
         self.assertNotIn("if", verifier)
         contract = tomllib.loads((render_workflows.REPO / "ci.toml").read_text())
-        self.assertEqual("git+https://github.com/" + contract["linter"], verifier["env"]["CI_LINT_SOURCE"])
+        self.assertEqual(
+            "git+https://github.com/" + contract["linter"],
+            verifier["env"]["CI_LINT_SOURCE"],
+        )
         self.assertEqual("${{ github.event_name }}", verifier["env"]["GATE_EVENT"])
         # Run the generated shell decision itself. A refused attestation must
         # report a warning on a PR; dispatch does not require one.
@@ -156,41 +203,66 @@ class FractionalWorkflowTests(unittest.TestCase):
             with self.subTest(event=event), tempfile.TemporaryFile() as stream:
                 result = subprocess.run(
                     ["bash", "-e", "-c", script],
-                    env={**os.environ, "GATE_EVENT": event, "CI_LINT_SOURCE": verifier["env"]["CI_LINT_SOURCE"]},
-                    stdout=stream, stderr=stream,
+                    env={
+                        **os.environ,
+                        "GATE_EVENT": event,
+                        "CI_LINT_SOURCE": verifier["env"]["CI_LINT_SOURCE"],
+                    },
+                    stdout=stream,
+                    stderr=stream,
                 )
                 self.assertEqual(expected, result.returncode)
 
     def test_ubuntu_build_cache_writers_receive_final_job_status(self):
         jobs = self.load("check-ubuntu.yml")["jobs"]
         for job_id in ("check", "python-facade-tests"):
-            steps = [step for step in jobs[job_id]["steps"] if "zackees/setup-soldr@" in step.get("uses", "")]
+            steps = [
+                step
+                for step in jobs[job_id]["steps"]
+                if "zackees/setup-soldr@" in step.get("uses", "")
+            ]
             self.assertEqual(1, len(steps))
             self.assertEqual("${{ job.status }}", steps[0]["with"].get("job-status"))
             self.assertEqual(
                 "${{ job.status == 'failure' && steps.tests.outputs.assertion_failure_only == 'true' }}",
                 steps[0]["with"].get("save-on-failure"),
             )
-        setup = next(step for step in jobs["check"]["steps"] if "zackees/setup-soldr@" in step.get("uses", ""))
+        setup = next(
+            step
+            for step in jobs["check"]["steps"]
+            if "zackees/setup-soldr@" in step.get("uses", "")
+        )
         self.assertEqual("check-ubuntu-py312-v1", setup["with"]["cache-key-suffix"])
 
     def test_local_gate_keeps_required_ubuntu_commands_and_shadow_verification(self):
         minimal = self.load("ci-minimal.yml")["jobs"]
         verifier = minimal["verify"]
         self.assertTrue(verifier.get("continue-on-error"))
-        self.assertTrue(any("local-gate verify" in step.get("run", "") for step in verifier["steps"]))
+        self.assertTrue(
+            any(
+                "local-gate verify" in step.get("run", "") for step in verifier["steps"]
+            )
+        )
         for job_id in ("linux", "board_plan", "test", "full", "reuse_decision"):
             self.assertNotIn("verify", minimal[job_id].get("needs", []))
         jobs = self.load("check-ubuntu.yml")["jobs"]
         for job_id, command in (
             ("check", "soldr cargo clippy --workspace --all-targets -- -D warnings"),
             ("check", "soldr cargo test --workspace"),
-            ("python-facade-tests", "soldr cargo test -p fbuild-python --test python_facades -- --ignored"),
+            (
+                "python-facade-tests",
+                "soldr cargo test -p fbuild-python --test python_facades -- --ignored",
+            ),
         ):
-            allowed = {command, "uv run --no-project python ci/test_cache_status.py -- " + command}
+            allowed = {
+                command,
+                "uv run --no-project python ci/test_cache_status.py -- " + command,
+            }
             steps = [
-                step for step in jobs[job_id]["steps"]
-                if step.get("run", "").strip().splitlines()[-1:] and step["run"].strip().splitlines()[-1] in allowed
+                step
+                for step in jobs[job_id]["steps"]
+                if step.get("run", "").strip().splitlines()[-1:]
+                and step["run"].strip().splitlines()[-1] in allowed
             ]
             self.assertEqual(1, len(steps))
             self.assertNotIn("if", steps[0])
@@ -239,9 +311,16 @@ class FractionalWorkflowTests(unittest.TestCase):
         verdict must run Dylint, never skip it."""
         minimal = self.load("ci-minimal.yml")["jobs"]
         prooft = minimal["prooft"]
-        self.assertEqual(["uv run --no-project python -m ci.prooft_verify"], [s["run"] for s in prooft["steps"] if "run" in s])
+        self.assertEqual(
+            ["uv run --no-project python -m ci.prooft_verify"],
+            [s["run"] for s in prooft["steps"] if "run" in s],
+        )
         plan = next(s for s in prooft["steps"] if s.get("id") == "plan")
-        self.assertEqual("hashFiles('ci/prooft_verify.py') != ''", plan["if"], "a base without the verifier must not fail the job")
+        self.assertEqual(
+            "hashFiles('ci/prooft_verify.py') != ''",
+            plan["if"],
+            "a base without the verifier must not fail the job",
+        )
         checkout = prooft["steps"][0]
         self.assertIn("pull_request.base.sha", checkout["with"]["ref"])
         for job in ("policy", "dylint", "gate"):
@@ -273,13 +352,25 @@ class FractionalWorkflowTests(unittest.TestCase):
         full = self.load("ci-full.yml")
         self.assertNotIn("paths", full[True].get("pull_request", {}))
         matrix = full["jobs"]["boards"]["strategy"]["matrix"]["include"]
-        self.assertEqual({b["workflow"] for b in boards}, {alias for b in matrix for alias in b["workflow_aliases"]})
+        self.assertEqual(
+            {b["workflow"] for b in boards},
+            {alias for b in matrix for alias in b["workflow_aliases"]},
+        )
         self.assertEqual(len(render_workflows.execution_boards(boards)), len(matrix))
-        self.assertEqual(len(matrix), len({(b["test_dir"], b["env_name"], b["firmware_ext"]) for b in matrix}))
+        self.assertEqual(
+            len(matrix),
+            len({(b["test_dir"], b["env_name"], b["firmware_ext"]) for b in matrix}),
+        )
         self.assertFalse(full["jobs"]["boards"]["strategy"]["fail-fast"])
-        self.assertEqual("./.github/workflows/check-ubuntu.yml", full["jobs"]["linux"]["uses"])
-        self.assertEqual("./.github/workflows/check-windows.yml", full["jobs"]["windows"]["uses"])
-        self.assertEqual("./.github/workflows/check-macos.yml", full["jobs"]["macos"]["uses"])
+        self.assertEqual(
+            "./.github/workflows/check-ubuntu.yml", full["jobs"]["linux"]["uses"]
+        )
+        self.assertEqual(
+            "./.github/workflows/check-windows.yml", full["jobs"]["windows"]["uses"]
+        )
+        self.assertEqual(
+            "./.github/workflows/check-macos.yml", full["jobs"]["macos"]["uses"]
+        )
         self.assertNotIn("macos", self.load("ci-minimal.yml")["jobs"])
         self.assertNotIn("macos", self.load("ci-test.yml")["jobs"])
         macos = self.load("check-macos.yml")
@@ -287,7 +378,9 @@ class FractionalWorkflowTests(unittest.TestCase):
             {"macos-15-intel", "macos-15"},
             set(macos["jobs"]["test"]["strategy"]["matrix"]["runner"]),
         )
-        self.assertEqual("./.github/workflows/dylint.yml", full["jobs"]["dylint"]["uses"])
+        self.assertEqual(
+            "./.github/workflows/dylint.yml", full["jobs"]["dylint"]["uses"]
+        )
         self.assertNotIn("run_full", full["jobs"]["dylint"]["with"])
         dylint = self.load("dylint.yml")
         # Only `CI summary` is required now; PRs, the merge queue and main
@@ -302,10 +395,16 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual("always()", dylint["jobs"]["gate"]["if"])
         self.assertNotIn("if", dylint["jobs"]["policy"])
         dylint_janitor = dylint["jobs"]["queue-cache-janitor"]
-        self.assertEqual(set(dylint["jobs"]) - {"queue-cache-janitor"}, set(dylint_janitor["needs"]))
-        self.assertEqual("always() && github.event_name == 'merge_group' && github.workflow == 'Dylint'", dylint_janitor["if"])
+        self.assertEqual(
+            set(dylint["jobs"]) - {"queue-cache-janitor"}, set(dylint_janitor["needs"])
+        )
+        self.assertEqual(
+            "always() && github.event_name == 'merge_group' && github.workflow == 'Dylint'",
+            dylint_janitor["if"],
+        )
         setup = next(
-            step for step in dylint["jobs"]["dylint"]["steps"]
+            step
+            for step in dylint["jobs"]["dylint"]["steps"]
             if step.get("uses", "").startswith("zackees/setup-soldr@")
         )
         self.assertEqual("dylint-unified-v2", setup["with"]["cache-key-suffix"])
@@ -319,20 +418,37 @@ class FractionalWorkflowTests(unittest.TestCase):
             for step in lint_job["steps"]
             if step.get("name") == "Run dylint over workspace"
         )
-        for triple in (
-            "x86_64-unknown-linux-gnu",
-            "x86_64-pc-windows-msvc",
-            "x86_64-apple-darwin",
-        ):
-            self.assertIn(triple, lint_run)
-        self.assertIn("inputs.ref != ''", next(step for step in lint_job["steps"] if step.get("name") == "Run dylint over workspace")["env"]["FULL_TARGETS"])
+        # The target selection is the shared step module the local gate also runs.
+        self.assertIn("python -m ci.dylint_steps workspace", lint_run)
+        from ci.dylint_steps import workspace_targets
+
+        self.assertEqual(
+            [
+                "x86_64-unknown-linux-gnu",
+                "x86_64-pc-windows-msvc",
+                "x86_64-apple-darwin",
+            ],
+            workspace_targets(False, True, ["fbuild-core"]),
+        )
+        self.assertIn(
+            "inputs.ref != ''",
+            next(
+                step
+                for step in lint_job["steps"]
+                if step.get("name") == "Run dylint over workspace"
+            )["env"]["FULL_TARGETS"],
+        )
         # Soldr provisions the cross-target rust-std itself (zackees/soldr#3426);
         # the temporary explicit `rustup target add` bridge must stay gone (#1527).
         self.assertNotIn(
             "rustup target add",
             "\n".join(step.get("run", "") for step in lint_job["steps"]),
         )
-        setup = next(step for step in lint_job["steps"] if step.get("uses", "").startswith("zackees/setup-soldr@"))
+        setup = next(
+            step
+            for step in lint_job["steps"]
+            if step.get("uses", "").startswith("zackees/setup-soldr@")
+        )
         # The nightly target tree is what makes Dylint slow: a different
         # compiler from the stable build, so its check artifacts were never
         # persisted. setup-soldr's output cache (commit-free key since
@@ -346,10 +462,18 @@ class FractionalWorkflowTests(unittest.TestCase):
         # so the floating tag is used as-is: no RUST-013 version pin.
         self.assertEqual("zackees/setup-soldr@v0", setup["uses"])
         self.assertNotIn("version", setup["with"])
-        names ={step.get("name") for step in lint_job["steps"]}
-        for retired in ("Restore compiled Dylint libraries", "Reuse cached Dylint library tree", "Save compiled Dylint libraries"):
+        names = {step.get("name") for step in lint_job["steps"]}
+        for retired in (
+            "Restore compiled Dylint libraries",
+            "Reuse cached Dylint library tree",
+            "Save compiled Dylint libraries",
+        ):
             self.assertNotIn(retired, names)
-        ui_tests = next(step for step in lint_job["steps"] if step.get("name") == "Test Dylint libraries")
+        ui_tests = next(
+            step
+            for step in lint_job["steps"]
+            if step.get("name") == "Test Dylint libraries"
+        )
         self.assertIn("git diff --quiet FETCH_HEAD HEAD -- dylints", ui_tests["run"])
         gate = dylint["jobs"]["gate"]
         self.assertEqual("Dylint", gate["name"])
@@ -366,7 +490,11 @@ class FractionalWorkflowTests(unittest.TestCase):
             with self.subTest(policy=policy_result, dylint=dylint_result):
                 result = subprocess.run(
                     ["bash", "-e", "-c", gate_script],
-                    env={**os.environ, "POLICY": policy_result, "FULL_DYLINT": dylint_result},
+                    env={
+                        **os.environ,
+                        "POLICY": policy_result,
+                        "FULL_DYLINT": dylint_result,
+                    },
                     capture_output=True,
                     text=True,
                     check=False,
@@ -377,31 +505,59 @@ class FractionalWorkflowTests(unittest.TestCase):
             ("bench", "bench-205.yml"),
             ("qemu", "qemu-linux-runtime.yml"),
         ):
-            self.assertEqual(f"./.github/workflows/{workflow}", full["jobs"][job]["uses"])
-            self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", full["jobs"][job]["with"]["ref"])
+            self.assertEqual(
+                f"./.github/workflows/{workflow}", full["jobs"][job]["uses"]
+            )
+            self.assertEqual(
+                "${{ needs.verify.outputs.candidate_sha }}",
+                full["jobs"][job]["with"]["ref"],
+            )
             self.assertNotIn("pull_request", self.load(workflow)[True])
-        self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", full["jobs"]["boards"]["with"]["checkout_ref"])
+        self.assertEqual(
+            "${{ needs.verify.outputs.candidate_sha }}",
+            full["jobs"]["boards"]["with"]["checkout_ref"],
+        )
         for job, workflow_name in (
-            ("fmt", "fmt.yml"), 
-            ("validate_boards", "validate-boards.yml"), ("crate_gate", "crate-gate.yml"),
+            ("fmt", "fmt.yml"),
+            ("validate_boards", "validate-boards.yml"),
+            ("crate_gate", "crate-gate.yml"),
         ):
-            self.assertEqual(f"./.github/workflows/{workflow_name}", full["jobs"][job]["uses"])
-            self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", full["jobs"][job]["with"]["ref"])
+            self.assertEqual(
+                f"./.github/workflows/{workflow_name}", full["jobs"][job]["uses"]
+            )
+            self.assertEqual(
+                "${{ needs.verify.outputs.candidate_sha }}",
+                full["jobs"][job]["with"]["ref"],
+            )
             self.assertIn("workflow_call", self.load(workflow_name)[True])
             jobs = self.load(workflow_name)["jobs"]
             if workflow_name == "fmt.yml":
-                self.assertEqual("${{ inputs.ref || github.event.pull_request.head.sha }}", jobs["fmt"]["steps"][0]["with"]["ref"])
+                self.assertEqual(
+                    "${{ inputs.ref || github.event.pull_request.head.sha }}",
+                    jobs["fmt"]["steps"][0]["with"]["ref"],
+                )
             else:
-                self.assertEqual("${{ inputs.ref }}", next(iter(jobs.values()))["steps"][0]["with"]["ref"])
-            self.assertIn("inputs.ref != ''", self.load(workflow_name)["concurrency"]["group"])
+                self.assertEqual(
+                    "${{ inputs.ref }}",
+                    next(iter(jobs.values()))["steps"][0]["with"]["ref"],
+                )
+            self.assertIn(
+                "inputs.ref != ''", self.load(workflow_name)["concurrency"]["group"]
+            )
 
     def test_fast_matrix_matches_selected_boards(self):
-        selected = [b["workflow"] for b in render_workflows.load_sot()["boards"] if b.get("fractional")]
+        selected = [
+            b["workflow"]
+            for b in render_workflows.load_sot()["boards"]
+            if b.get("fractional")
+        ]
         fast = self.load("ci-test.yml")
         matrix = fast["jobs"]["boards"]["strategy"]["matrix"]["include"]
         self.assertEqual(selected, [b["workflow"] for b in matrix])
         self.assertEqual(1, len(matrix))
-        full_matrix = self.load("ci-full.yml")["jobs"]["boards"]["strategy"]["matrix"]["include"]
+        full_matrix = self.load("ci-full.yml")["jobs"]["boards"]["strategy"]["matrix"][
+            "include"
+        ]
         for cell in matrix:
             self.assertIn(cell, full_matrix)
 
@@ -427,7 +583,9 @@ class FractionalWorkflowTests(unittest.TestCase):
                 self.assertEqual("${{ inputs.fbuild-run-id }}", with_["fbuild-run-id"])
                 self.assertEqual(board["test_dir"], with_["test-dir"])
                 self.assertEqual(
-                    render_workflows.toolchain_cache(board, render_workflows.load_sot()["families"]),
+                    render_workflows.toolchain_cache(
+                        board, render_workflows.load_sot()["families"]
+                    ),
                     with_["toolchain-cache"],
                 )
 
@@ -444,9 +602,21 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("pull_request", minimal[True])
         self.assertEqual(
             {
-                "cancel-superseded", "verify", "linux", "glibc_floor", "board_plan", "fbuild_bin",
-                "pr_boards", "reuse_decision", "test", "full", "selected-coverage",
-                "queue-cache-janitor", "prooft", "dylint", "ci-summary",
+                "cancel-superseded",
+                "verify",
+                "linux",
+                "glibc_floor",
+                "board_plan",
+                "fbuild_bin",
+                "pr_boards",
+                "reuse_decision",
+                "test",
+                "full",
+                "selected-coverage",
+                "queue-cache-janitor",
+                "prooft",
+                "dylint",
+                "ci-summary",
             },
             set(minimal["jobs"]),
         )
@@ -456,8 +626,11 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual("CI summary", summary["name"])
         self.assertEqual("always()", summary["if"])
         self.assertIn("merge_group", minimal[True])
-        self.assertEqual(set(minimal["jobs"]) - {"ci-summary", "queue-cache-janitor", "reuse_decision"},
-                         set(summary["needs"]))
+        self.assertEqual(
+            set(minimal["jobs"])
+            - {"ci-summary", "queue-cache-janitor", "reuse_decision"},
+            set(summary["needs"]),
+        )
         self.assertIn("ci-summary", minimal["jobs"]["queue-cache-janitor"]["needs"])
         self.assertIn("ci/gate_jobs.py", summary["steps"][-1]["run"])
         self.assertEqual("read", summary["permissions"]["actions"])
@@ -465,8 +638,10 @@ class FractionalWorkflowTests(unittest.TestCase):
         # the shared Ubuntu call binds it false and a sibling job adds it on
         # push/dispatch only (see test_release_cross_link_is_a_sibling_job).
         self.assertIs(False, minimal["jobs"]["linux"]["with"]["glibc_floor"])
-        self.assertEqual("github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
-                         minimal["jobs"]["glibc_floor"]["if"])
+        self.assertEqual(
+            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            minimal["jobs"]["glibc_floor"]["if"],
+        )
         # GEN-021 shadow decision (zackees/ci.yml#162): main pushes only, never
         # consumed by another job, and unable to fail the run.
         reuse = minimal["jobs"]["reuse_decision"]
@@ -479,10 +654,13 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("--mode shadow", reuse["steps"][-1]["run"])
         # GEN-022's end-of-queue janitor (forge-ci/ci.yml#405) is the one job that
         # needs it: it must run after every other job of a merge_group run.
-        self.assertFalse(any(
-            "reuse_decision" in str(job.get("needs", ""))
-            for name, job in minimal["jobs"].items() if name != "queue-cache-janitor"
-        ))
+        self.assertFalse(
+            any(
+                "reuse_decision" in str(job.get("needs", ""))
+                for name, job in minimal["jobs"].items()
+                if name != "queue-cache-janitor"
+            )
+        )
         # GEN-022: queue runs, cancel superseded queue runs (#409), and end with
         # the cache janitor that needs every other job (#405).
         self.assertIn("merge_group", minimal[True])
@@ -491,9 +669,16 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("github.event_name == 'merge_group'", cancel["if"])
         self.assertEqual("write", cancel["permissions"]["actions"])
         janitor = minimal["jobs"]["queue-cache-janitor"]
-        self.assertEqual(set(minimal["jobs"]) - {"queue-cache-janitor"}, set(janitor["needs"]))
-        self.assertEqual("always() && github.event_name == 'merge_group'", janitor["if"])
-        self.assertEqual({"group": "cache-janitor", "cancel-in-progress": False}, janitor["concurrency"])
+        self.assertEqual(
+            set(minimal["jobs"]) - {"queue-cache-janitor"}, set(janitor["needs"])
+        )
+        self.assertEqual(
+            "always() && github.event_name == 'merge_group'", janitor["if"]
+        )
+        self.assertEqual(
+            {"group": "cache-janitor", "cancel-in-progress": False},
+            janitor["concurrency"],
+        )
         self.assertIn("cache janitor", janitor["steps"][-1]["run"])
         # Path-selected boards run only on the default PR tier.
         plan_if = minimal["jobs"]["board_plan"]["if"]
@@ -501,8 +686,14 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("ci-test", plan_if)
         self.assertIn("ci-full", plan_if)
         self.assertIn("--matrix", minimal["jobs"]["board_plan"]["steps"][-1]["run"])
-        self.assertEqual("fbuild-bin-linux-debug", minimal["jobs"]["pr_boards"]["with"]["fbuild-artifact"])
-        self.assertIn("github.event.pull_request.head.sha", minimal["jobs"]["linux"]["with"]["ref"])
+        self.assertEqual(
+            "fbuild-bin-linux-debug",
+            minimal["jobs"]["pr_boards"]["with"]["fbuild-artifact"],
+        )
+        self.assertIn(
+            "github.event.pull_request.head.sha",
+            minimal["jobs"]["linux"]["with"]["ref"],
+        )
         self.assertIn("ci-test", minimal["jobs"]["linux"]["if"])
         self.assertIn("ci-full", minimal["jobs"]["linux"]["if"])
         self.assertNotIn("push", fast[True])
@@ -522,41 +713,110 @@ class FractionalWorkflowTests(unittest.TestCase):
                 selected = minimal["jobs"][tier]
                 self.assertIn(f"'ci-{tier}'", selected["if"])
                 self.assertEqual(f"./.github/workflows/ci-{tier}.yml", selected["uses"])
-                self.assertEqual("${{ github.event.pull_request.head.sha }}", selected["with"]["candidate_sha"])
+                self.assertEqual(
+                    "${{ github.event.pull_request.head.sha }}",
+                    selected["with"]["candidate_sha"],
+                )
                 if tier == "test":
-                    self.assertIn("!contains(github.event.pull_request.labels.*.name, 'ci-full')", selected["if"])
-                self.assertTrue(workflow[True]["workflow_dispatch"]["inputs"]["candidate_sha"]["required"])
-                self.assertTrue(workflow[True]["workflow_call"]["inputs"]["candidate_sha"]["required"])
-                self.assertIn("github.event.pull_request.head.sha", workflow["jobs"]["verify"]["steps"][0]["with"]["ref"])
+                    self.assertIn(
+                        "!contains(github.event.pull_request.labels.*.name, 'ci-full')",
+                        selected["if"],
+                    )
+                self.assertTrue(
+                    workflow[True]["workflow_dispatch"]["inputs"]["candidate_sha"][
+                        "required"
+                    ]
+                )
+                self.assertTrue(
+                    workflow[True]["workflow_call"]["inputs"]["candidate_sha"][
+                        "required"
+                    ]
+                )
+                self.assertIn(
+                    "github.event.pull_request.head.sha",
+                    workflow["jobs"]["verify"]["steps"][0]["with"]["ref"],
+                )
                 verify_step = workflow["jobs"]["verify"]["steps"][1]
-                self.assertEqual("${{ github.sha }}", verify_step["env"]["WORKFLOW_SHA"])
+                self.assertEqual(
+                    "${{ github.sha }}", verify_step["env"]["WORKFLOW_SHA"]
+                )
                 self.assertIn('"$CANDIDATE_SHA" != "$WORKFLOW_SHA"', verify_step["run"])
                 self.assertIn("always()", workflow["jobs"]["coverage"]["if"])
-                self.assertIn("complete=false", workflow["jobs"]["coverage"]["steps"][0]["run"])
+                self.assertIn(
+                    "complete=false", workflow["jobs"]["coverage"]["steps"][0]["run"]
+                )
                 self.assertNotIn("invalidate", workflow["jobs"])
-                self.assertEqual(["verify", "fbuild_bin"], workflow["jobs"]["boards"]["needs"])
-                self.assertEqual("fbuild-bin-linux-debug", workflow["jobs"]["boards"]["with"]["fbuild-artifact"])
+                self.assertEqual(
+                    ["verify", "fbuild_bin"], workflow["jobs"]["boards"]["needs"]
+                )
+                self.assertEqual(
+                    "fbuild-bin-linux-debug",
+                    workflow["jobs"]["boards"]["with"]["fbuild-artifact"],
+                )
                 self.assertEqual(
                     "${{ needs.verify.outputs.candidate_sha }}",
                     workflow["jobs"]["fbuild_bin"]["steps"][0]["with"]["ref"],
                 )
-                self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", workflow["jobs"]["boards"]["with"]["checkout_ref"])
+                self.assertEqual(
+                    "${{ needs.verify.outputs.candidate_sha }}",
+                    workflow["jobs"]["boards"]["with"]["checkout_ref"],
+                )
 
     def test_selected_coverage_requires_every_requested_tier(self):
         minimal = self.load("ci-minimal.yml")
         job = minimal["jobs"]["selected-coverage"]
-        self.assertEqual({"linux", "prooft", "test", "full", "pr_boards"}, set(job["needs"]))
+        self.assertEqual(
+            {"linux", "prooft", "test", "full", "pr_boards"}, set(job["needs"])
+        )
         self.assertIn("always()", job["if"])
         script = job["steps"][0]["run"]
-        base = {**os.environ, "LINUX": "success", "LINUX_ATTESTED": "false", "TEST_SELECTED": "false", "TEST_RESULT": "skipped", "FULL_SELECTED": "false", "FULL_RESULT": "skipped", "FULL_COVERAGE": "", "PR_BOARDS": "skipped"}
+        base = {
+            **os.environ,
+            "LINUX": "success",
+            "LINUX_ATTESTED": "false",
+            "TEST_SELECTED": "false",
+            "TEST_RESULT": "skipped",
+            "FULL_SELECTED": "false",
+            "FULL_RESULT": "skipped",
+            "FULL_COVERAGE": "",
+            "PR_BOARDS": "skipped",
+        }
         cases = [
             ({}, 0),
             ({"TEST_SELECTED": "true", "TEST_RESULT": "skipped"}, 1),
-            ({"TEST_SELECTED": "true", "TEST_RESULT": "success", "LINUX": "skipped"}, 0),
+            (
+                {"TEST_SELECTED": "true", "TEST_RESULT": "success", "LINUX": "skipped"},
+                0,
+            ),
             ({"FULL_SELECTED": "true", "FULL_RESULT": "skipped"}, 1),
-            ({"FULL_SELECTED": "true", "FULL_RESULT": "success", "FULL_COVERAGE": "false"}, 1),
-            ({"FULL_SELECTED": "true", "FULL_RESULT": "success", "FULL_COVERAGE": "true", "LINUX": "skipped"}, 0),
-            ({"TEST_SELECTED": "true", "TEST_RESULT": "skipped", "FULL_SELECTED": "true", "FULL_RESULT": "success", "FULL_COVERAGE": "true", "LINUX": "skipped"}, 0),
+            (
+                {
+                    "FULL_SELECTED": "true",
+                    "FULL_RESULT": "success",
+                    "FULL_COVERAGE": "false",
+                },
+                1,
+            ),
+            (
+                {
+                    "FULL_SELECTED": "true",
+                    "FULL_RESULT": "success",
+                    "FULL_COVERAGE": "true",
+                    "LINUX": "skipped",
+                },
+                0,
+            ),
+            (
+                {
+                    "TEST_SELECTED": "true",
+                    "TEST_RESULT": "skipped",
+                    "FULL_SELECTED": "true",
+                    "FULL_RESULT": "success",
+                    "FULL_COVERAGE": "true",
+                    "LINUX": "skipped",
+                },
+                0,
+            ),
             ({"LINUX": "failure"}, 1),
             ({"LINUX": "skipped"}, 1),
             ({"LINUX": "skipped", "LINUX_ATTESTED": "true"}, 0),
@@ -567,46 +827,109 @@ class FractionalWorkflowTests(unittest.TestCase):
         ]
         for overrides, expected in cases:
             with self.subTest(overrides=overrides):
-                result = subprocess.run(["bash", "-e", "-c", script], env={**base, **overrides}, capture_output=True, text=True)
+                result = subprocess.run(
+                    ["bash", "-e", "-c", script],
+                    env={**base, **overrides},
+                    capture_output=True,
+                    text=True,
+                )
                 self.assertEqual(expected, result.returncode)
 
     def test_full_coverage_sentinel_and_release_gate(self):
         full = self.load("ci-full.yml")
         self.assertEqual(
-            {"verify", "boards", "linux", "windows", "macos", "dylint", "acceptance", "bench", "qemu", "fmt", "validate_boards", "crate_gate"},
+            {
+                "verify",
+                "boards",
+                "linux",
+                "windows",
+                "macos",
+                "dylint",
+                "acceptance",
+                "bench",
+                "qemu",
+                "fmt",
+                "validate_boards",
+                "crate_gate",
+            },
             set(full["jobs"]["coverage"]["needs"]),
         )
-        self.assertEqual("${{ jobs.coverage.outputs.complete }}", full[True]["workflow_call"]["outputs"]["coverage"]["value"])
+        self.assertEqual(
+            "${{ jobs.coverage.outputs.complete }}",
+            full[True]["workflow_call"]["outputs"]["coverage"]["value"],
+        )
         script = full["jobs"]["coverage"]["steps"][0]["run"]
         env = {**os.environ, "EVENT_NAME": "workflow_call", "LABEL_PRESENT": "false"}
-        env.update({key: "success" for key in ("VERIFY", "BOARDS", "LINUX", "WINDOWS", "MACOS", "DYLINT", "ACCEPTANCE", "BENCH", "QEMU", "FMT", "VALIDATE_BOARDS", "CRATE_GATE")})
+        env.update(
+            {
+                key: "success"
+                for key in (
+                    "VERIFY",
+                    "BOARDS",
+                    "LINUX",
+                    "WINDOWS",
+                    "MACOS",
+                    "DYLINT",
+                    "ACCEPTANCE",
+                    "BENCH",
+                    "QEMU",
+                    "FMT",
+                    "VALIDATE_BOARDS",
+                    "CRATE_GATE",
+                )
+            }
+        )
         with tempfile.NamedTemporaryFile() as output:
             env["GITHUB_OUTPUT"] = output.name
             for missing in ("FMT", "VALIDATE_BOARDS", "CRATE_GATE"):
                 with self.subTest(missing=missing):
-                    result = subprocess.run(["bash", "-e", "-c", script], env={**env, missing: "skipped"}, capture_output=True, text=True)
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script],
+                        env={**env, missing: "skipped"},
+                        capture_output=True,
+                        text=True,
+                    )
                     self.assertNotEqual(0, result.returncode)
             self.assertNotIn("complete=true", output.read().decode())
         release = self.load("release-auto.yml")
-        self.assertEqual("${{ needs.prepare.outputs.release_ref }}", release["jobs"]["full-ci"]["with"]["candidate_sha"])
+        self.assertEqual(
+            "${{ needs.prepare.outputs.release_ref }}",
+            release["jobs"]["full-ci"]["with"]["candidate_sha"],
+        )
         self.assertEqual(
             {"macos-15-intel", "macos-15"},
-            {cell["runner"] for cell in release["jobs"]["macos-release-smoke"]["strategy"]["matrix"]["include"]},
+            {
+                cell["runner"]
+                for cell in release["jobs"]["macos-release-smoke"]["strategy"][
+                    "matrix"
+                ]["include"]
+            },
         )
         self.assertIn("macos-release-smoke", release["jobs"]["publish"]["needs"])
         self.assertIn("macos-release-smoke", release["jobs"]["build-pypi"]["needs"])
         for job in ("publish", "publish-pypi"):
-            self.assertIn("needs.full-ci.outputs.coverage == 'true'", release["jobs"][job]["if"])
+            self.assertIn(
+                "needs.full-ci.outputs.coverage == 'true'", release["jobs"][job]["if"]
+            )
 
     def test_release_publication_waits_for_full_validation(self):
         release = self.load("release-auto.yml")
         full = release["jobs"]["full-ci"]
         self.assertEqual("./.github/workflows/ci-full.yml", full["uses"])
-        self.assertEqual("${{ needs.prepare.outputs.release_ref }}", full["with"]["candidate_sha"])
-        self.assertEqual("${{ needs.prepare.outputs.release_ref }}", release["jobs"]["build"]["with"]["ref"])
-        prepare_script = next(step["run"] for step in release["jobs"]["prepare"]["steps"] if step.get("id") == "prepare")
+        self.assertEqual(
+            "${{ needs.prepare.outputs.release_ref }}", full["with"]["candidate_sha"]
+        )
+        self.assertEqual(
+            "${{ needs.prepare.outputs.release_ref }}",
+            release["jobs"]["build"]["with"]["ref"],
+        )
+        prepare_script = next(
+            step["run"]
+            for step in release["jobs"]["prepare"]["steps"]
+            if step.get("id") == "prepare"
+        )
         self.assertIn("git rev-parse 'FETCH_HEAD^{commit}'", prepare_script)
-        self.assertIn("[[ ! \"$release_ref\" =~ ^[0-9a-f]{40}$ ]]", prepare_script)
+        self.assertIn('[[ ! "$release_ref" =~ ^[0-9a-f]{40}$ ]]', prepare_script)
         self.assertIn("full-ci", release["jobs"]["publish"]["needs"])
         self.assertIn("full-ci", release["jobs"]["publish-pypi"]["needs"])
 
@@ -615,18 +938,30 @@ class FractionalWorkflowTests(unittest.TestCase):
         events = release[True]
         self.assertNotIn("push", events)
         self.assertNotIn("pull_request", events)
-        self.assertTrue(events["workflow_dispatch"]["inputs"]["candidate_sha"]["required"])
+        self.assertTrue(
+            events["workflow_dispatch"]["inputs"]["candidate_sha"]["required"]
+        )
         self.assertEqual(
             "${{ inputs.candidate_sha }}",
             release["jobs"]["prepare"]["steps"][0]["with"]["ref"],
         )
-        prepare_script = next(step["run"] for step in release["jobs"]["prepare"]["steps"] if step.get("id") == "prepare")
-        self.assertIn("[[ ! \"$CANDIDATE_SHA\" =~ ^[0-9a-f]{40}$ ]]", prepare_script)
+        prepare_script = next(
+            step["run"]
+            for step in release["jobs"]["prepare"]["steps"]
+            if step.get("id") == "prepare"
+        )
+        self.assertIn('[[ ! "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]', prepare_script)
         self.assertIn('"$CANDIDATE_SHA" != "$WORKFLOW_SHA"', prepare_script)
-        prepare_step = next(step for step in release["jobs"]["prepare"]["steps"] if step.get("id") == "prepare")
+        prepare_step = next(
+            step
+            for step in release["jobs"]["prepare"]["steps"]
+            if step.get("id") == "prepare"
+        )
         self.assertEqual("${{ github.sha }}", prepare_step["env"]["WORKFLOW_SHA"])
         self.assertIn('if [ "$commit_sha" != "$CANDIDATE_SHA" ]', prepare_script)
-        self.assertNotIn('if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]', prepare_script)
+        self.assertNotIn(
+            'if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]', prepare_script
+        )
 
     def test_publication_uses_software_validation_without_hardware_gate(self):
         release = self.load("release-auto.yml")
@@ -634,10 +969,14 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual({"contents": "read"}, release["permissions"])
         self.assertEqual("prepare", release["jobs"]["build"]["needs"])
         self.assertEqual("prepare", release["jobs"]["full-ci"]["needs"])
-        self.assertNotIn("runtime_coverage", release[True]["workflow_dispatch"]["inputs"])
+        self.assertNotIn(
+            "runtime_coverage", release[True]["workflow_dispatch"]["inputs"]
+        )
         for job in ("publish", "build-pypi", "publish-pypi"):
             self.assertIn("full-ci", release["jobs"][job]["needs"])
-            self.assertIn("needs.full-ci.outputs.coverage == 'true'", release["jobs"][job]["if"])
+            self.assertIn(
+                "needs.full-ci.outputs.coverage == 'true'", release["jobs"][job]["if"]
+            )
             self.assertNotIn("runtime-coverage", release["jobs"][job]["needs"])
         self.assertEqual(
             {"contents": "write", "attestations": "write", "id-token": "write"},
@@ -673,11 +1012,13 @@ class FractionalWorkflowTests(unittest.TestCase):
                 callers += 1
                 passed = set(job.get("with") or {})
                 self.assertEqual(
-                    set(), passed - set(declared),
+                    set(),
+                    passed - set(declared),
                     f"{workflow.name}:{job_name} passes undeclared template inputs",
                 )
                 self.assertEqual(
-                    set(), required - passed,
+                    set(),
+                    required - passed,
                     f"{workflow.name}:{job_name} omits required template inputs",
                 )
         # A glob that matches nothing would satisfy every assertion above.
@@ -695,8 +1036,12 @@ class FractionalWorkflowTests(unittest.TestCase):
         board is the one opt-in.
         """
         steps = self.load("template_build.yml")["jobs"]["build"]["steps"]
-        restore = next(step for step in steps if step.get("id") == "board-package-cache")
-        save = next(step for step in steps if step.get("name") == "Save board package cache")
+        restore = next(
+            step for step in steps if step.get("id") == "board-package-cache"
+        )
+        save = next(
+            step for step in steps if step.get("name") == "Save board package cache"
+        )
         for step in (restore, save):
             key = step["with"]["key"]
             self.assertIn("hashFiles(inputs.package-cache-hash-files)", key)
@@ -742,12 +1087,16 @@ class FractionalWorkflowTests(unittest.TestCase):
             ):
                 with self.subTest(matrix_job=f"{workflow_file}:{matrix_job}"):
                     passed = self.load(workflow_file)["jobs"][matrix_job]["with"]
-                    self.assertEqual("${{ matrix.package_cache_path }}", passed["package-cache-path"])
+                    self.assertEqual(
+                        "${{ matrix.package_cache_path }}", passed["package-cache-path"]
+                    )
                     self.assertEqual(
                         "${{ matrix.package_cache_hash_files }}",
                         passed["package-cache-hash-files"],
                     )
-            include = self.load("ci-full.yml")["jobs"]["boards"]["strategy"]["matrix"]["include"]
+            include = self.load("ci-full.yml")["jobs"]["boards"]["strategy"]["matrix"][
+                "include"
+            ]
             entry = next(row for row in include if row["workflow"] == workflow)
             for key, value in expected.items():
                 self.assertEqual(value, entry[key], f"ci-full board matrix {key}")
@@ -759,14 +1108,21 @@ class FractionalWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 render_workflows.validate_source_paths(
-                    {"families": {}, "boards": [{"workflow": "x.yml", "package_cache": broken}]},
+                    {
+                        "families": {},
+                        "boards": [{"workflow": "x.yml", "package_cache": broken}],
+                    },
                     [],
                 )
 
     def test_called_workflows_fit_inside_their_callers_grant(self):
-        workflows = {path.name: self.load(path.name) for path in render_workflows.WORKFLOWS_DIR.glob("*.yml")}
+        workflows = {
+            path.name: self.load(path.name)
+            for path in render_workflows.WORKFLOWS_DIR.glob("*.yml")
+        }
         failures = called_workflow_failures(workflows)
         self.assertEqual([], failures, "\n".join(failures))
+
 
 if __name__ == "__main__":
     unittest.main()
