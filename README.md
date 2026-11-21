@@ -426,6 +426,9 @@ Testing, troubleshooting, linting, release, and local setup instructions live
 in [`docs/development/`](docs/development/README.md). Project-wide rules for
 contributors and LLM agents are in [`CLAUDE.md`](CLAUDE.md).
 
+Use `./push` to run or reuse the required local CI checks before publishing a
+branch. Use `./push --prove-only` to record the attestations locally.
+
 ## License
 
 `fbuild` is free software licensed under the GNU Affero General Public
