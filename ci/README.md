@@ -119,9 +119,15 @@ fail coverage. This policy is tracked in [#1698](https://github.com/FastLED/fbui
   served arm that fell back to source: a ratio from two source builds reads as a 1.00x
   speedup and measures nothing, which decision 6 makes a hard failure. `--check`
   applies the 10 % regression gate to the newest run against `latest.json` and exits 3
-  under `--fail`. Tested by `test_artifact_serving_bench.py` against a real `fbuild`
-  shim. The nightly step that invokes it, plus `bytes_downloaded` and
-  `fallback_rung_histogram` (the ladder exposes no rung numbers yet), remain open.
+  under `--fail`. `--only-if-published` asks the catalog the ladder itself reads -- same
+  index, same shard, same pinned size/SHA-256 -- and exits 0 with one notice line when
+  nothing is published for the reference cell, so the nightly harness is green-and-idle
+  until a publisher uploads a tree instead of failing every night; `--baseline` points
+  the gate at the previous measurement, because `--measure` has just overwritten
+  `latest.json`. Runs from `.github/workflows/artifact-serving-bench.yml`. Tested by
+  `test_artifact_serving_bench.py` against a real `fbuild` shim and real index/shard
+  fixtures. Still open: `bytes_downloaded` per arm (a network counter) and
+  `fallback_rung_histogram` (the ladder exposes no rung numbers yet).
 - **`cancel_superseded.py`** -- The merge-queue janitor: on every `merge_group` run it
   cancels the in-flight queue runs for the same PR that a newer queue run replaced, so
   they stop holding runners when `main` moves. Runs are ordered by `(created_at, id)` --

@@ -36,15 +36,26 @@ Usage (from the repository root, so ``ci`` is importable as a package):
     python3 -m ci.artifact_serving_bench --check \\
         --measurements benchmark-measurements/artifact-serving --fail
 
-Remaining for #1882 cell 6 (deliberately out of this module's scope): the
-nightly workflow step that invokes `--measure`, and the two metrics that need
-harness-level instrumentation -- `bytes_downloaded` per arm (a network counter)
-and `fallback_rung_histogram` (the ladder does not expose rung numbers yet).
+A nightly cannot measure a tree nobody published, and it must not fail for
+that reason: the ladder resolves an *exact* fingerprint, so until a publisher
+uploads one for the reference cell every served arm falls back and this module
+would refuse to report at all. `--only-if-published` therefore asks the catalog
+first (the same index and shard the ladder reads, with the same descriptor
+validation) and exits 0 with one notice line when nothing is published for the
+cell. `--baseline` points the 10 % gate at the *previous* measurement instead of
+the `latest.json` this run just wrote, so a nightly's gate compares two runs
+rather than a run against itself.
+
+Still open for #1882 cell 6: `bytes_downloaded` per arm (a network counter; the
+served arm already records its archive size, the source arm downloads a bundle
+nothing counts) and `fallback_rung_histogram` (the ladder does not expose rung
+numbers yet).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -52,6 +63,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,6 +82,25 @@ DATE_FORMAT_LENGTH = len("2026-11-28")
 SERVED_FLAG = "--prebuilt-core"
 SOURCE_FLAG = "--no-prebuilt-libs"
 ARMS = ("served", "source")
+
+DEFAULT_CATALOG_URLS = (
+    "https://fastled.github.io/fbuild/mirror/manifest.json",
+    "https://raw.githubusercontent.com/FastLED/fbuild/main/site/mirror/manifest.json",
+)
+"""The catalogs the serving ladder itself consults, in the ladder's order.
+
+Mirrors `DEFAULT_SOURCES` in `crates/fbuild-packages-fetch/src/prebuilt/reader.rs`:
+the probe is only honest if it asks the index the build will ask. Override with
+`--catalog-url` (or, as a build does, `FBUILD_MIRROR_MANIFEST_URL`).
+"""
+
+CORE_TOOL = "prebuilt-arduino-esp32"
+"""`Reader::resolve_inner` looks up `prebuilt-<framework>`; the reference cell's is this."""
+
+CATALOG_LIMIT = 8 * 1024 * 1024
+"""The reader's per-document ceiling; a bigger body is not an index it would read."""
+
+SHA_LENGTH = len("0" * 64)
 
 
 class ReportError(RuntimeError):
@@ -449,6 +481,184 @@ def measurement_files(out_dir: Path) -> list[Path]:
     return sorted(dated, key=lambda path: path.stem)
 
 
+@dataclass(frozen=True)
+class Publication:
+    """Whether the catalog offers a tree the served arm could hydrate."""
+
+    present: bool
+    reason: str
+
+
+def catalog_version(platform_version: str = REFERENCE_PLATFORM_VERSION) -> str:
+    """The catalog's version for a platform slice key: `.../core-3.3.12` -> `3.3.12`.
+
+    `PrebuiltCorePlan::core_version` is `Esp32Framework::base.version`, the
+    framework package's own `3.3.12`, and `Reader::resolve_inner` compares the
+    catalog's `channels`/`releases[].version` against exactly that. The `core-`
+    prefix belongs to the slice archive's name, not to the version.
+    """
+    segment = platform_version.rsplit("/", 1)[-1]
+    return segment.removeprefix("core-")
+
+
+def catalog_sources(
+    cli_sources: list[str] | None = None,
+    environment: dict[str, str] | None = None,
+) -> tuple[str, ...]:
+    """Where to look for a published tree: flags, then env, then the ladder's defaults."""
+    if cli_sources:
+        return tuple(cli_sources)
+    override = (environment or {}).get("FBUILD_MIRROR_MANIFEST_URL", "")
+    split = [part for part in override.replace(",", " ").split() if part]
+    return tuple(split) or DEFAULT_CATALOG_URLS
+
+
+def published_tree(
+    sources: tuple[str, ...],
+    *,
+    version: str,
+    arch: str,
+    timeout_s: float = 20.0,
+) -> Publication:
+    """Does any index in `sources` publish a tree for `arch` at `version`?
+
+    Every step mirrors `Reader::resolve_inner`, in its order: the index must be an
+    `Index` of the current schema, it must carry a `prebuilt-<framework>` tool,
+    the shard it points at must match the descriptor's pinned size **and**
+    SHA-256, and that shard must offer a release at `version` with a platform
+    entry for this MCU and an `fp-` flavor. An exact fingerprint is only knowable
+    after a build, so the flavor is matched by shape: this answers "is anything
+    published", never "is *this* tree published" -- the served arm's own
+    `prebuilt_libs.used` is what proves the exact match.
+    """
+    for source in sources:
+        body = _fetch_bytes(source, timeout_s)
+        if body is None:
+            continue
+        descriptor = _descriptor_of(_json_object(body), CORE_TOOL)
+        if descriptor is None:
+            continue
+        url, sha256_hex, size = descriptor
+        shard = _fetch_bytes(urllib.parse.urljoin(source, url), timeout_s)
+        if shard is None or not _matches_descriptor(shard, sha256_hex, size):
+            continue
+        offer = _offer_of(_json_object(shard), version=version, arch=arch)
+        if offer is not None:
+            return Publication(present=True, reason=offer)
+    return Publication(
+        present=False,
+        reason=(
+            f"no published prebuilt tree for {CORE_TOOL} {version} / {arch} in "
+            f"{len(sources)} catalog(s)"
+        ),
+    )
+
+
+def _fetch_bytes(url: str, timeout_s: float) -> bytes | None:
+    """`url`'s body, or `None` when it is unreachable, huge, or not UTF-8 JSON later."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout_s) as response:
+            body = response.read(CATALOG_LIMIT + 1)
+    except (OSError, ValueError):
+        return None
+    return body if len(body) <= CATALOG_LIMIT else None
+
+
+def _json_object(body: bytes) -> dict[str, object] | None:
+    try:
+        document = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return _object(document)
+
+
+def _object(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    return {str(key): entry for key, entry in value.items()}
+
+
+def _descriptor_of(
+    index: dict[str, object] | None, tool: str
+) -> tuple[str, str, int] | None:
+    """`(url, sha256, size_bytes)` for `tool`, or `None` when the index is unusable."""
+    if (
+        index is None
+        or index.get("kind") != "Index"
+        or index.get("schema_version") != SCHEMA
+    ):
+        return None
+    tools = _object(index.get("tools"))
+    entry = _object((tools or {}).get(tool))
+    descriptor = _object((entry or {}).get("descriptor"))
+    if descriptor is None:
+        return None
+    url = descriptor.get("url")
+    sha256_hex = descriptor.get("sha256")
+    size = descriptor.get("size_bytes")
+    if not isinstance(url, str) or not _is_sha(sha256_hex):
+        return None
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        return None
+    return url, str(sha256_hex), size
+
+
+def _is_sha(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != SHA_LENGTH:
+        return False
+    return all(character in "0123456789abcdef" for character in value)
+
+
+def _matches_descriptor(body: bytes, sha256_hex: str, size: int) -> bool:
+    """The reader's own contract: an exact size and digest, then the `Catalog` shape."""
+    if len(body) != size:
+        return False
+    return hashlib.sha256(body).hexdigest() == sha256_hex
+
+
+def _offer_of(
+    catalog: dict[str, object] | None, *, version: str, arch: str
+) -> str | None:
+    """One line naming the platform entry that covers this cell, or `None`."""
+    if not _is_our_catalog(catalog, version):
+        return None
+    releases = (catalog or {}).get("releases")
+    for entry in releases if isinstance(releases, list) else []:
+        release = _object(entry)
+        if release is None or release.get("version") != version:
+            continue
+        platforms = release.get("platforms")
+        for covered in platforms if isinstance(platforms, list) else []:
+            flavor = _flavor_for(covered, arch)
+            if flavor is not None:
+                return f"{CORE_TOOL} {version} / {arch} publishes {flavor}"
+    return None
+
+
+def _is_our_catalog(catalog: dict[str, object] | None, version: str) -> bool:
+    """`Reader::resolve_inner`'s own catalog identity checks, in its order."""
+    if catalog is None or catalog.get("kind") != "Catalog":
+        return False
+    if catalog.get("schema_version") != SCHEMA or catalog.get("tool") != CORE_TOOL:
+        return False
+    channels = _object(catalog.get("channels")) or {}
+    return channels.get(version) == version
+
+
+def _flavor_for(covered: object, arch: str) -> str | None:
+    """The `fp-` flavor of a platform entry that covers `arch`, or `None`."""
+    entry = _object(covered)
+    if entry is None:
+        return None
+    cell = _object(entry.get("platform")) or {}
+    flavor = (_object(entry.get("variant")) or {}).get("flavor")
+    if cell.get("os") != "none" or cell.get("arch") != arch:
+        return None
+    if isinstance(flavor, str) and flavor.startswith("fp-"):
+        return flavor
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="The artifact-serving cold-build benchmark: two arms, one report, one gate."
@@ -474,13 +684,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trials", type=int, default=3, help="cold trials per arm")
     parser.add_argument("--out", type=Path, help="measurements directory (--measure)")
     parser.add_argument("--sha", default=None, help="commit the measurement belongs to")
+    parser.add_argument(
+        "--only-if-published",
+        action="store_true",
+        help="measure only when the catalog publishes a tree for this cell; else exit 0",
+    )
+    parser.add_argument(
+        "--catalog-url",
+        action="append",
+        default=None,
+        help="mirror index to probe (repeatable; default: the ladder's own sources)",
+    )
+    parser.add_argument(
+        "--catalog-version",
+        default=None,
+        help="framework version the catalog publishes under (default: from --platform-version)",
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="report to gate against (--check); default: latest.json in --measurements",
+    )
     parser.add_argument("--chip", default=REFERENCE_CELL_CHIP)
     parser.add_argument("--platform-version", default=REFERENCE_PLATFORM_VERSION)
     parser.add_argument("--os", default=REFERENCE_OS)
     arguments = parser.parse_args(argv)
 
     if arguments.check:
-        return check(arguments.measurements, fail=arguments.fail)
+        return check(
+            arguments.measurements, fail=arguments.fail, baseline=arguments.baseline
+        )
     if arguments.project is None or arguments.out is None:
         parser.error("--measure needs --project and --out")
     cell = Cell(
@@ -488,6 +722,18 @@ def main(argv: list[str] | None = None) -> int:
         platform_version=arguments.platform_version,
         os=arguments.os,
     )
+    if arguments.only_if_published:
+        publication = published_tree(
+            catalog_sources(arguments.catalog_url),
+            version=arguments.catalog_version
+            or catalog_version(arguments.platform_version),
+            arch=cell.chip,
+        )
+        if not publication.present:
+            print(
+                f"artifact-serving bench: skipped -- {publication.reason}; nothing measured"
+            )
+            return 0
     try:
         report = measure(
             fbuild=arguments.fbuild,
@@ -512,8 +758,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def check(measurements: Path | None, *, fail: bool) -> int:
-    """Gate the newest dated report against `latest.json` in the same directory."""
+def check(
+    measurements: Path | None, *, fail: bool, baseline: Path | None = None
+) -> int:
+    """Gate the newest dated report against `baseline` (default: `latest.json`).
+
+    A nightly cannot use the default: `--measure` has just written `latest.json`,
+    so the comparison would be the run against itself and every night would pass
+    at 0 %. `--baseline` names the previous measurement instead.
+    """
     if measurements is None:
         print("artifact-serving bench: --check needs --measurements", file=sys.stderr)
         return 1
@@ -521,14 +774,14 @@ def check(measurements: Path | None, *, fail: bool) -> int:
     if not candidates:
         print(f"artifact-serving bench: no reports in {measurements}; nothing to gate")
         return 0
+    latest_path = baseline if baseline is not None else measurements / "latest.json"
     try:
         report = load_report(candidates[-1])
-        latest_path = measurements / "latest.json"
-        baseline = load_report(latest_path) if latest_path.exists() else None
+        previous = load_report(latest_path) if latest_path.exists() else None
     except ReportError as error:
         print(f"artifact-serving bench: {error}", file=sys.stderr)
         return 1
-    verdict = gate(report, baseline)
+    verdict = gate(report, previous)
     print(json.dumps(verdict, indent=2))
     if verdict["verdict"] == "fail":
         print(f"artifact-serving bench: FAIL - {verdict['reason']}", file=sys.stderr)

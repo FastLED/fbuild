@@ -347,3 +347,235 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             bench.main(["--check", "--measurements", str(self.fixture.out)]), 0
         )
+
+
+def write_catalog(
+    root: Path,
+    *,
+    version: str = bench.catalog_version(),
+    arch: str = bench.REFERENCE_CELL_CHIP,
+    flavor: str = "fp-0123456789abcdef",
+    tool: str = bench.CORE_TOOL,
+) -> Path:
+    """A real index + shard pair on disk, with the descriptor the reader demands.
+
+    The shard's descriptor carries the *real* SHA-256 and size of its bytes, so a
+    probe that skips the digest check would still pass here -- the tampered-shard
+    test is what proves the check is load-bearing.
+    """
+    import hashlib
+
+    shard = {
+        "kind": "Catalog",
+        "schema_version": 1,
+        "tool": tool,
+        "channels": {version: version},
+        "releases": [
+            {
+                "tool": tool,
+                "version": version,
+                "platforms": [
+                    {
+                        "platform": {"os": "none", "arch": arch, "abi": "s3"},
+                        "variant": {"flavor": flavor},
+                        "asset": {"urls": ["core.tar.zst"], "sha256": "1" * 64},
+                    }
+                ],
+            }
+        ],
+    }
+    shard_path = root / "prebuilt-shard.json"
+    shard_bytes = json.dumps(shard).encode("utf-8")
+    shard_path.write_bytes(shard_bytes)
+    index = {
+        "kind": "Index",
+        "schema_version": 1,
+        "tools": {
+            bench.CORE_TOOL: {
+                "descriptor": {
+                    "url": shard_path.name,
+                    "sha256": hashlib.sha256(shard_bytes).hexdigest(),
+                    "size_bytes": len(shard_bytes),
+                }
+            }
+        },
+    }
+    index_path = root / "manifest.json"
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    return index_path
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_the_reference_cell_is_reported_published_with_its_flavor(self) -> None:
+        index = write_catalog(self.root)
+        publication = bench.published_tree(
+            (index.as_uri(),), version="3.3.12", arch="esp32s3"
+        )
+        self.assertTrue(publication.present)
+        self.assertIn("fp-0123456789abcdef", publication.reason)
+
+    def test_another_mcu_is_not_this_cell(self) -> None:
+        index = write_catalog(self.root, arch="esp32c3")
+        publication = bench.published_tree(
+            (index.as_uri(),), version="3.3.12", arch="esp32s3"
+        )
+        self.assertFalse(publication.present)
+        self.assertIn("esp32s3", publication.reason)
+
+    def test_another_version_is_not_this_cell(self) -> None:
+        index = write_catalog(self.root, version="3.3.13")
+        publication = bench.published_tree(
+            (index.as_uri(),), version="3.3.12", arch="esp32s3"
+        )
+        self.assertFalse(publication.present)
+
+    def test_a_shard_that_does_not_match_its_descriptor_is_not_a_publication(
+        self,
+    ) -> None:
+        index = write_catalog(self.root)
+        shard = self.root / "prebuilt-shard.json"
+        # Same LENGTH, different BYTES: the descriptor's size still matches, so
+        # only the SHA-256 check can refuse this shard. Swapping the flavor for
+        # another same-length one would also satisfy arch/version, which is what
+        # makes the digest -- not the size -- the load-bearing check.
+        tampered = shard.read_text(encoding="utf-8").replace(
+            "fp-0123456789abcdef", "fp-fedcba9876543210"
+        )
+        self.assertNotEqual(tampered, shard.read_text(encoding="utf-8"))
+        shard.write_text(tampered, encoding="utf-8")
+        publication = bench.published_tree(
+            (index.as_uri(),), version="3.3.12", arch="esp32s3"
+        )
+        self.assertFalse(publication.present)
+
+    def test_an_index_without_the_tool_is_not_a_publication(self) -> None:
+        index = write_catalog(self.root)
+        index.write_text(
+            json.dumps({"kind": "Index", "schema_version": 1, "tools": {}}),
+            encoding="utf-8",
+        )
+        publication = bench.published_tree(
+            (index.as_uri(),), version="3.3.12", arch="esp32s3"
+        )
+        self.assertFalse(publication.present)
+
+    def test_an_unreachable_source_is_skipped_for_the_next_one(self) -> None:
+        index = write_catalog(self.root)
+        missing = (self.root / "absent" / "manifest.json").as_uri()
+        publication = bench.published_tree(
+            (missing, index.as_uri()), version="3.3.12", arch="esp32s3"
+        )
+        self.assertTrue(publication.present)
+
+    def test_the_catalog_version_is_the_frameworks_own_version(self) -> None:
+        # `prebuilt_pack` publishes `channels["3.3.12"]`/`releases[].version` while
+        # the archive is named `arduino-esp32-core-3.3.12-...`; the `core-` prefix
+        # is the archive's, not the version's.
+        self.assertEqual(
+            bench.catalog_version("framework-arduinoespressif32-libs/core-3.3.12"),
+            "3.3.12",
+        )
+        self.assertEqual(bench.catalog_version("3.3.12"), "3.3.12")
+        self.assertEqual(bench.catalog_version(), "3.3.12")
+
+    def test_a_manifest_url_in_the_environment_replaces_the_defaults(self) -> None:
+        index = write_catalog(self.root)
+        self.assertEqual(
+            bench.catalog_sources(None, {"FBUILD_MIRROR_MANIFEST_URL": index.as_uri()}),
+            (index.as_uri(),),
+        )
+        self.assertEqual(bench.catalog_sources(None, {}), bench.DEFAULT_CATALOG_URLS)
+
+
+class PublishedGateTests(unittest.TestCase):
+    """`--only-if-published` and `--baseline`, driven through `main`."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fixture = Fixture(Path(self.tmp.name))
+
+    def test_nothing_published_skips_without_building_anything(self) -> None:
+        missing = (self.fixture.root / "absent.json").as_uri()
+        code = bench.main(
+            [
+                "--measure",
+                "--only-if-published",
+                "--catalog-url",
+                missing,
+                "--project",
+                str(self.fixture.project),
+                "--out",
+                str(self.fixture.out),
+                "--fbuild",
+                str(self.fixture.fbuild),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.fixture.invocations(), [])
+        self.assertEqual(bench.measurement_files(self.fixture.out), [])
+
+    def test_a_published_tree_is_measured(self) -> None:
+        index = write_catalog(self.fixture.root)
+        code = bench.main(
+            [
+                "--measure",
+                "--only-if-published",
+                "--catalog-url",
+                index.as_uri(),
+                "--trials",
+                "1",
+                "--project",
+                str(self.fixture.project),
+                "--out",
+                str(self.fixture.out),
+                "--fbuild",
+                str(self.fixture.fbuild),
+            ]
+        )
+        self.assertEqual(code, 0)
+        written = bench.measurement_files(self.fixture.out)
+        self.assertEqual(len(written), 1)
+        report = bench.load_report(written[0])
+        self.assertEqual(len(report.served.wall_s), 1)
+        self.assertEqual(len(report.source.wall_s), 1)
+        self.assertTrue(mapping(report.served.prebuilt)["used"])
+        self.assertFalse(mapping(report.source.prebuilt)["used"])
+
+    def test_check_gates_against_an_explicit_baseline(self) -> None:
+        old = bench.Report(
+            generated_at="2026-11-26T00:00:00Z",
+            sha="bc1c3d96",
+            cell=bench.REFERENCE_CELL,
+            served=bench.Arm((100.0,), None, {"used": True}),
+            source=bench.Arm((200.0,), None, {"used": False}),
+        )
+        fresh = bench.Report(
+            generated_at="2026-11-28T00:00:00Z",
+            sha="c205c448",
+            cell=bench.REFERENCE_CELL,
+            served=bench.Arm((150.0,), None, {"used": True}),
+            source=bench.Arm((300.0,), None, {"used": False}),
+        )
+        baseline_path = bench.write_report(self.fixture.out, old)
+        bench.write_report(self.fixture.out, fresh)
+        code = bench.main(
+            [
+                "--check",
+                "--measurements",
+                str(self.fixture.out),
+                "--baseline",
+                str(baseline_path),
+                "--fail",
+            ]
+        )
+        self.assertEqual(code, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
