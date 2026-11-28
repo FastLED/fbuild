@@ -1,0 +1,158 @@
+name: Artifact Serving Benchmark
+
+# Decision 6 of `docs/design/artifact-serving-decisions.md` -- the last cell of
+# FastLED/fbuild#1882, measurable since the #2196 consumer landed -- as a
+# recurring measurement instead of a one-off.
+#
+# Two arms of ONE cell, in one job: `cold_first_compile_wall_s` with the
+# exact-fingerprint core objects served, and the `--no-prebuilt-libs` control
+# in the same run. `ci/artifact_serving_bench.py` refuses to report a served arm
+# that fell back to source, because a ratio between two source builds reads as
+# a 1.00x speedup and measures nothing.
+#
+# Deliberately NOT part of `benchmark-build-comparison.yml`: that workflow shapes
+# the link to 10 Mbit for the PlatformIO comparison and owns the Pages render,
+# and a research measurement must not be able to redden the published site. Here
+# there is no shaping and no publishing -- the report is an artifact plus one
+# summary block -- so a served-vs-source ratio measures compile work, not link
+# speed.
+on:
+  workflow_dispatch:
+  schedule:
+    # Nightly, off the top of the hour and off the comparison benchmark's 09:17
+    # slot (decision 6's cadence: "nightly full matrix; reference cell only on
+    # every PR" -- this is the first half). While no tree is published the run is
+    # a ~1 minute catalog probe that exits 0, so the cadence costs nothing until
+    # there is something to measure.
+    - cron: '43 8 * * *'
+
+concurrency:
+  # One slot per trigger, never shared with a push/PR slot: a queued scheduled
+  # run is evicted by any arrival in its group (`cancel-in-progress: false` only
+  # protects the run already executing), and a measurement is additive, so a
+  # second one may queue behind the first. Enforced by
+  # ci/check_workflow_concurrency.py.
+  group: artifact-serving-bench-${{ github.event_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  SOLDR_TARGET_BLOCK_FREE_GB: '2'
+
+jobs:
+  measure:
+    name: Measure served vs source on the reference cell
+    runs-on: ubuntu-24.04
+    # Four cold ESP32-S3 builds (two arms x two trials) plus one release build of
+    # fbuild; a cold install of the 3.3.12 libs is the long pole.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v3
+
+      - name: Setup soldr
+        uses: zackees/setup-soldr@v0
+        with:
+          cache-key-suffix: artifact-serving-bench
+          cache: true
+          build-cache: true
+          target-cache: true
+          prebuild-deps: none
+          linker: platform-default
+          cache-payload-warn-bytes: 2GiB
+
+      - name: Build fbuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          soldr cargo build --release -p fbuild-cli --bin fbuild
+
+      - name: Restore the previous measurement
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `--check` gates the newest report against a BASELINE, and the default
+          # baseline is `latest.json` -- which the measurement about to run
+          # overwrites, so the gate would compare a run against itself. The
+          # series lives on the `benchmark-stats` branch next to the comparison
+          # benchmark's; restore it first and gate against the newest document
+          # that was published before today.
+          mkdir -p benchmark-measurements/artifact-serving
+          if ! git ls-remote --exit-code origin refs/heads/benchmark-stats >/dev/null; then
+            echo "No benchmark-stats branch yet; this run is the first measurement."
+            exit 0
+          fi
+          git fetch --depth=1 origin refs/heads/benchmark-stats
+          for name in $(git ls-tree --name-only FETCH_HEAD benchmark-measurements/artifact-serving/ | head -50); do
+            git show "FETCH_HEAD:${name}" > "benchmark-measurements/artifact-serving/$(basename "${name}")" || true
+          done
+          previous="$(ls -1 benchmark-measurements/artifact-serving/*.json 2>/dev/null | grep -v latest.json | sort | tail -1 || true)"
+          if [[ -n "${previous}" ]]; then
+            echo "ARTIFACT_SERVING_BASELINE=${previous}" >> "${GITHUB_ENV}"
+            echo "Baseline for the 10% gate: ${previous}"
+          else
+            echo "No previous artifact-serving measurement; the gate reports 'no baseline yet'."
+          fi
+
+      - name: Measure both arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `--only-if-published` asks the catalog the ladder itself reads and
+          # exits 0 with one notice line when nothing is published for the
+          # reference cell, so this job is green-and-idle until a publisher
+          # uploads a tree. Once one exists, a served arm that falls back is a
+          # FAILURE (decision 6): the catalog publishes a tree this toolchain
+          # cannot hydrate, which is the signal this job exists to give.
+          args=(--measure --only-if-published
+            --project bench/blink --env esp32s3 --trials 2
+            --fbuild target/release/fbuild
+            --out benchmark-measurements/artifact-serving
+            --sha "${GITHUB_SHA}")
+          uv run --no-project python -m ci.artifact_serving_bench "${args[@]}"
+
+          if [[ ! -f benchmark-measurements/artifact-serving/latest.json ]]; then
+            echo "No measurement written; skipping the gate." >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          check=(--check --measurements benchmark-measurements/artifact-serving --fail)
+          if [[ -n "${ARTIFACT_SERVING_BASELINE:-}" ]]; then
+            check+=(--baseline "${ARTIFACT_SERVING_BASELINE}")
+          fi
+          uv run --no-project python -m ci.artifact_serving_bench "${check[@]}" \
+            | tee benchmark-measurements/artifact-serving/verdict.json
+
+      - name: Summarize the measurement
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=benchmark-measurements/artifact-serving/latest.json
+          {
+            echo "## Artifact-serving benchmark (decision 6)"
+            echo
+            if [[ ! -f "${latest}" ]]; then
+              echo "No measurement this run (nothing published for the reference cell, or the arms were not measurable); see the job log."
+            else
+              jq -r '"- cell: \\(.cell.chip) / \\(.cell.platform_version)",
+                     "- trials: \\(.trials)",
+                     "- cold_first_compile_wall_s (served): \\(.metrics.cold_first_compile_wall_s)",
+                     "- cold_first_compile_wall_s_source (control): \\(.metrics.cold_first_compile_wall_s_source)",
+                     "- speedup_ratio: \\(.metrics.speedup_ratio)"' "${latest}"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload the measurement
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: artifact-serving-measurement-${{ github.sha }}
+          path: benchmark-measurements/artifact-serving
+          if-no-files-found: warn
+          retention-days: 90

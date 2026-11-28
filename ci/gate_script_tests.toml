@@ -13,6 +13,13 @@ schema = 1
 
 untested = []
 
+[scripts.artifact_serving_bench]
+# Decision 6's two-arm measurement: a served arm that fell back is refused, the
+# publication probe must answer from the ladder's own index (with the reader's
+# descriptor validation), and `--baseline` must gate against a previous run
+# rather than the `latest.json` the measurement just wrote.
+tests = ["ci/test_artifact_serving_bench.py"]
+
 [scripts.audit_ignored_tests]
 tests = ["ci/test_audit_ignored_tests.py"]
 
