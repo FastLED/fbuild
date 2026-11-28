@@ -82,14 +82,15 @@ pub(super) fn run_checks() {
 }
 
 async fn check_capture() {
-    let dir = std::env::temp_dir();
+    // `/` is its own canonical path, so `pwd` must print it verbatim.
+    let dir = std::path::Path::new("/");
     let out = fbuild_core::subprocess::run_command(
         &[
             "sh",
             "-c",
             "echo out; echo err >&2; pwd; echo \"$FBUILD_2209\"; exit 3",
         ],
-        Some(&dir),
+        Some(dir),
         Some(&[("FBUILD_2209", "env-ok")]),
         Some(Duration::from_secs(30)),
     )
@@ -99,8 +100,7 @@ async fn check_capture() {
     assert!(out.stderr.contains("err"), "{out:?}");
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(lines[0], "out", "{out:?}");
-    let canonical = std::fs::canonicalize(&dir).expect("canonical temp dir");
-    assert_eq!(std::path::Path::new(lines[1]), canonical, "{out:?}");
+    assert_eq!(lines[1], "/", "{out:?}");
     assert_eq!(lines[2], "env-ok", "{out:?}");
 
     // Inherited environment reaches the child when no overlay is given.
