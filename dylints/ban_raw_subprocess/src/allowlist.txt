@@ -39,3 +39,11 @@ crates/fbuild-toolchain/src/toolchain/riscv.rs
 # `fbuild_core::subprocess` would swallow the prompt and make gdb unusable.
 # Documented inline at the call site.
 crates/fbuild-cli/src/cli/debug.rs
+
+# Linux spawn helper (FastLED/fbuild#2209). `spawn_helper.rs` starts the
+# helper with a hook-free `posix_spawn` (so the daemon is never forked), and
+# `spawn_helper_server.rs` is the helper process itself, forking contained
+# children from its own small image. Both are the containment mechanism
+# `spawn_tokio_contained` routes through, so they cannot call it.
+crates/fbuild-core/src/platform/linux/spawn_helper.rs
+crates/fbuild-core/src/platform/linux/spawn_helper_server.rs

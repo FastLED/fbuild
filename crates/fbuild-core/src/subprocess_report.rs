@@ -30,7 +30,8 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 
 use super::{
-    build_command, bytes_to_lines_string, exit_code_from, spawn_err, stop_timed_out_command,
+    build_planned, bytes_to_lines_string, exit_code_from, spawn_built, spawn_err,
+    stop_timed_out_command,
 };
 use crate::{FbuildError, Result};
 
@@ -94,11 +95,10 @@ pub async fn run_command_reporting_with_limit(
     if args.is_empty() {
         return Err(FbuildError::Other("empty command".to_string()));
     }
-    let mut cmd = build_command(
+    let mut built = build_planned(
         args, cwd, env, /*capture=*/ true, /*stdin_piped=*/ false,
     )?;
-    let mut child = crate::platform::process::spawn_tokio_contained(&mut cmd)
-        .map_err(|e| spawn_err(args, e))?;
+    let mut child = spawn_built(&mut built).map_err(|e| spawn_err(args, e))?;
     let pid = child.id().unwrap_or(0);
 
     // The drain tasks own their pipes, so a deadline that fires below cannot

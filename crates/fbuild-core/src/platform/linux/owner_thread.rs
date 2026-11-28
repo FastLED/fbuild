@@ -8,6 +8,11 @@
 //! after its idle keep-alive and SIGKILLs every child it forked, mid-compile.
 //! Forking here instead makes the signal mean what containment intends -- the
 //! daemon process died -- because this thread lives as long as the process.
+//!
+//! Since FastLED/fbuild#2209 the daemon's `run_command` family normally hands
+//! contained spawns to the spawn helper (`spawn_helper.rs`), which forks from
+//! its own small, single-threaded image. This thread remains the fallback for
+//! images without the helper and for spawns the helper cannot take.
 
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 

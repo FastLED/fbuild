@@ -67,6 +67,10 @@ struct Args {
 /// Called by the `fbuild-daemon` binary shim today, and by `fbuild`'s
 /// `argv[0]` multicall dispatch once one image ships (FastLED/fbuild#1851).
 pub fn run() -> i32 {
+    // FastLED/fbuild#2209: this image doubles as the daemon's spawn helper.
+    if let Some(code) = fbuild_core::platform::process::run_spawn_helper_if_requested() {
+        return code;
+    }
     // FastLED/fbuild#1361 — first statement in the process, ahead of the tokio
     // runtime build below, argument parsing, containment setup, the broadcast
     // hub, and the tracing subscriber. Every allocation made before the
@@ -185,6 +189,8 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     if let Err(e) = fbuild_core::platform::process::init_containment("FBUILD-DAEMON") {
         eprintln!("warning: failed to install process containment: {}", e);
     }
+    // FastLED/fbuild#2209: a small helper, not this daemon, forks contained children.
+    fbuild_core::platform::process::enable_spawn_helper();
 
     // APE (cosmocc) host tools: keep extracted loaders under fbuild's own cache.
     fbuild_core::platform::ape::set_default_cache_root(fbuild_paths::get_cache_root().join("ape"));

@@ -513,6 +513,41 @@ extern "system" {
     fn TerminateProcess(handle: Handle, exit_code: u32) -> i32;
 }
 
+/// No spawn helper on this host: contained children spawn in-process.
+pub(crate) enum HelperChild {}
+
+impl HelperChild {
+    pub(crate) fn id(&self) -> Option<u32> {
+        match *self {}
+    }
+
+    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match *self {}
+    }
+
+    pub(crate) fn start_kill(&mut self) -> std::io::Result<()> {
+        match *self {}
+    }
+}
+
+pub(crate) fn spawn_via_helper(
+    _command: &tokio::process::Command,
+    _plan: &crate::platform::process::ContainedStdioPlan,
+    _env_cleared: bool,
+) -> crate::platform::process::HelperOutcome<crate::platform::process::ContainedTokioChild> {
+    crate::platform::process::HelperOutcome::Unavailable
+}
+
+pub(crate) fn enable_spawn_helper() {}
+
+pub(crate) fn run_spawn_helper_if_requested() -> Option<i32> {
+    None
+}
+
+pub(crate) fn spawn_helper_pid() -> Option<u32> {
+    None
+}
+
 #[cfg(test)]
 mod shutdown_handler_tests {
     #[test]

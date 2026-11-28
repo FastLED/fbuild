@@ -9,6 +9,9 @@ mod owner_thread;
 pub(super) mod process;
 pub(super) mod pty;
 pub(super) mod runtime;
+mod spawn_helper;
+mod spawn_helper_server;
+mod spawn_helper_wire;
 pub(super) mod usb_pnp;
 
 pub(super) const HOST_OS: HostOs = HostOs::Linux;

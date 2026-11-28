@@ -11,7 +11,8 @@ than mocking it.
 - `containment_harness.rs` — drives the process-containment integration
   test (FastLED/fbuild#32). Acts as a parent, child, or grandchild
   depending on the role argument passed on the command line; see the
-  module-level doc-comment in the source.
+  module-level doc-comment in the source. Its spawn-helper roles live in
+  `harness_roles/` (FastLED/fbuild#2209).
 
 ## Library modules
 
