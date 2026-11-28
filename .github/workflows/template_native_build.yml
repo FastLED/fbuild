@@ -136,7 +136,7 @@ jobs:
       - name: Setup soldr
         id: setup-soldr
         timeout-minutes: 10
-        uses: zackees/setup-soldr@v0
+        uses: zackees/setup-soldr@f856ba74fca02cf914c99d69a8e06c5fa6b6ce9c
         with:
           cache: true
           build-cache: true

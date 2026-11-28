@@ -57,7 +57,7 @@ jobs:
       - uses: astral-sh/setup-uv@v3
 
       - name: Setup soldr
-        uses: zackees/setup-soldr@v0
+        uses: zackees/setup-soldr@f856ba74fca02cf914c99d69a8e06c5fa6b6ce9c
         with:
           cache-key-suffix: artifact-serving-bench
           cache: true

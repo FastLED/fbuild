@@ -64,7 +64,7 @@ jobs:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
       - name: Setup soldr
         id: setup-soldr
-        uses: zackees/setup-soldr@v0
+        uses: zackees/setup-soldr@f856ba74fca02cf914c99d69a8e06c5fa6b6ce9c
         with:
           cache-key-suffix: fmt-fmt
           cache: true

@@ -160,7 +160,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: zackees/setup-soldr@v0
+      - uses: zackees/setup-soldr@f856ba74fca02cf914c99d69a8e06c5fa6b6ce9c
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
