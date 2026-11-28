@@ -68,7 +68,6 @@ struct Args {
 /// `argv[0]` multicall dispatch once one image ships (FastLED/fbuild#1851).
 pub fn run() -> i32 {
     // FastLED/fbuild#2209: this image doubles as the daemon's spawn helper.
-    // A helper invocation must not start a profiler, runtime, or daemon.
     if let Some(code) = fbuild_core::platform::process::run_spawn_helper_if_requested() {
         return code;
     }
@@ -190,8 +189,7 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     if let Err(e) = fbuild_core::platform::process::init_containment("FBUILD-DAEMON") {
         eprintln!("warning: failed to install process containment: {}", e);
     }
-    // FastLED/fbuild#2209: contained children are forked by a small helper
-    // process (started lazily) instead of by this large daemon.
+    // FastLED/fbuild#2209: a small helper, not this daemon, forks contained children.
     fbuild_core::platform::process::enable_spawn_helper();
 
     // APE (cosmocc) host tools: keep extracted loaders under fbuild's own cache.

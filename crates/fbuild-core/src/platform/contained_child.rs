@@ -144,7 +144,8 @@ pub fn spawn_tokio_contained_planned(
     plan: ContainedStdioPlan,
     env_cleared: bool,
 ) -> std::io::Result<ContainedTokioChild> {
-    if crate::platform::process::containment_is_initialized() && tokio::runtime::Handle::try_current().is_ok()
+    if crate::platform::process::containment_is_initialized()
+        && tokio::runtime::Handle::try_current().is_ok()
     {
         crate::platform::process::apply_originator(command);
         match crate::platform::selected::process::spawn_via_helper(command, &plan, env_cleared) {

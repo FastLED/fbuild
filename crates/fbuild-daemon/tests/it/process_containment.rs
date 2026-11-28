@@ -160,8 +160,15 @@ fn daemon_children_die_when_daemon_dies() {
 // Linux spawn helper (FastLED/fbuild#2209)
 // ---------------------------------------------------------------------------
 
+/// The spawn helper exists only on Linux; elsewhere these tests have nothing to check.
+fn helper_host() -> bool {
+    matches!(
+        fbuild_core::platform::host::current_os(),
+        fbuild_core::platform::host::HostOs::Linux
+    )
+}
+
 /// A pid that is gone or only a zombie no longer runs anything.
-#[cfg(target_os = "linux")]
 fn pid_runs(pid: u32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat
@@ -173,9 +180,11 @@ fn pid_runs(pid: u32) -> bool {
 
 /// Spawn, stdio, exit codes, cwd/env, missing programs, timeout and kill all
 /// behave through the helper as they do in-process.
-#[cfg(target_os = "linux")]
 #[test]
 fn spawn_helper_runs_commands_with_timeout_and_kill() {
+    if !helper_host() {
+        return;
+    }
     let harness = std::env::var("CARGO_BIN_EXE_containment_harness")
         .expect("containment harness binary path");
     // allow-direct-spawn: integration-test driver invoking the containment harness binary.
@@ -194,9 +203,11 @@ fn spawn_helper_runs_commands_with_timeout_and_kill() {
 }
 
 /// Killing the owner takes the helper and every child it started with it.
-#[cfg(target_os = "linux")]
 #[test]
 fn spawn_helper_and_its_children_die_with_the_owner() {
+    if !helper_host() {
+        return;
+    }
     let harness = std::env::var("CARGO_BIN_EXE_containment_harness")
         .expect("containment harness binary path");
     // allow-direct-spawn: integration-test driver invoking the containment harness binary.
