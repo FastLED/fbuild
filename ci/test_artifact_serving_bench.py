@@ -56,17 +56,26 @@ SHIM = """#!{python}
 import json, os, sys, time
 
 args = sys.argv[1:]
+project = args[1]
+probe = False
+for root, dirs, names in os.walk(project):
+    dirs[:] = [d for d in dirs if d not in (".git", ".pio", "build", "node_modules", "target")]
+    for name in names:
+        if name.endswith((".ino", ".cpp")):
+            with open(os.path.join(root, name), encoding="utf-8", errors="ignore") as handle:
+                if "fbuild_serving_probe" in handle.read():
+                    probe = True
 log = os.environ.get("SHIM_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({{"argv": args, "cache": os.environ.get("FBUILD_CACHE_DIR")}}) + "\\n")
+        handle.write(json.dumps({{"argv": args, "cache": os.environ.get("FBUILD_CACHE_DIR"), "probe": probe}}) + "\\n")
 
 served = "--prebuilt-core" in args
 if os.environ.get("SHIM_FORCE_SOURCE") == "1":
     served = False
 time.sleep(float(os.environ.get("SHIM_SLEEP", "0.01")))
-
-project = args[1]
+if probe and os.environ.get("SHIM_FAIL_ON_PROBE") == "1":
+    raise SystemExit(9)
 env_name = args[args.index("-e") + 1]
 if served:
     record = {{
@@ -100,6 +109,8 @@ class Fixture:
         self.root = tmp
         self.project = tmp / "project"
         self.project.mkdir()
+        self.sketch = self.project / "project.ino"
+        self.sketch.write_text("void setup() {}\n\nvoid loop() {}\n", encoding="utf-8")
         self.log = tmp / "shim.jsonl"
         self.fbuild = tmp / "fbuild"
         self.fbuild.write_text(SHIM.format(python=sys.executable), encoding="utf-8")
@@ -157,8 +168,11 @@ class MeasureTests(unittest.TestCase):
     def test_each_trial_gets_its_own_empty_cache_root(self) -> None:
         self.fixture.measure(trials=2)
         caches = [str(entry["cache"]) for entry in self.fixture.invocations()]
-        self.assertEqual(len(caches), 4)
+        # Two arms x two trials x (one cold build + one warm build).
+        self.assertEqual(len(caches), 8)
         self.assertEqual(len(set(caches)), 4)
+        for cache in set(caches):
+            self.assertEqual(caches.count(cache), 2)
         for cache in caches:
             self.assertTrue(cache)
 
@@ -172,8 +186,9 @@ class MeasureTests(unittest.TestCase):
         ]
         served = [argv for argv in commands if "--prebuilt-core" in argv]
         source = [argv for argv in commands if "--no-prebuilt-libs" in argv]
-        self.assertEqual(len(served), 1)
-        self.assertEqual(len(source), 1)
+        # One cold and one warm build per arm.
+        self.assertEqual(len(served), 2)
+        self.assertEqual(len(source), 2)
         self.assertNotIn("--prebuilt-core", source[0])
 
     def test_a_served_arm_that_fell_back_to_source_is_not_a_measurement(self) -> None:
@@ -206,6 +221,63 @@ class MeasureTests(unittest.TestCase):
             )
         self.assertIn("served arm exited 7", str(caught.exception))
 
+    def test_a_warm_trial_rebuilds_after_one_unit_changed_and_restores_it(
+        self,
+    ) -> None:
+        original = self.fixture.sketch.read_bytes()
+        self.fixture.measure(trials=1)
+        self.assertEqual(self.fixture.sketch.read_bytes(), original)
+        probes = [bool(entry["probe"]) for entry in self.fixture.invocations()]
+        # Per arm: the cold build sees the pristine sketch, the warm build sees
+        # exactly one appended unit.
+        self.assertEqual(probes.count(True), 2)
+        self.assertEqual(probes.count(False), 2)
+
+    def test_warm_incremental_is_reported_per_arm(self) -> None:
+        report = self.fixture.measure(trials=2)
+        document = report.as_json()
+        arms = mapping(document["arms"])
+        for name, arm in (("served", report.served), ("source", report.source)):
+            entry = mapping(arms[name])
+            self.assertEqual(len(entry["warm_s"]), 2)  # type: ignore[arg-type]
+            recorded = number(entry["warm_incremental_s"])
+            self.assertIsNotNone(arm.warm_p50_s)
+            self.assertEqual(recorded, round(number(arm.warm_p50_s), 3))
+        metrics = mapping(document["metrics"])
+        self.assertEqual(
+            number(metrics["warm_incremental_s"]),
+            round(number(report.served.warm_p50_s), 3),
+        )
+        self.assertIn("warm_incremental_s_source", metrics)
+
+    def test_a_project_with_no_sketch_source_refuses_to_measure(self) -> None:
+        self.fixture.sketch.unlink()
+        (self.fixture.project / "header_only.h").write_text(
+            "// nothing to rebuild\n", encoding="utf-8"
+        )
+        with self.assertRaises(bench.ArmError) as caught:
+            self.fixture.measure(trials=1)
+        self.assertIn("no .ino", str(caught.exception))
+
+    def test_a_warm_failure_names_the_warm_phase(self) -> None:
+        environment = self.fixture.environment() | {"SHIM_FAIL_ON_PROBE": "1"}
+        with self.assertRaises(bench.ArmError) as caught:
+            bench.measure(
+                fbuild=self.fixture.fbuild,
+                project=self.fixture.project,
+                env_name="esp32s3",
+                cell=bench.REFERENCE_CELL,
+                trials=1,
+                out_dir=self.fixture.out,
+                environment=environment,
+                sleep_between_trials_s=0.0,
+            )
+        self.assertIn("served warm arm exited 9", str(caught.exception))
+        self.assertEqual(
+            self.fixture.sketch.read_text(encoding="utf-8"),
+            "void setup() {}\n\nvoid loop() {}\n",
+        )
+
     def test_the_report_is_written_and_latest_follows_the_newest_run(self) -> None:
         report = self.fixture.measure(trials=1)
         path = bench.write_report(self.fixture.out, report)
@@ -233,6 +305,56 @@ class GateTests(unittest.TestCase):
             served=arm_served,
             source=arm_source,
         )
+
+    def report_with_warm(
+        self,
+        served_p50: float,
+        warm_p50: float,
+        cell: bench.Cell = bench.REFERENCE_CELL,
+    ) -> bench.Report:
+        arm_served = bench.Arm(
+            wall_s=(served_p50,),
+            bytes_downloaded=None,
+            prebuilt={"used": True},
+            warm_s=(warm_p50,),
+        )
+        arm_source = bench.Arm(
+            wall_s=(served_p50 * 2.0,),
+            bytes_downloaded=None,
+            prebuilt={"used": False},
+            warm_s=(warm_p50 * 2.0,),
+        )
+        return bench.Report(
+            generated_at="2026-11-28T15:00:00Z",
+            sha="bc1c3d96",
+            cell=cell,
+            served=arm_served,
+            source=arm_source,
+        )
+
+    def test_a_warm_regression_alone_fails_the_gate(self) -> None:
+        verdict = bench.gate(
+            self.report_with_warm(100.0, 130.0), self.report_with_warm(100.0, 100.0)
+        )
+        self.assertEqual(verdict["verdict"], "fail")
+        self.assertIn("warm_incremental_s regressed", str(verdict["reason"]))
+        self.assertAlmostEqual(number(verdict["warm_change"]), 0.3, places=6)
+
+    def test_a_baseline_without_warm_trials_does_not_gate_warm(self) -> None:
+        verdict = bench.gate(self.report_with_warm(100.0, 300.0), self.report(100.0))
+        self.assertEqual(verdict["verdict"], "pass")
+        self.assertIsNone(verdict["warm_change"])
+
+    def test_a_report_loads_when_it_carries_no_warm_trials(self) -> None:
+        document = self.report(100.0).as_json()
+        arms = mapping(document["arms"])
+        for name in ("served", "source"):
+            entry = mapping(arms[name])
+            self.assertEqual(entry["warm_s"], [])
+            self.assertIsNone(entry["warm_incremental_s"])
+        reloaded = bench.Report.from_json(document)
+        self.assertEqual(reloaded.served.warm_s, ())
+        self.assertIsNone(reloaded.served.warm_p50_s)
 
     def test_exactly_ten_percent_is_inside_the_budget(self) -> None:
         verdict = bench.gate(self.report(110.0), self.report(100.0))

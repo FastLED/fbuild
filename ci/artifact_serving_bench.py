@@ -46,16 +46,27 @@ cell. `--baseline` points the 10 % gate at the *previous* measurement instead of
 the `latest.json` this run just wrote, so a nightly's gate compares two runs
 rather than a run against itself.
 
-Still open for #1882 cell 6: `bytes_downloaded` per arm (a network counter; the
-served arm already records its archive size, the source arm downloads a bundle
-nothing counts) and `fallback_rung_histogram` (the ladder does not expose rung
-numbers yet).
+Warm is not optional either: decision 6 lists `warm_incremental_s` as the
+no-regression guard for the non-first-build case. Every trial therefore runs a
+SECOND build in the same cache root after one line is appended to the sketch's
+main translation unit, and the added declaration is removed again immediately
+(the original bytes are restored, and a restore that cannot be proven raises
+instead of leaving the caller's project edited). The served arm answers from its
+cached tree and the source arm from its installed framework, so the two warm
+numbers measure the same thing: link plus one recompiled unit.
+
+Still open for #1882 cell 6: `fallback_rung_histogram` (the ladder does not
+expose rung numbers yet). `bytes_downloaded` per arm is recorded from the
+served arm's own `prebuilt_libs` block (archive size plus whether the archive
+was transferred).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+from collections.abc import Iterator
 import json
 import os
 import statistics
@@ -82,6 +93,10 @@ DATE_FORMAT_LENGTH = len("2026-11-28")
 SERVED_FLAG = "--prebuilt-core"
 SOURCE_FLAG = "--no-prebuilt-libs"
 ARMS = ("served", "source")
+PROBE_SUFFIXES = (".ino", ".cpp")
+"""Translation units a warm probe may be appended to (a sketch's own sources)."""
+PROBE_SKIP_DIRS = frozenset({".git", ".pio", "build", "node_modules", "target"})
+"""Directories a probe search never descends into: build output is not source."""
 
 DEFAULT_CATALOG_URLS = (
     "https://fastled.github.io/fbuild/mirror/manifest.json",
@@ -152,6 +167,7 @@ class Arm:
     wall_s: tuple[float, ...]
     bytes_downloaded: int | None
     prebuilt: dict[str, object] | None
+    warm_s: tuple[float, ...] = ()
 
     @property
     def p50_s(self) -> float:
@@ -159,12 +175,23 @@ class Arm:
             raise ReportError("an arm with no trials has no p50")
         return statistics.median(self.wall_s)
 
+    @property
+    def warm_p50_s(self) -> float | None:
+        """Median of the warm trials, or `None` when the arm measured none."""
+        if not self.warm_s:
+            return None
+        return statistics.median(self.warm_s)
+
     def as_json(self) -> dict[str, object]:
         return {
             "wall_s": list(self.wall_s),
             "p50_s": round(self.p50_s, 3),
             "bytes_downloaded": self.bytes_downloaded,
             "prebuilt": self.prebuilt,
+            "warm_s": list(self.warm_s),
+            "warm_incremental_s": (
+                None if self.warm_p50_s is None else round(self.warm_p50_s, 3)
+            ),
         }
 
     @classmethod
@@ -183,7 +210,15 @@ class Arm:
         prebuilt = document.get("prebuilt")
         if prebuilt is not None:
             prebuilt = parse_object(prebuilt, f"arms.{name}.prebuilt")
-        return cls(wall_s=wall, bytes_downloaded=downloaded, prebuilt=prebuilt)
+        warm = document.get("warm_s", [])
+        if not isinstance(warm, list):
+            raise ReportError(f"arms.{name}.warm_s must be a list of seconds")
+        return cls(
+            wall_s=wall,
+            bytes_downloaded=downloaded,
+            prebuilt=prebuilt,
+            warm_s=tuple(seconds(entry, f"arms.{name}.warm_s[]") for entry in warm),
+        )
 
 
 @dataclass(frozen=True)
@@ -199,11 +234,17 @@ class Report:
     def metrics(self) -> dict[str, float]:
         served = self.served.p50_s
         source = self.source.p50_s
-        return {
+        numbers: dict[str, float] = {
             "cold_first_compile_wall_s": round(served, 3),
             "cold_first_compile_wall_s_source": round(source, 3),
             "speedup_ratio": round(source / served, 3),
         }
+        warm_served = self.served.warm_p50_s
+        warm_source = self.source.warm_p50_s
+        if warm_served is not None and warm_source is not None:
+            numbers["warm_incremental_s"] = round(warm_served, 3)
+            numbers["warm_incremental_s_source"] = round(warm_source, 3)
+        return numbers
 
     def as_json(self) -> dict[str, object]:
         return {
@@ -295,6 +336,7 @@ def measure(
     measured: dict[str, Arm] = {}
     for name, flag in (("served", SERVED_FLAG), ("source", SOURCE_FLAG)):
         wall: list[float] = []
+        warm: list[float] = []
         record: dict[str, object] | None = None
         for index in range(trials):
             if index and sleep_between_trials_s > 0.0:
@@ -303,9 +345,29 @@ def measure(
                 wall.append(
                     run_trial(fbuild, project, env_name, name, flag, cache, environment)
                 )
+                # Decision 6's `warm_incremental_s`: one more build, same cache,
+                # after a single line changed in the sketch's own source.
+                with warmed_source(project, nonce=index + 1):
+                    warm.append(
+                        run_trial(
+                            fbuild,
+                            project,
+                            env_name,
+                            name,
+                            flag,
+                            cache,
+                            environment,
+                            phase="warm",
+                        )
+                    )
             record = read_prebuilt_record(project, env_name, name)
             enforce_arm(name, record)
-        measured[name] = Arm(wall_s=tuple(wall), bytes_downloaded=None, prebuilt=record)
+        measured[name] = Arm(
+            wall_s=tuple(wall),
+            bytes_downloaded=None,
+            prebuilt=record,
+            warm_s=tuple(warm),
+        )
     return Report(
         generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         sha=sha,
@@ -323,8 +385,14 @@ def run_trial(
     flag: str,
     cache: str,
     environment: dict[str, str] | None,
+    *,
+    phase: str = "cold",
 ) -> float:
-    """One cold build of one arm; its wall-clock seconds, or [`ArmError`]."""
+    """One build of one arm; its wall-clock seconds, or [`ArmError`].
+
+    `phase` names the build in a failure message: a cold failure and a warm
+    failure are different bugs and a log must say which one happened.
+    """
     child = dict(os.environ)
     child.pop("FBUILD_PREBUILT_CORE", None)
     child.pop("FBUILD_NO_PREBUILT_LIBS", None)
@@ -351,10 +419,56 @@ def run_trial(
     elapsed = time.monotonic() - started
     if completed.returncode != 0:
         tail = (completed.stderr or completed.stdout).strip().splitlines()[-3:]
-        raise ArmError(
-            f"the {arm} arm exited {completed.returncode}: {' | '.join(tail)}"
-        )
+        label = f"the {arm} arm" if phase == "cold" else f"the {arm} {phase} arm"
+        raise ArmError(f"{label} exited {completed.returncode}: {' | '.join(tail)}")
     return round(elapsed, 3)
+
+
+def perturbable_source(project: Path) -> Path:
+    """The sketch translation unit a warm probe is appended to.
+
+    Deterministic (the first `.ino`, else the first `.cpp`, in path order) so
+    two runs of the benchmark perturb the same file, and build output is never
+    mistaken for source.
+    """
+    candidates = sorted(
+        path
+        for path in project.rglob("*")
+        if path.is_file()
+        and path.suffix in PROBE_SUFFIXES
+        and not any(part in PROBE_SKIP_DIRS for part in path.relative_to(project).parts)
+    )
+    if not candidates:
+        raise ArmError(
+            f"{project} has no {' or '.join(PROBE_SUFFIXES)} file to measure a warm "
+            "build on; `warm_incremental_s` needs one source the sketch owns"
+        )
+    return candidates[0]
+
+
+@contextlib.contextmanager
+def warmed_source(project: Path, *, nonce: int) -> Iterator[Path]:
+    """Append one exported definition to the sketch's main unit, then undo it.
+
+    A comment change is worthless here: the compiler's cache hashes what the
+    preprocessor produced, so a comment can hit the previous object and report a
+    warm build that compiled nothing. The probe is an external-linkage constant,
+    which cannot be elided, cannot warn as unused, and changes exactly one unit.
+
+    The original bytes are restored on every exit path, and the restore itself
+    is verified -- leaving the caller's project edited is not an acceptable
+    failure mode for a measurement.
+    """
+    path = perturbable_source(project)
+    original = path.read_bytes()
+    marker = f'\nextern "C" const unsigned fbuild_serving_probe_{nonce} = {nonce}u;\n'
+    path.write_bytes(original + marker.encode("utf-8"))
+    try:
+        yield path
+    finally:
+        path.write_bytes(original)
+        if path.read_bytes() != original:
+            raise ArmError(f"could not restore {path} after the warm trial")
 
 
 def read_prebuilt_record(project: Path, env_name: str, arm: str) -> dict[str, object]:
@@ -455,18 +569,51 @@ def gate(
     change = (current - previous) / previous
     verdict["baseline_s"] = round(previous, 3)
     verdict["change"] = round(change, 6)
-    if change > budget:
+    warm_change = warm_regression(report, baseline)
+    verdict["warm_change"] = None if warm_change is None else round(warm_change, 6)
+    warm_share = 0.0 if warm_change is None else warm_change * 100
+    cold_bad = change > budget
+    warm_bad = warm_change is not None and warm_change > budget
+    if cold_bad and warm_bad:
+        verdict["verdict"] = "fail"
+        verdict["reason"] = (
+            f"cold_first_compile_wall_s regressed {change * 100:.1f}% "
+            f"({previous:.1f}s -> {current:.1f}s) and warm_incremental_s "
+            f"regressed {warm_share:.1f}% on the reference cell; "
+            f"the budget is {budget * 100:.0f}%"
+        )
+    elif cold_bad:
         verdict["verdict"] = "fail"
         verdict["reason"] = (
             f"cold_first_compile_wall_s regressed {change * 100:.1f}% "
             f"({previous:.1f}s -> {current:.1f}s) on the reference cell; "
             f"the budget is {budget * 100:.0f}%"
         )
+    elif warm_bad:
+        verdict["verdict"] = "fail"
+        verdict["reason"] = (
+            f"warm_incremental_s regressed {warm_share:.1f}% on the "
+            f"reference cell; the budget is {budget * 100:.0f}%"
+        )
     else:
         verdict["reason"] = (
-            f"within the {budget * 100:.0f}% budget ({change * 100:+.1f}%)"
+            f"within the {budget * 100:.0f}% budget ({change * 100:+.1f}% cold)"
         )
     return verdict
+
+
+def warm_regression(report: Report, baseline: Report) -> float | None:
+    """Fractional change in the served arm's warm p50, or `None` without one.
+
+    A baseline measured before this document carried warm trials (schema 1 was
+    additive) has nothing to compare, and inventing a zero would read as an
+    infinite regression.
+    """
+    previous = baseline.served.warm_p50_s
+    current = report.served.warm_p50_s
+    if previous is None or current is None or previous <= 0.0:
+        return None
+    return (current - previous) / previous
 
 
 def measurement_files(out_dir: Path) -> list[Path]:

@@ -124,9 +124,16 @@ fail coverage. This policy is tracked in [#1698](https://github.com/FastLED/fbui
   nothing is published for the reference cell, so the nightly harness is green-and-idle
   until a publisher uploads a tree instead of failing every night; `--baseline` points
   the gate at the previous measurement, because `--measure` has just overwritten
-  `latest.json`. Runs from `.github/workflows/artifact-serving-bench.yml`. Tested by
+  `latest.json`. Each trial also re-measures `warm_incremental_s` (decision 6's
+  no-regression guard for the non-first-build case): one line is appended to the
+  sketch's own translation unit, a second build runs in the same cache root, and the
+  original bytes are restored -- a restore that cannot be proven raises rather than
+  leaving the caller's project edited, and the gate applies the same 10 % budget to the
+  warm p50 when both documents carry one. Runs from
+  `.github/workflows/artifact-serving-bench.yml`. Tested by
   `test_artifact_serving_bench.py` against a real `fbuild` shim and real index/shard
-  fixtures. Still open: `bytes_downloaded` per arm (a network counter) and
+  fixtures. `bytes_downloaded` per arm comes from the served arm's own `prebuilt_libs`
+  block (archive size plus whether it was transferred); still open:
   `fallback_rung_histogram` (the ladder exposes no rung numbers yet).
 - **`cancel_superseded.py`** -- The merge-queue janitor: on every `merge_group` run it
   cancels the in-flight queue runs for the same PR that a newer queue run replaced, so
