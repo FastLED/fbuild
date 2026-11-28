@@ -382,7 +382,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         # setup-soldr@v0 defaults to 0.9.52 since its promotion to a2c1d423
         # (which also keys this output cache by soldr version, setup-soldr#678),
         # so the floating tag is used as-is: no RUST-013 version pin.
-        self.assertEqual("zackees/setup-soldr@v0", setup["uses"])
+        self.assertEqual("zackees/setup-soldr@f856ba74fca02cf914c99d69a8e06c5fa6b6ce9c", setup["uses"])
         self.assertNotIn("version", setup["with"])
         names ={step.get("name") for step in lint_job["steps"]}
         for retired in ("Restore compiled Dylint libraries", "Reuse cached Dylint library tree", "Save compiled Dylint libraries"):
