@@ -30,7 +30,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, Command as TokioCommand};
+use tokio::process::Command as TokioCommand;
+
+use crate::platform::process::ContainedTokioChild as Child;
 
 use crate::platform::process;
 use crate::{FbuildError, Result};
@@ -489,10 +491,10 @@ async fn run_command_retrying_exec_busy_with_backoff(
     let timeout = resolve_default_timeout(timeout);
     let mut attempt = 1;
     loop {
-        let mut cmd = build_command(
+        let mut built = build_planned(
             args, cwd, env, /*capture=*/ true, /*stdin_piped=*/ false,
         )?;
-        match process::spawn_tokio_contained(&mut cmd) {
+        match spawn_built(&mut built) {
             Ok(child) => return wait_and_capture(child, args, timeout).await,
             Err(error) if is_exec_busy(&error) && attempt < EXEC_BUSY_ATTEMPTS => {
                 // `tokio::time::sleep`, not `std::thread::sleep`: this runs on
@@ -695,8 +697,8 @@ async fn spawn_retrying_ape_busy(
 ) -> Result<Child> {
     let mut attempt = 1;
     loop {
-        let mut cmd = build_command(args, cwd, env, capture, stdin_piped)?;
-        match process::spawn_tokio_contained(&mut cmd) {
+        let mut built = build_planned(args, cwd, env, capture, stdin_piped)?;
+        match spawn_built(&mut built) {
             Ok(child) => return Ok(child),
             Err(error)
                 if is_exec_busy(&error)
@@ -711,6 +713,7 @@ async fn spawn_retrying_ape_busy(
     }
 }
 
+#[cfg(test)]
 fn build_command(
     args: &[&str],
     cwd: Option<&Path>,
@@ -718,6 +721,16 @@ fn build_command(
     capture: bool,
     stdin_piped: bool,
 ) -> Result<TokioCommand> {
+    build_planned(args, cwd, env, capture, stdin_piped).map(|built| built.cmd)
+}
+
+fn build_planned(
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: Option<&[(&str, &str)]>,
+    capture: bool,
+    stdin_piped: bool,
+) -> Result<PlannedCommand> {
     // Explicit relative paths are relative to the requested child cwd.
     // Resolve them before spawning: Windows otherwise uses the parent's cwd,
     // while Unix applies the child's cwd during exec. Bare names retain PATH
@@ -777,7 +790,9 @@ fn build_command(
     // Build the env overlay (Windows PATH rewriting / MSYS stripping,
     // and any explicit overlay vars). When `compute_env` returns `None`
     // the child inherits the parent env verbatim.
-    if let Some(env_vec) = compute_env(args[0], env) {
+    let env_vec = compute_env(args[0], env);
+    let env_cleared = env_vec.is_some();
+    if let Some(env_vec) = env_vec {
         cmd.env_clear();
         for (k, v) in env_vec {
             cmd.env(k, v);
@@ -803,7 +818,39 @@ fn build_command(
         cmd.stdin(Stdio::inherit());
     }
 
-    Ok(cmd)
+    Ok(PlannedCommand {
+        cmd,
+        plan: stdio_plan(capture, stdin_piped),
+        env_cleared,
+    })
+}
+
+/// A command from [`build_planned`] plus the stdio and environment it set,
+/// stated so a host spawn helper can reproduce them (FastLED/fbuild#2209).
+pub(super) struct PlannedCommand {
+    pub(super) cmd: TokioCommand,
+    plan: process::ContainedStdioPlan,
+    env_cleared: bool,
+}
+
+fn spawn_built(built: &mut PlannedCommand) -> std::io::Result<Child> {
+    process::spawn_tokio_contained_planned(&mut built.cmd, built.plan, built.env_cleared)
+}
+
+/// The stdio [`build_planned`] wires for `capture` / `stdin_piped`.
+fn stdio_plan(capture: bool, stdin_piped: bool) -> process::ContainedStdioPlan {
+    use process::ChildStdio::{Inherit, Null, Piped};
+    let output = if capture { Piped } else { Inherit };
+    let stdin = match (stdin_piped, capture) {
+        (true, _) => Piped,
+        (false, true) => Null,
+        (false, false) => Inherit,
+    };
+    process::ContainedStdioPlan {
+        stdin,
+        stdout: output,
+        stderr: output,
+    }
 }
 
 fn spawn_err(args: &[&str], e: std::io::Error) -> FbuildError {

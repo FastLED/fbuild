@@ -11,6 +11,10 @@
 //! | `child`    | Spawn a contained `grandchild`, print its own PID and the         |
 //! |            | grandchild's PID to stdout, then sleep forever.                   |
 //! | `grandchild` | Sleep forever. Exists to prove grandchild-level containment.    |
+//! | `helper-parent` | Like `parent`, but the child is started by the spawn helper   |
+//! |            | (FastLED/fbuild#2209); prints `<parent> <helper> <child>`.          |
+//! | `helper-run` | Exercise spawn, stdio, exit codes, timeout and kill through the   |
+//! |            | spawn helper; prints `OK` on success.                              |
 //!
 //! The test driver (`tests/process_containment.rs`) parses the PIDs
 //! printed by each role and uses OS-specific probes to verify every PID
@@ -19,7 +23,14 @@
 use std::io::Write;
 use std::time::Duration;
 
+#[path = "harness_roles/spawn_helper.rs"]
+mod helper;
+
 fn main() {
+    // FastLED/fbuild#2209: this image serves as its own spawn helper.
+    if let Some(code) = fbuild_core::platform::process::run_spawn_helper_if_requested() {
+        std::process::exit(code);
+    }
     // Slurp the role argument; panic loudly if missing because the test
     // harness should always pass one.
     let args: Vec<String> = std::env::args().collect();
@@ -32,6 +43,8 @@ fn main() {
         "parent" => run_parent(),
         "child" => run_child(),
         "grandchild" => run_grandchild(),
+        "helper-parent" => helper::run_parent(),
+        "helper-run" => helper::run_checks(),
         other => panic!("unknown containment_harness role: {other}"),
     }
 }

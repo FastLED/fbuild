@@ -9,6 +9,57 @@ use crate::platform::process::{DetachedEnvironment, Termination};
 
 pub(crate) use super::owner_thread::spawn_tokio_on_owner_thread;
 
+pub(crate) use super::spawn_helper::HelperChild;
+
+/// Start `command` through the spawn helper so the daemon never forks
+/// (FastLED/fbuild#2209).
+pub(crate) fn spawn_via_helper(
+    command: &tokio::process::Command,
+    plan: &crate::platform::process::ContainedStdioPlan,
+    env_cleared: bool,
+) -> crate::platform::process::HelperOutcome<crate::platform::process::ContainedTokioChild> {
+    use crate::platform::process::{ContainedTokioChild, HelperOutcome};
+    let (child, pipes) = match super::spawn_helper::try_spawn(command, plan, env_cleared) {
+        HelperOutcome::Spawned(spawned) => spawned,
+        HelperOutcome::Failed(error) => return HelperOutcome::Failed(error),
+        HelperOutcome::Unavailable => return HelperOutcome::Unavailable,
+    };
+    let converted = (|| -> std::io::Result<_> {
+        let stdin = pipes
+            .stdin
+            .map(|fd| tokio::process::ChildStdin::from_std(std::process::ChildStdin::from(fd)))
+            .transpose()?;
+        let stdout = pipes
+            .stdout
+            .map(|fd| tokio::process::ChildStdout::from_std(std::process::ChildStdout::from(fd)))
+            .transpose()?;
+        let stderr = pipes
+            .stderr
+            .map(|fd| tokio::process::ChildStderr::from_std(std::process::ChildStderr::from(fd)))
+            .transpose()?;
+        Ok((stdin, stdout, stderr))
+    })();
+    match converted {
+        Ok((stdin, stdout, stderr)) => HelperOutcome::Spawned(ContainedTokioChild::from_helper(
+            child, stdin, stdout, stderr,
+        )),
+        // Dropping `child` kills it.
+        Err(error) => HelperOutcome::Failed(error),
+    }
+}
+
+pub(crate) fn enable_spawn_helper() {
+    super::spawn_helper::enable();
+}
+
+pub(crate) fn run_spawn_helper_if_requested() -> Option<i32> {
+    super::spawn_helper::run_if_requested()
+}
+
+pub(crate) fn spawn_helper_pid() -> Option<u32> {
+    super::spawn_helper::helper_pid()
+}
+
 pub(crate) fn register_daemon_shutdown_handler(
     _shutdown_tx: tokio::sync::watch::Sender<bool>,
 ) -> std::io::Result<()> {

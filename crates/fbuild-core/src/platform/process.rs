@@ -10,6 +10,13 @@ use crate::path::NormalizedPath;
 
 static CONTAINMENT: OnceLock<running_process::ContainedProcessGroup> = OnceLock::new();
 
+#[path = "contained_child.rs"]
+mod contained_child;
+pub(crate) use contained_child::HelperOutcome;
+pub use contained_child::{
+    ChildStdio, ContainedStdioPlan, ContainedTokioChild, spawn_tokio_contained_planned,
+};
+
 /// Native termination strength requested by caller-owned lifecycle policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Termination {
@@ -235,13 +242,38 @@ pub fn spawn_tokio_contained(
     spawn_tokio_contained_here(command)
 }
 
+/// Tag `command` with the containment originator, as every contained child is.
+pub(crate) fn apply_originator(command: &mut tokio::process::Command) {
+    if let Some(value) = CONTAINMENT.get().and_then(|group| group.originator_value()) {
+        command.env(running_process::ORIGINATOR_ENV_VAR, value);
+    }
+}
+
+/// Declare that this executable serves the hidden spawn-helper entry point
+/// ([`run_spawn_helper_if_requested`] runs first in its `main`), so contained
+/// spawns may route through a host spawn helper (FastLED/fbuild#2209).
+/// Hosts without a helper ignore this.
+pub fn enable_spawn_helper() {
+    super::selected::process::enable_spawn_helper();
+}
+
+/// If this process was started as the host spawn helper, run it and return
+/// its exit code. Call first thing in `main` of an image that calls
+/// [`enable_spawn_helper`].
+pub fn run_spawn_helper_if_requested() -> Option<i32> {
+    super::selected::process::run_spawn_helper_if_requested()
+}
+
+/// Pid of the running host spawn helper, when one is serving this process.
+pub fn spawn_helper_pid() -> Option<u32> {
+    super::selected::process::spawn_helper_pid()
+}
+
 fn spawn_tokio_contained_here(
     command: &mut tokio::process::Command,
 ) -> std::io::Result<tokio::process::Child> {
-    if let Some(group) = CONTAINMENT.get() {
-        if let Some(value) = group.originator_value() {
-            command.env(running_process::ORIGINATOR_ENV_VAR, value);
-        }
+    if CONTAINMENT.get().is_some() {
+        apply_originator(command);
         super::selected::process::configure_tokio_owner_death(command)?;
     }
     let child =

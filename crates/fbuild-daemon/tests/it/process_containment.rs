@@ -155,3 +155,90 @@ fn daemon_children_die_when_daemon_dies() {
 // ---------------------------------------------------------------------------
 // OS-specific PID probes and hard-kill
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Linux spawn helper (FastLED/fbuild#2209)
+// ---------------------------------------------------------------------------
+
+/// A pid that is gone or only a zombie no longer runs anything.
+#[cfg(target_os = "linux")]
+fn pid_runs(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z') && !rest.starts_with('X')),
+        Err(_) => false,
+    }
+}
+
+/// Spawn, stdio, exit codes, cwd/env, missing programs, timeout and kill all
+/// behave through the helper as they do in-process.
+#[cfg(target_os = "linux")]
+#[test]
+fn spawn_helper_runs_commands_with_timeout_and_kill() {
+    let harness = std::env::var("CARGO_BIN_EXE_containment_harness")
+        .expect("containment harness binary path");
+    // allow-direct-spawn: integration-test driver invoking the containment harness binary.
+    let output = Command::new(harness)
+        .arg("helper-run")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run harness");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("OK"),
+        "helper-run failed: {:?}\nstdout: {stdout}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Killing the owner takes the helper and every child it started with it.
+#[cfg(target_os = "linux")]
+#[test]
+fn spawn_helper_and_its_children_die_with_the_owner() {
+    let harness = std::env::var("CARGO_BIN_EXE_containment_harness")
+        .expect("containment harness binary path");
+    // allow-direct-spawn: integration-test driver invoking the containment harness binary.
+    let mut parent = Command::new(harness)
+        .arg("helper-parent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn parent");
+    let mut line = String::new();
+    BufReader::new(parent.stdout.take().expect("parent stdout"))
+        .read_line(&mut line)
+        .expect("read parent line");
+    let pids: Vec<u32> = line
+        .split_whitespace()
+        .map(|s| s.parse::<u32>().expect("pid parse"))
+        .collect();
+    assert_eq!(
+        pids.len(),
+        3,
+        "expected <parent> <helper> <child>, got {line:?}"
+    );
+    let (parent_pid, helper_pid, child_pid) = (pids[0], pids[1], pids[2]);
+    assert!(pid_runs(helper_pid), "helper {helper_pid} not running");
+    assert!(pid_runs(child_pid), "child {child_pid} not running");
+
+    fbuild_core::platform::process::terminate_pid(
+        parent_pid,
+        fbuild_core::platform::process::Termination::Force,
+    )
+    .expect("hard-kill parent");
+    assert!(wait_with_timeout(&mut parent, Duration::from_secs(30)));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pid_runs(helper_pid) || pid_runs(child_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "owner death leaked: helper {helper_pid} running={}, child {child_pid} running={}",
+            pid_runs(helper_pid),
+            pid_runs(child_pid)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
