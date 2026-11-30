@@ -348,10 +348,26 @@ class FractionalWorkflowTests(unittest.TestCase):
         )
         self.assertEqual("dylint-unified-v2", setup["with"]["cache-key-suffix"])
         self.assertEqual("Dylint policy", dylint["jobs"]["policy"]["name"])
-        self.assertNotIn("if", dylint["jobs"]["dylint"])
+        # FastLED/fbuild#2214: this lane is routed through the forge pool
+        # selector. The required Dylint check must still never be CONDITIONALLY
+        # skippable -- GitHub skips a dependent job when a `needs:` entry is
+        # skipped -- so the guard is an EXACT pin, not an absence check: the
+        # only permitted condition is the unconditional `!cancelled()`, and the
+        # runner reads the selector's output only after the selector SUCCEEDED
+        # (a skipped job's outputs arrive unevaluated) with a literal hosted
+        # fallback.
         lint_job = dylint["jobs"]["dylint"]
-        self.assertEqual("ubuntu-latest", lint_job["runs-on"])
+        self.assertEqual("${{ !cancelled() }}", lint_job["if"])
+        self.assertEqual("pool", lint_job["needs"])
+        self.assertEqual(
+            "${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '\"ubuntu-latest\"') || 'ubuntu-latest' }}",
+            lint_job["runs-on"],
+        )
         self.assertNotIn("strategy", lint_job)
+        selector = dylint["jobs"]["pool"]
+        self.assertEqual("Select runner", selector["name"])
+        self.assertIn("vars.FORGE_POOL_LABELS", selector["if"])
+        self.assertIn("ubuntu-latest", selector["outputs"]["runs-on"])
         lint_run = next(
             step["run"]
             for step in lint_job["steps"]

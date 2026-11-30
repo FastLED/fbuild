@@ -61,6 +61,34 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  # Runner selection (FastLED/fbuild#2214). pool-select reads the forge pool's
+  # tokenless status endpoint and answers FORGE_POOL_LABELS (the self-hosted
+  # Dell pool, Ubuntu 24.04 image) when a matching Linux x64 runner is idle,
+  # otherwise ubuntu-latest. Only trusted events are offered the pool: this file
+  # is reached through ci-minimal.yml's workflow_call on pull_request,
+  # merge_group and push, and a pull request is never offered it -- fork PRs
+  # must never land on self-hosted hardware and the PR lane stays hosted.
+  pool:
+    name: Select runner
+    if: >-
+      vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'push'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'workflow_dispatch')
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+    steps:
+      - name: Select pool or hosted
+        id: select
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@a36bc81ad6ada5fb17398e3e7ba38435cc67a951
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-latest
+
   policy:
     name: Dylint policy
     runs-on: ubuntu-latest
@@ -78,7 +106,15 @@ jobs:
 
   dylint:
     name: Dylint Full (Linux builder, all OS targets)
-    runs-on: ubuntu-latest
+    needs: pool
+    # This lane is the required Dylint check and must never be CONDITIONALLY
+    # skippable: GitHub skips a dependent job when a `needs:` entry is skipped,
+    # and a skipped lane is a gate that never ran. `!cancelled()` is the only
+    # permitted condition -- it skips nothing except a whole-run cancellation --
+    # and the runner reads the selector's output only after it succeeded, with a
+    # literal hosted fallback for a skip, a failure or an unset pool variable.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 90
     defaults:
       run:
@@ -312,7 +348,7 @@ jobs:
   # janitor, which needs every other job and never cancels a sweep.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [policy, dylint, gate]
+    needs: [pool, policy, dylint, gate]
     # Only the standalone run sweeps; ci-minimal's call leaves it to ci-minimal.
     if: always() && github.event_name == 'merge_group' && github.workflow == 'Dylint'
     runs-on: ubuntu-24.04

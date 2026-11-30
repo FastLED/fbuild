@@ -41,6 +41,7 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
     "ci-workflow-drift.yml": ("check",),
     "crate-gate.yml": ("crate-gate",),
+    "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
     "lint-subprocess.yml": ("lint-subprocess",),
     "loc-gate.yml": ("loc-gate",),
@@ -89,10 +90,6 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-test.yml", "verify"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "fbuild_bin"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "coverage"): "PR-only tier aggregator",
-    (
-        "dylint.yml",
-        "dylint",
-    ): "ci.test_fractional_workflows pins this lane free of any `if:` (never conditionally skippable); needs a guard-visible selector pattern first",
     ("dylint.yml", "policy"): "static policy files, under a minute",
     ("dylint.yml", "gate"): "aggregator over policy+dylint, seconds",
     ("dylint.yml", "queue-cache-janitor"): "merge_group-only janitor, seconds",
@@ -168,6 +165,17 @@ class RoutedJobTests(unittest.TestCase):
                 for event in ("push", "merge_group", "workflow_dispatch"):
                     self.assertIn(event, condition)
                 self.assertIn("vars.FORGE_POOL_LABELS", condition)
+
+    def test_the_required_dylint_lane_keeps_its_never_skippable_guard(self) -> None:
+        # FastLED/fbuild#2214 routes dylint.yml's Dylint Full lane through the
+        # pool. That lane is the required Dylint check, so the selector must
+        # never make it skippable: the ONLY acceptable condition is the
+        # unconditional `!cancelled()` (skip nothing but a whole-run
+        # cancellation). `success()` / `needs.pool.result == 'success'` would
+        # turn a skipped selector into a silently skipped gate.
+        job = load("dylint.yml")["jobs"]["dylint"]
+        self.assertEqual("${{ !cancelled() }}", job["if"])
+        self.assertEqual(["pool"], needs_of(job))
 
     def test_selector_falls_back_to_hosted_on_any_error(self) -> None:
         for name in ROUTED:
