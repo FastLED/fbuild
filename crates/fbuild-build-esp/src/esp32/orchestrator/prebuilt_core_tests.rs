@@ -189,6 +189,7 @@ fn a_packed_tree_hydrates_through_the_real_publisher() {
         path: packed.archive.clone(),
         size_bytes: packed.size_bytes,
         sha256: packed.sha256.clone(),
+        url: None,
     };
     let tree = temp.path().join("served");
     let extracted = extract(&artifact, &tree).unwrap();
@@ -412,10 +413,11 @@ fn a_served_consult_records_the_artifact_it_hydrated() {
     );
 }
 
-/// Decision 6's `bytes_downloaded`, per arm: a served tree reports the archive
-/// size the descriptor pins, and `downloaded` separates a transfer from a cache
-/// reuse — both serve the build, but only one costs the network, so a benchmark
-/// that averaged them would read a warm cache as a smaller artifact.
+/// Decision 6's `bytes_downloaded` and `fallback_rung_histogram`, per arm: a
+/// served tree reports the archive size the descriptor pins, and `downloaded`
+/// separates a transfer from a cache reuse — both serve the build, but only one
+/// costs the network, so a benchmark that averaged them would read a warm cache
+/// as a smaller artifact. `source` names the rung that answered.
 #[test]
 fn served_outcome_reports_a_transfer_and_a_reuse_apart() {
     let temp = tempfile::tempdir().unwrap();
@@ -426,6 +428,7 @@ fn served_outcome_reports_a_transfer_and_a_reuse_apart() {
         path: NormalizedPath::new(&archive_path),
         size_bytes: archive.len() as u64,
         sha256: digest(&archive),
+        url: None,
     };
     // A real extraction, so the tree this test reports on is one the ladder
     // could actually serve (never a hand-built ExtractedTree).
@@ -446,21 +449,53 @@ fn served_outcome_reports_a_transfer_and_a_reuse_apart() {
         version: "3.3.12".to_string(),
         fp: "a".repeat(64),
     };
-    for downloaded in [true, false] {
-        let obtained = Obtained {
+    // The URL here is deliberately NOT `asset.urls[0]`: a mirror list's first
+    // entry is the one an ailing provider is likely to sit at, and a record
+    // that names it after a build that never reached it is what makes a
+    // histogram of `source` blind to the outage it exists to catch.
+    let answered = "https://mirror-two.example/prebuilt/core.tar.zst";
+    let transfer = served_outcome(
+        &asset,
+        &Obtained {
             tree: tree.clone(),
-            downloaded,
-        };
-        let outcome = served_outcome(&asset, &obtained, 2, Some(query.fp.clone()), &query);
-        let record = outcome.record();
-        assert!(record.used, "a reused tree still serves the build");
-        assert_eq!(
-            record.archive_bytes,
-            Some(artifact.size_bytes),
-            "the pinned archive size, not the extracted tree's bytes"
-        );
-        assert_eq!(record.downloaded, Some(downloaded));
-    }
+            downloaded: true,
+            url: Some(answered.to_string()),
+        },
+        2,
+        Some(query.fp.clone()),
+        &query,
+    )
+    .record();
+    assert!(transfer.used, "a served tree is a served build");
+    assert_eq!(
+        transfer.archive_bytes,
+        Some(artifact.size_bytes),
+        "the pinned archive size, not the extracted tree's bytes"
+    );
+    assert_eq!(transfer.downloaded, Some(true));
+    assert_eq!(
+        transfer.source, answered,
+        "the rung that answered, not the first URL in the asset's list"
+    );
+    let reused = served_outcome(
+        &asset,
+        &Obtained {
+            tree: tree.clone(),
+            downloaded: false,
+            url: None,
+        },
+        2,
+        Some(query.fp.clone()),
+        &query,
+    )
+    .record();
+    assert!(reused.used, "a reused tree still serves the build");
+    assert_eq!(reused.archive_bytes, Some(artifact.size_bytes));
+    assert_eq!(reused.downloaded, Some(false));
+    assert_eq!(
+        reused.source, CACHE_SOURCE,
+        "a reuse answers no rung and must say so, not name a mirror"
+    );
     // A source build downloads no prebuilt archive, so its accounting is empty
     // even though the control arm does transfer the framework bundle.
     let declined = Outcome::source("prebuilt core: miss".to_string(), None).record();
@@ -694,6 +729,7 @@ async fn a_served_tree_and_a_source_build_archive_to_identical_bytes() {
             path: packed.archive.clone(),
             size_bytes: packed.size_bytes,
             sha256: packed.sha256.clone(),
+            url: None,
         },
         &tree,
     )

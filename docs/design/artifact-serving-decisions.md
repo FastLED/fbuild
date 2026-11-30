@@ -266,6 +266,8 @@ Headline: `cold_first_compile_wall_s` with prebuilt libs **and** `cold_first_com
 
 Supporting metrics: `bytes_downloaded` (and its source-arm counterpart), `artifact_cache_hit_rate` measured as `slices_available / slices_expected` over a nightly matrix sweep (**not** client telemetry — fbuild collects none), `fallback_rung_histogram` from decision 5, and `warm_incremental_s` as a no-regression guard for the non-first-build case.
 
+`fallback_rung_histogram` bins **the source that answered**, not a rung number: decision 5's ladder is materialized as an ordered URL list, so the answering URL's host *is* the rung that served — `cache` is rung 1 and `source` is rung 6. Every build records it in `prebuilt_libs.source` (the URL that actually answered, never the first URL in the list) and `ci/artifact_serving_bench.py` bins each cold trial, so a provider outage moves a bin instead of only showing up as a slower build.
+
 Gate: a PR that raises `cold_first_compile_wall_s` for the reference cell by more than **10 %** fails the benchmark check. Any rung-6 fallback in a CI build is a hard failure, not a warning — it means artifact serving silently stopped working.
 
 ### RATIONALE

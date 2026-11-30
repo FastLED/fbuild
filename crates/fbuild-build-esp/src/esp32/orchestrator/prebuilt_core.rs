@@ -63,6 +63,8 @@ use fbuild_packages_fetch::prebuilt::{
 };
 use serde::Deserialize;
 
+use crate::prebuilt_record::CACHE_SOURCE;
+
 /// The framework family a prebuilt core object is published under. The packer's
 /// `--framework` must be this value: [`Query::framework`] is part of the exact
 /// identity, never a channel.
@@ -91,7 +93,8 @@ pub(super) struct Outcome {
     pub hydrated: usize,
     /// The identity that was asked for, when the framework had one.
     pub fingerprint: Option<String>,
-    /// Where the served artifact came from (a catalog URL or its filename).
+    /// Where the served artifact came from: the URL that actually answered, or
+    /// [`CACHE_SOURCE`] when no request was made (#1882 decision 5).
     pub served_from: Option<String>,
     /// The served artifact's identity key, when the ladder served a tree.
     pub key: Option<String>,
@@ -477,12 +480,15 @@ fn served_outcome(
         notice: None,
         hydrated,
         fingerprint,
+        // The URL that answered, never `asset.urls[0]`: a mirror list's first
+        // entry is the one the ailing provider is likely to be at, and naming
+        // it after a build that never reached it is what makes a histogram of
+        // `source` blind to the outage it exists to catch (decision 6).
         served_from: Some(
-            asset
-                .urls
-                .first()
-                .cloned()
-                .unwrap_or_else(|| asset.filename.clone()),
+            obtained
+                .url
+                .clone()
+                .unwrap_or_else(|| CACHE_SOURCE.to_string()),
         ),
         key: Some(identity_key(query)),
         sha256: Some(asset.sha256.clone()),

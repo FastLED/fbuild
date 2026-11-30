@@ -55,10 +55,17 @@ instead of leaving the caller's project edited). The served arm answers from its
 cached tree and the source arm from its installed framework, so the two warm
 numbers measure the same thing: link plus one recompiled unit.
 
-Still open for #1882 cell 6: `fallback_rung_histogram` (the ladder does not
-expose rung numbers yet). `bytes_downloaded` per arm is recorded from the
-served arm's own `prebuilt_libs` block (archive size plus whether the archive
-was transferred).
+`fallback_rung_histogram`, decision 6's mirror-rot early warning, is binned
+from each COLD trial's own `prebuilt_libs.source`: the ladder materializes
+decision 5's rungs as an ordered URL list, so the URL that answered *is* the
+rung that served, `cache` is rung 1 (a tree reused with no request at all), and
+`source` is the rung-6 fallback. The record is read immediately after the cold
+build, before the warm build overwrites it -- a warm build always answers
+`cache`, and reading it late would report a cache reuse for a trial that
+downloaded the archive (and the same for `bytes_downloaded`).
+
+`bytes_downloaded` per arm is recorded from the served arm's own
+`prebuilt_libs` block (archive size plus whether the archive was transferred).
 """
 
 from __future__ import annotations
@@ -117,6 +124,18 @@ CATALOG_LIMIT = 8 * 1024 * 1024
 
 SHA_LENGTH = len("0" * 64)
 
+CACHE_SOURCE = "cache"
+"""What `prebuilt_libs.source` says when a trial fetched nothing (#1882 rung 1).
+
+Mirrors `CACHE_SOURCE` in `crates/fbuild-build-engine/src/prebuilt_record.rs`.
+"""
+
+SOURCE_SOURCE = "source"
+"""What a build that compiled from source records: decision 5's rung 6 fallback."""
+
+UNKNOWN_RUNG = "unknown"
+"""The bin for a record that names no usable source (never a silent 0)."""
+
 
 class ReportError(RuntimeError):
     """A measurement document is not one this module can read."""
@@ -168,6 +187,7 @@ class Arm:
     bytes_downloaded: int | None
     prebuilt: dict[str, object] | None
     warm_s: tuple[float, ...] = ()
+    served_by: tuple[str, ...] = ()
 
     @property
     def p50_s(self) -> float:
@@ -182,6 +202,18 @@ class Arm:
             return None
         return statistics.median(self.warm_s)
 
+    def histogram(self) -> dict[str, int]:
+        """Decision 6's `fallback_rung_histogram`: one bin per cold trial.
+
+        A bin is the rung that answered -- `cache` for a tree reused with no
+        request, the serving host for a transfer, `source` for a rung-6
+        fallback -- and the bins are sorted so two documents diff cleanly.
+        """
+        counts: dict[str, int] = {}
+        for bin_name in self.served_by:
+            counts[bin_name] = counts.get(bin_name, 0) + 1
+        return dict(sorted(counts.items()))
+
     def as_json(self) -> dict[str, object]:
         return {
             "wall_s": list(self.wall_s),
@@ -192,6 +224,8 @@ class Arm:
             "warm_incremental_s": (
                 None if self.warm_p50_s is None else round(self.warm_p50_s, 3)
             ),
+            "served_by": list(self.served_by),
+            "fallback_rung_histogram": self.histogram(),
         }
 
     @classmethod
@@ -213,11 +247,17 @@ class Arm:
         warm = document.get("warm_s", [])
         if not isinstance(warm, list):
             raise ReportError(f"arms.{name}.warm_s must be a list of seconds")
+        served_by = document.get("served_by", [])
+        if not isinstance(served_by, list):
+            raise ReportError(f"arms.{name}.served_by must be a list of bins")
         return cls(
             wall_s=wall,
             bytes_downloaded=downloaded,
             prebuilt=prebuilt,
             warm_s=tuple(seconds(entry, f"arms.{name}.warm_s[]") for entry in warm),
+            served_by=tuple(
+                parse_text(entry, f"arms.{name}.served_by[]") for entry in served_by
+            ),
         )
 
 
@@ -255,6 +295,7 @@ class Report:
             "trials": max(len(self.served.wall_s), len(self.source.wall_s)),
             "arms": {"served": self.served.as_json(), "source": self.source.as_json()},
             "metrics": self.metrics(),
+            "fallback_rung_histogram": self.served.histogram(),
         }
 
     @classmethod
@@ -337,6 +378,7 @@ def measure(
     for name, flag in (("served", SERVED_FLAG), ("source", SOURCE_FLAG)):
         wall: list[float] = []
         warm: list[float] = []
+        served_by: list[str] = []
         record: dict[str, object] | None = None
         for index in range(trials):
             if index and sleep_between_trials_s > 0.0:
@@ -345,6 +387,13 @@ def measure(
                 wall.append(
                     run_trial(fbuild, project, env_name, name, flag, cache, environment)
                 )
+                # Read the COLD build's own record here, before the warm build
+                # overwrites it: a warm build answers from the cache it just
+                # filled, so reading it late would report `cache` and
+                # `downloaded: false` for a trial that transferred the archive.
+                record = read_prebuilt_record(project, env_name, name)
+                enforce_arm(name, record)
+                served_by.append(served_bin(record.get("source")))
                 # Decision 6's `warm_incremental_s`: one more build, same cache,
                 # after a single line changed in the sketch's own source.
                 with warmed_source(project, nonce=index + 1):
@@ -360,13 +409,12 @@ def measure(
                             phase="warm",
                         )
                     )
-            record = read_prebuilt_record(project, env_name, name)
-            enforce_arm(name, record)
         measured[name] = Arm(
             wall_s=tuple(wall),
             bytes_downloaded=None,
             prebuilt=record,
             warm_s=tuple(warm),
+            served_by=tuple(served_by),
         )
     return Report(
         generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -469,6 +517,24 @@ def warmed_source(project: Path, *, nonce: int) -> Iterator[Path]:
         path.write_bytes(original)
         if path.read_bytes() != original:
             raise ArmError(f"could not restore {path} after the warm trial")
+
+
+def served_bin(source: object) -> str:
+    """The histogram bin for one build's `prebuilt_libs.source`.
+
+    The ladder's rungs are realized as an ordered URL list (decision 5), so the
+    URL that answered *is* the rung that served: bin by its host, which is the
+    unit a provider outage is reported in. `cache` and `source` are their own
+    bins; anything unreadable is `unknown` rather than silently dropped.
+    """
+    if not isinstance(source, str) or not source:
+        return UNKNOWN_RUNG
+    if source in (CACHE_SOURCE, SOURCE_SOURCE):
+        return source
+    parsed = urllib.parse.urlsplit(source)
+    if parsed.scheme and parsed.hostname:
+        return parsed.hostname
+    return UNKNOWN_RUNG
 
 
 def read_prebuilt_record(project: Path, env_name: str, arm: str) -> dict[str, object]:
@@ -897,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
     path = write_report(arguments.out, report)
     merge_latest(arguments.out, report)
     metrics = report.metrics()
+    print(f"artifact-serving bench: rungs {json.dumps(report.served.histogram())}")
     print(
         f"artifact-serving bench: {cell.chip} served {metrics['cold_first_compile_wall_s']}s "
         f"vs source {metrics['cold_first_compile_wall_s_source']}s "

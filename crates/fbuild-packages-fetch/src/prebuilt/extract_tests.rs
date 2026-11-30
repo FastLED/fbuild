@@ -96,6 +96,7 @@ fn artifact(dir: &Path, name: &str, bytes: &[u8]) -> Artifact {
         path: NormalizedPath::new(&path),
         size_bytes: bytes.len() as u64,
         sha256: digest(bytes),
+        url: None,
     }
 }
 

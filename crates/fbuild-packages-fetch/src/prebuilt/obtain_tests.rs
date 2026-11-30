@@ -167,6 +167,12 @@ async fn a_complete_tree_is_reused_without_a_single_request() {
     assert!(!second.downloaded, "a marked tree must not be re-fetched");
     assert_eq!(second.tree, first.tree);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        first.url.as_deref(),
+        Some(asset.urls[0].as_str()),
+        "a transfer names the rung that answered"
+    );
+    assert_eq!(second.url, None, "a reuse answers no rung, so names none");
     task.abort();
 }
 
