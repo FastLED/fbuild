@@ -419,9 +419,10 @@ class FractionalWorkflowTests(unittest.TestCase):
             self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", full["jobs"][job]["with"]["ref"])
             self.assertNotIn("pull_request", self.load(workflow)[True])
         self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", full["jobs"]["boards"]["with"]["checkout_ref"])
-        for job, workflow_name in (
-            ("fmt", "fmt.yml"), 
-            ("validate_boards", "validate-boards.yml"), ("crate_gate", "crate-gate.yml"),
+        for job, workflow_name, file_job in (
+            ("fmt", "fmt.yml", "fmt"),
+            ("validate_boards", "validate-boards.yml", "validate-boards"),
+            ("crate_gate", "crate-gate.yml", "crate-gate"),
         ):
             self.assertEqual(f"./.github/workflows/{workflow_name}", full["jobs"][job]["uses"])
             self.assertEqual("${{ needs.verify.outputs.candidate_sha }}", full["jobs"][job]["with"]["ref"])
@@ -430,7 +431,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             if workflow_name == "fmt.yml":
                 self.assertEqual("${{ inputs.ref || github.event.pull_request.head.sha }}", jobs["fmt"]["steps"][0]["with"]["ref"])
             else:
-                self.assertEqual("${{ inputs.ref }}", next(iter(jobs.values()))["steps"][0]["with"]["ref"])
+                self.assertEqual("${{ inputs.ref }}", jobs[file_job]["steps"][0]["with"]["ref"])
             self.assertIn("inputs.ref != ''", self.load(workflow_name)["concurrency"]["group"])
 
     def test_fast_matrix_matches_selected_boards(self):

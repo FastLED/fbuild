@@ -56,6 +56,7 @@ DRIFT_UNITTEST_MODULES: tuple[str, ...] = (
     "ci.test_run_dylint",
     "ci.test_merge_bench_history",
     "ci.test_publish_bench_site",
+    "ci.test_pool_selector",
 )
 
 # Modules the local gate additionally runs. Their subject is the local proof
