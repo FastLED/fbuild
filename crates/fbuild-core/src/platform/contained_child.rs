@@ -28,15 +28,27 @@ pub struct ContainedStdioPlan {
 
 /// Result of asking a host spawn helper to start a child.
 pub(crate) enum HelperOutcome<T> {
+    /// Only a host with a spawn helper (Linux, #2209) can return these two, so
+    /// the macOS and Windows builds see them as unconstructed and reject the
+    /// crate under `-D warnings`. The allowance is scoped to the variant: the
+    /// shared `spawn_tokio_contained_planned` still matches every arm.
+    #[allow(dead_code)]
     Spawned(T),
     /// The program could not be started; the error is the exec's own.
+    #[allow(dead_code)]
     Failed(std::io::Error),
     /// No helper on this host or right now; spawn in-process instead.
     Unavailable,
 }
 
+/// One handle per spawned child. Boxing the Tokio variant to shrink the enum
+/// would add a heap allocation to every spawn; the Windows child is 272 bytes
+/// while the helper variant is empty there (`clippy::large_enum_variant`).
+#[allow(clippy::large_enum_variant)]
 enum Inner {
     Tokio(tokio::process::Child),
+    /// Unreachable without a host spawn helper (#2209), hence the allowance.
+    #[allow(dead_code)]
     Helper(crate::platform::selected::process::HelperChild),
 }
 
@@ -58,6 +70,9 @@ impl ContainedTokioChild {
         }
     }
 
+    /// Only a host spawn helper can hand a child over (#2209); callers on the
+    /// other targets never reach this, so the allowance travels with it.
+    #[allow(dead_code)]
     pub(crate) fn from_helper(
         child: crate::platform::selected::process::HelperChild,
         stdin: Option<ChildStdin>,
