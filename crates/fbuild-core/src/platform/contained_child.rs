@@ -41,6 +41,10 @@ pub(crate) enum HelperOutcome<T> {
     Unavailable,
 }
 
+/// One handle per spawned child. Boxing the Tokio variant to shrink the enum
+/// would add a heap allocation to every spawn; the Windows child is 272 bytes
+/// while the helper variant is empty there (`clippy::large_enum_variant`).
+#[allow(clippy::large_enum_variant)]
 enum Inner {
     Tokio(tokio::process::Child),
     /// Unreachable without a host spawn helper (#2209), hence the allowance.
