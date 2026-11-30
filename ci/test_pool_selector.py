@@ -36,6 +36,7 @@ SELECTOR_SHA = (
 
 # workflow -> jobs that must consume the selector.
 ROUTED: dict[str, tuple[str, ...]] = {
+    "acceptance-205.yml": ("acceptance",),
     "bench-205.yml": ("bench", "fastled-examples"),
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
     "ci-workflow-drift.yml": ("check",),
@@ -55,13 +56,15 @@ PRE_EXISTING = frozenset({"check-ubuntu.yml"})
 
 # (workflow, job) -> why it still runs on a hosted runner. Stage 2 of #2214.
 DEFERRED: dict[tuple[str, str], str] = {
-    ("acceptance-205.yml", "acceptance"): "optional ci-full tier; next stage",
     ("add-to-project.yml", "add"): "GitHub Projects API call, not a build",
     (
         "artifact-serving-bench.yml",
         "measure",
     ): "nightly measurement pins its own host shape",
-    ("audit-ignored-tests.yml", "audit"): "nightly audit; next stage",
+    (
+        "audit-ignored-tests.yml",
+        "audit",
+    ): "static `#[ignore]` inventory, no build and under a minute; it edits a tracking issue",
     (
         "benchmark-build-comparison.yml",
         "benchmark",
@@ -94,7 +97,10 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("dylint.yml", "gate"): "aggregator over policy+dylint, seconds",
     ("dylint.yml", "queue-cache-janitor"): "merge_group-only janitor, seconds",
     ("fmt.yml", "prooft"): "PR-only attestation plan",
-    ("esp32s3-size-parity.yml", "size-parity"): "scheduled parity job; next stage",
+    (
+        "esp32s3-size-parity.yml",
+        "size-parity",
+    ): "firmware-SIZE parity: a pool image difference would read as a size regression, not capacity",
     ("hw-ci.yml", "dormant"): "dormant placeholder that exits immediately",
     ("nightly-platforms.yml", "plan"): "scheduler that dispatches runs, not a build",
     ("nightly-platforms.yml", "fbuild_bin"): "scheduler run; next stage",

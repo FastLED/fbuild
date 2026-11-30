@@ -29,9 +29,43 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  # Runner selection (FastLED/fbuild#2214): pool-select reads the forge pool's
+  # tokenless status endpoint and answers FORGE_POOL_LABELS (the self-hosted
+  # Linux x64 Dell pool) when a matching runner is idle, otherwise
+  # ubuntu-latest. This lane is scheduled or dispatched only, so it never sits
+  # on the PR/merge-queue critical path; a caller's `pull_request` event (the
+  # ci-full tier) skips the selector, keeping fork PRs off self-hosted
+  # hardware. Every gate below is a full test-binary compile with vendor
+  # downloads, which is exactly the hosted capacity the pool exists to absorb.
+  pool:
+    name: Select runner
+    if: >-
+      vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'push'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'schedule'
+          || github.event_name == 'workflow_dispatch')
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+    steps:
+      - name: Select pool or hosted
+        id: select
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@a36bc81ad6ada5fb17398e3e7ba38435cc67a951
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-latest
+
   acceptance:
     name: Acceptance (${{ matrix.gate }})
-    runs-on: ubuntu-latest
+    needs: pool
+    # A skipped or failed selector means hosted; a bare `needs: pool` would
+    # SKIP the gate instead of running it there.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
