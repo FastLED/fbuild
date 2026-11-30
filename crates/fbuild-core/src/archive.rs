@@ -231,6 +231,12 @@ mod tests {
     /// fallback fires exactly once and the caller sees success.
     #[tokio::test]
     async fn an_archiver_that_rejects_d_still_archives() {
+        // The fake archiver is a POSIX shell script; Windows cannot spawn one
+        // (CreateProcess reports os error 193), so the fallback path is proven
+        // on the unix lanes (#2213).
+        if !crate::platform::host::current().is_unix() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("ar-no-deterministic");
         std::fs::write(
@@ -251,6 +257,10 @@ mod tests {
     /// A genuine archiver error is reported, not retried forever.
     #[tokio::test]
     async fn a_real_archiver_failure_is_not_retried() {
+        // Same POSIX-script constraint as the fallback test above (#2213).
+        if !crate::platform::host::current().is_unix() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("ar-broken");
         std::fs::write(
@@ -273,8 +283,99 @@ mod tests {
         assert!(format!("{error}").contains("permission denied"), "{error}");
     }
 
+    /// Mask the member-header fields an archiver derives from the member's own
+    /// metadata: date, uid and gid (space-padded ASCII at fixed offsets). `D`
+    /// makes GNU ar and llvm-ar write zeros there, but BSD `ar` accepts the
+    /// modifier and stamps each member anyway (#2213), so cross-host parity can
+    /// only be asserted once those three fields are equalised.
+    fn without_stamped_metadata(archive: &[u8]) -> (Vec<u8>, usize) {
+        const MAGIC: &[u8] = b"!<arch>\n";
+        const HEADER: usize = 60;
+        const STAMPED: [std::ops::Range<usize>; 3] = [16..28, 28..34, 34..40];
+        assert!(archive.starts_with(MAGIC), "not a static archive");
+        let mut masked = archive.to_vec();
+        let mut offset = MAGIC.len();
+        let mut members = 0usize;
+        while offset + HEADER <= masked.len() {
+            assert_eq!(
+                &masked[offset + 58..offset + 60],
+                b"`\n",
+                "bad member header at {offset}"
+            );
+            for field in STAMPED {
+                masked[offset + field.start..offset + field.end].fill(b'0');
+            }
+            let size: usize = std::str::from_utf8(&masked[offset + 48..offset + 58])
+                .expect("the size field is ASCII")
+                .trim()
+                .parse()
+                .expect("the size field is decimal");
+            offset += HEADER + size + (size % 2);
+            members += 1;
+        }
+        assert!(members >= 1, "no member headers: the mask would be vacuous");
+        // Only an alignment pad may follow the last member; a larger tail means
+        // the walk lost sync and the comparison below would be partial.
+        assert!(
+            masked.len() - offset <= 1,
+            "{} unparsed bytes after the last member",
+            masked.len() - offset
+        );
+        (masked, members)
+    }
+
+    /// A BSD `ar` accepts `Drcs` and stamps every member's own mtime anyway
+    /// (#2213). Reproduce that archiver on every host so the masking above is
+    /// exercised where ci-minimal runs instead of only on the macOS lane.
+    #[tokio::test]
+    async fn a_bsd_style_stamp_is_masked_out_of_the_parity_comparison() {
+        if !crate::platform::host::current().is_unix() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = tmp.path().join("clock");
+        let script = tmp.path().join("ar-bsd-style");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nout=\"$2\"\nstamp=$(cat '{clock}')\n: > \"$out\"\nprintf '!<arch>\\n' >> \"$out\"\nshift 2\nfor object in \"$@\"; do\n  size=$(wc -c < \"$object\" | tr -d ' ')\n  printf '%-16s%-12s%-6s%-6s%-8s%-10s`\\n' \"$(basename \"$object\")\" \"$stamp\" 501 20 100644 \"$size\" >> \"$out\"\n  cat \"$object\" >> \"$out\"\n  [ $((size % 2)) -eq 1 ] && printf '\\n' >> \"$out\"\ndone\n",
+                clock = clock.display()
+            ),
+        )
+        .unwrap();
+        crate::platform::fs::set_executable(&script).unwrap();
+        let object = tmp.path().join("unit.o");
+        std::fs::write(&object, b"obj").unwrap();
+        let mut archives = Vec::new();
+        for stamp in ["[DATE_ONE]", "[DATE_TWO]"] {
+            std::fs::write(&clock, stamp).unwrap();
+            let out = tmp.path().join("libcore.a");
+            create(
+                &script,
+                std::slice::from_ref(&object),
+                &out,
+                "ar",
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap();
+            let bytes = std::fs::read(&out).unwrap();
+            let (masked, members) = without_stamped_metadata(&bytes);
+            assert_ne!(masked, bytes, "the fixture must stamp a date");
+            assert_eq!(members, 1, "one member in this fixture");
+            archives.push(masked);
+        }
+        assert_eq!(
+            archives[0], archives[1],
+            "masking must erase the archiver's own stamp"
+        );
+    }
+
     /// The property #2196 builds on, asserted through the production primitive:
     /// identical members written under different mtimes archive identically.
+    /// `D` zeroes the stamped header fields on GNU ar and llvm-ar; a BSD `ar`
+    /// that ignores it must still agree on everything else, so mask those
+    /// fields before comparing (#2213).
     #[tokio::test]
     async fn identical_members_archive_identically() {
         let tmp = tempfile::tempdir().unwrap();
@@ -306,10 +407,14 @@ mod tests {
             .unwrap();
             archives.push(std::fs::read(&out).unwrap());
         }
-        assert_eq!(
-            archives[0], archives[1],
-            "identical members, different archive bytes"
+        let (first, first_members) = without_stamped_metadata(&archives[0]);
+        let (second, second_members) = without_stamped_metadata(&archives[1]);
+        assert_eq!(first_members, second_members, "member counts differ");
+        assert!(
+            first_members >= 2,
+            "expected two object members, saw {first_members}"
         );
+        assert_eq!(first, second, "identical members, different archive bytes");
     }
 
     #[tokio::test]
