@@ -188,6 +188,41 @@ class RoutedJobTests(unittest.TestCase):
                 self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
 
 
+SELECTOR = "forge-ci/ci.yml/actions/pool-select@"
+
+
+def selector_refs() -> list[tuple[str, str, str]]:
+    """(workflow file, job id, pinned ref) for every pool-select use in the workflows."""
+    refs: list[tuple[str, str, str]] = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in (load(path.name).get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            steps = [s for s in (job.get("steps") or []) if isinstance(s, dict)]
+            for value in [job.get("uses")] + [step.get("uses") for step in steps]:
+                text = str(value or "")
+                if SELECTOR in text:
+                    refs.append((path.name, str(job_id), text.rsplit("@", 1)[-1]))
+    return refs
+
+
+class SinglePinTests(unittest.TestCase):
+    def test_every_pool_selector_use_pins_one_full_sha(self) -> None:
+        # FastLED/fbuild#2214: the pool client is a third-party action, so a
+        # ref must be a full commit sha (a tag or branch can move under the
+        # repo) and every lane must carry the SAME one. A per-file bump would
+        # leave half the lanes on an older client, which is invisible in CI:
+        # the selector answers hosted either way. #2214's next stage (lease or
+        # route, which needs a newer client) is then one atomic pin change.
+        refs = selector_refs()
+        self.assertGreaterEqual(len(refs), len(ROUTED))
+        pinned = SELECTOR_SHA.rsplit("@", 1)[-1]
+        for name, job_id, ref in refs:
+            with self.subTest(workflow=name, job=job_id):
+                self.assertRegex(ref, r"^[0-9a-f]{40}$")
+                self.assertEqual(pinned, ref)
+
+
 class CompletenessTests(unittest.TestCase):
     def test_every_hosted_linux_job_is_routed_or_deferred_with_a_reason(self) -> None:
         problems: list[str] = []
