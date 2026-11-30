@@ -197,7 +197,7 @@ class MeasureTests(unittest.TestCase):
         document = report.as_json()
         self.assertEqual(document["fallback_rung_histogram"], {"mirror-two.example": 2})
         self.assertEqual(
-            mapping(document["arms"]["served"])["served_by"],
+            mapping(mapping(document["arms"])["served"])["served_by"],
             ["mirror-two.example", "mirror-two.example"],
         )
         self.assertEqual(report.source.histogram(), {"source": 2})
