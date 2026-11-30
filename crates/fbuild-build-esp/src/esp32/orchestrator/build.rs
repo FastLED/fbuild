@@ -736,7 +736,10 @@ impl BuildOrchestrator for Esp32Orchestrator {
                 params.caller_path.as_deref(),
             ),
         };
-        let pool = super::job_pool::run(
+        // The pool future is ~40 KB under MSVC (clippy::large_futures), so it
+        // lives on the heap; the host that sizes it that way is the Windows
+        // ci-full lane, which builds with `-D warnings` (#2217).
+        let pool = Box::pin(super::job_pool::run(
             &mut perf,
             &gate,
             &compiler,
@@ -753,7 +756,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
             &build_log_mutex,
             &fw_libs,
             library_jobs,
-        )
+        ))
         .await?;
         let (core_result, sketch_result) = (pool.core, pool.sketch);
         {
