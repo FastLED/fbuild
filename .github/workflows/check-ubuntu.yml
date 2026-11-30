@@ -212,8 +212,9 @@ jobs:
     # glibc-2.17 sysroot, then read the linked symbol tables. No new workflow
     # file: this is another job in the existing Ubuntu lane.
     name: glibc 2.17 floor (linux x86_64 + aarch64)
-    if: ${{ inputs.glibc_floor }}
-    runs-on: ubuntu-latest
+    needs: pool
+    if: ${{ !cancelled() && inputs.glibc_floor }}
+    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     # Cold cache: two release cross-links of fbuild-cli + fbuild-daemon.
     # Measured ~16 min for the daemon alone on a loaded 16-core host with an
     # empty cache; 60 leaves room for the first (cache-miss) run.
@@ -273,6 +274,8 @@ jobs:
             target/aarch64-unknown-linux-gnu/release/fbuild-daemon
 
   python-facade-tests:
+    needs: pool
+    if: ${{ !cancelled() }}
     # FastLED/fbuild#1485 §5.2/§6: the embedded-CPython AT-P integration
     # tests need libpython at link and run time, so they're `#[ignore]`d
     # out of the default `soldr cargo test --workspace` sweep above and run
@@ -280,7 +283,7 @@ jobs:
     # No LD_LIBRARY_PATH export: crates/fbuild-python/build.rs bakes the
     # PYO3_PYTHON libdir into the test binaries' RUNPATH (#1487).
     name: Python facade tests (ubuntu-latest)
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
