@@ -61,6 +61,15 @@ pub struct Obtained {
     /// True when this call downloaded and extracted; false when it reused a
     /// tree that was already complete.
     pub downloaded: bool,
+    /// The URL that served the archive this tree came from, or `None` when no
+    /// request was made (the tree, or the archive it was extracted from, was
+    /// already verified in a local cache).
+    ///
+    /// `#1882` decision 6's `fallback_rung_histogram` bins a build by this: a
+    /// ladder rung is the source that actually answered, and a histogram built
+    /// from the first URL in the list instead would hide a provider outage
+    /// behind a mirror that never served anything.
+    pub url: Option<String>,
 }
 
 /// Where the tree for `query` lives: `{cache}/prebuilt/<fw>/<version>/<arch>/fp-<sha16>`.
@@ -100,6 +109,7 @@ pub async fn obtain(
             return Ok(Obtained {
                 tree,
                 downloaded: false,
+                url: None,
             });
         }
         Existing::Different(existing) => {
@@ -112,10 +122,12 @@ pub async fn obtain(
         Existing::None => {}
     }
     let artifact = fetcher.fetch(asset).await?;
+    let url = artifact.url.clone();
     let tree = extract_async(artifact, dest.as_path()).await?;
     Ok(Obtained {
         tree,
         downloaded: true,
+        url,
     })
 }
 

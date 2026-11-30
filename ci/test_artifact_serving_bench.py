@@ -80,11 +80,12 @@ env_name = args[args.index("-e") + 1]
 if served:
     record = {{
         "used": True,
-        "source": "https://example.invalid/core.tar.zst",
+        "source": "cache" if probe else "https://mirror-two.example/core.tar.zst",
         "key": "arduino-esp32/3.3.12/esp32s3/fp-0123456789abcdef",
         "sha256": "0123456789abcdef",
         "fingerprint": "0123456789abcdef" * 4,
         "reason": None,
+        "downloaded": not probe,
     }}
 else:
     record = {{
@@ -175,6 +176,31 @@ class MeasureTests(unittest.TestCase):
             self.assertEqual(caches.count(cache), 2)
         for cache in caches:
             self.assertTrue(cache)
+
+    def test_the_accounting_comes_from_the_cold_build_not_the_warm_one(self) -> None:
+        # The warm build answers from the cache the cold build just filled, so a
+        # record read after it would report `cache`/`downloaded: false` for a
+        # trial that really transferred the archive.
+        report = self.fixture.measure(trials=1)
+        assert report.served.prebuilt is not None
+        self.assertEqual(
+            report.served.prebuilt["source"], "https://mirror-two.example/core.tar.zst"
+        )
+        self.assertIs(report.served.prebuilt["downloaded"], True)
+
+    def test_every_cold_trial_is_binned_by_the_rung_that_answered(self) -> None:
+        report = self.fixture.measure(trials=2)
+        self.assertEqual(
+            report.served.served_by, ("mirror-two.example", "mirror-two.example")
+        )
+        self.assertEqual(report.served.histogram(), {"mirror-two.example": 2})
+        document = report.as_json()
+        self.assertEqual(document["fallback_rung_histogram"], {"mirror-two.example": 2})
+        self.assertEqual(
+            mapping(mapping(document["arms"])["served"])["served_by"],
+            ["mirror-two.example", "mirror-two.example"],
+        )
+        self.assertEqual(report.source.histogram(), {"source": 2})
 
     def test_the_control_arm_passes_the_public_opt_out_and_the_served_arm_opt_in(
         self,
@@ -286,6 +312,28 @@ class MeasureTests(unittest.TestCase):
         latest = bench.merge_latest(self.fixture.out, bench.load_report(path))
         self.assertEqual(latest.cell, bench.REFERENCE_CELL)
         self.assertTrue((self.fixture.out / "latest.json").exists())
+
+
+class ServedBinTests(unittest.TestCase):
+    """One build's `prebuilt_libs.source` becomes one histogram bin."""
+
+    def test_a_rung_that_answered_is_binned_by_its_host(self) -> None:
+        self.assertEqual(
+            bench.served_bin("https://artifacts.fbuild.dev/prebuilt/x/core.tar.zst"),
+            "artifacts.fbuild.dev",
+        )
+        self.assertEqual(
+            bench.served_bin("https://fbuild.sfo3.digitaloceanspaces.com/a/b.tar.zst"),
+            "fbuild.sfo3.digitaloceanspaces.com",
+        )
+
+    def test_cache_and_source_are_their_own_bins(self) -> None:
+        self.assertEqual(bench.served_bin(bench.CACHE_SOURCE), "cache")
+        self.assertEqual(bench.served_bin(bench.SOURCE_SOURCE), "source")
+
+    def test_an_unreadable_source_is_unknown_never_dropped(self) -> None:
+        for value in (None, "", 7, "not a url", "file:///tmp/core.tar.zst"):
+            self.assertEqual(bench.served_bin(value), bench.UNKNOWN_RUNG, repr(value))
 
 
 class GateTests(unittest.TestCase):
@@ -417,6 +465,13 @@ class ReportDocumentTests(unittest.TestCase):
         )
         with self.assertRaises(bench.ReportError):
             bench.load_report(empty)
+
+    def test_a_document_without_served_by_bins_still_loads(self) -> None:
+        stripped = self.rewrite(
+            lambda document: document["arms"]["served"].pop("served_by")
+        )
+        loaded = bench.load_report(stripped)
+        self.assertEqual(loaded.served.histogram(), {})
 
     def test_latest_never_goes_backwards_in_time(self) -> None:
         newer = self.report.as_json() | {"generated_at": "2026-11-29T00:00:00Z"}

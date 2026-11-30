@@ -139,10 +139,15 @@ async fn downloads_verifies_and_then_serves_from_disk_without_network() {
     let artifact = fetcher.fetch(&asset(&url, &bytes)).await.unwrap();
     assert_eq!(artifact.size_bytes, 4096);
     assert_eq!(std::fs::read(artifact.path.as_path()).unwrap(), bytes);
+    assert_eq!(artifact.url.as_deref(), Some(url.as_str()));
     assert_eq!(plan.count.load(Ordering::SeqCst), 1);
     task.abort();
     let again = fetcher.fetch(&asset(&url, &bytes)).await.unwrap();
     assert_eq!(again.path, artifact.path);
+    assert_eq!(
+        again.url, None,
+        "a verified file on disk answers no rung and makes no request"
+    );
     assert_eq!(
         plan.count.load(Ordering::SeqCst),
         1,
@@ -254,11 +259,16 @@ async fn a_corrupt_source_falls_through_to_the_next_url() {
     let (good_url, good, good_task) = server(Plan::new(&bytes)).await;
     let temp = tempfile::tempdir().unwrap();
     let mut spec = asset(&bad_url, &bytes);
-    spec.urls.push(good_url);
+    spec.urls.push(good_url.clone());
     let artifact = fetcher(temp.path()).fetch(&spec).await.unwrap();
     assert_eq!(std::fs::read(artifact.path.as_path()).unwrap(), bytes);
     assert!(bad.count.load(Ordering::SeqCst) >= 1);
     assert_eq!(good.count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        artifact.url.as_deref(),
+        Some(good_url.as_str()),
+        "the rung that answered, not the first URL in the list"
+    );
     bad_task.abort();
     good_task.abort();
 }

@@ -15,7 +15,7 @@
 //! ```json
 //! "prebuilt_libs": {
 //!   "used": true,
-//!   "source": "https://example.invalid/v1/.../core.tar.zst",
+//!   "source": "https://example.invalid/v1/.../core.tar.zst",  // or "cache"
 //!   "key": "arduino-esp32/3.3.12/esp32/fp-0123456789abcdef",
 //!   "sha256": "0123…",
 //!   "fingerprint": "0123…",
@@ -24,6 +24,10 @@
 //!   "downloaded": true
 //! }
 //! ```
+//!
+//! `source` is the URL that actually answered — the rung that served — or
+//! `"cache"` when the tree was reused with no request at all. Decision 6's
+//! `fallback_rung_histogram` is a histogram of exactly this value.
 //!
 //! `archive_bytes` and `downloaded` are the download accounting decision 6 of
 //! `docs/design/artifact-serving-decisions.md` asks the benchmark to report: the
@@ -35,12 +39,23 @@
 
 use serde::{Deserialize, Serialize};
 
+/// What [`PrebuiltLibsRecord::source`] says when nothing was fetched: the tree
+/// (or the archive it came from) was already verified in a local cache, so no
+/// ladder rung answered and no request was made (#1882 decision 5, rung 1).
+pub const CACHE_SOURCE: &str = "cache";
+
 /// What the prebuilt serving ladder decided for one build.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrebuiltLibsRecord {
     /// Whether this build linked a served prebuilt artifact.
     pub used: bool,
-    /// The URL the artifact was fetched from, or `"source"` for a source build.
+    /// The URL that actually served the artifact, [`CACHE_SOURCE`] when no
+    /// request was made, or `"source"` for a source build.
+    ///
+    /// Decision 6's `fallback_rung_histogram` bins a build by this value: the
+    /// ladder's rungs are realized as an ordered URL list, so the URL that
+    /// answered *is* the rung that served. Reporting the first URL in the list
+    /// instead would name a mirror the build never reached.
     pub source: String,
     /// The published artifact's identity key, when one was served.
     #[serde(default)]

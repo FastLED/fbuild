@@ -61,6 +61,15 @@ pub struct Artifact {
     pub path: NormalizedPath,
     pub size_bytes: u64,
     pub sha256: String,
+    /// The URL whose body produced this file (`#1882` decision 5's answer for
+    /// this build), or `None` when the bytes were already verified in the
+    /// fetcher's own cache and no request was made at all.
+    ///
+    /// The ladder materializes its rungs as an ordered URL list, so the URL is
+    /// the only honest evidence of which one answered: reporting
+    /// `asset.urls[0]` instead would name a mirror that may never have been
+    /// reached.
+    pub url: Option<String>,
 }
 
 /// Resume state for a partial body, keyed by the digest it belongs to.
@@ -172,6 +181,7 @@ impl Fetcher {
                         remove(&sidecar).await;
                         return Ok(Artifact {
                             path: final_path,
+                            url: Some(url.clone()),
                             ..artifact
                         });
                     }
@@ -428,6 +438,7 @@ impl Fetcher {
             path: path.clone(),
             size_bytes: asset.size_bytes,
             sha256: asset.sha256.clone(),
+            url: None,
         })
     }
 
