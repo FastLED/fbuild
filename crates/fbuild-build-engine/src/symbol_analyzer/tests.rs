@@ -104,6 +104,95 @@ fn discover_elf_returns_none_when_nothing_found() {
     assert!(discover_elf_in_project(tmp.path()).is_none());
 }
 
+/// FastLED/fbuild#1144 (real ESP32-C6): fbuild's `build_info.json` points
+/// `prog_path` at the **flashable** `firmware.bin`, so discovery used to hand
+/// `nm`/`gdb` a raw binary (`file format not recognized`). The linked ELF
+/// sits beside it and must be what comes back.
+#[test]
+fn build_info_prog_path_pointing_at_a_bin_resolves_the_sibling_elf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let release = tmp.path().join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let bin = release.join("firmware.bin");
+    let elf = release.join("firmware.elf");
+    std::fs::write(&bin, b"\x7fELF-not-really-a-bin").unwrap();
+    std::fs::write(&elf, b"\x7fELF").unwrap();
+    let bi = tmp.path().join("build_info.json");
+    std::fs::write(
+        &bi,
+        format!(
+            r#"{{ "esp32c6": {{ "prog_path": "{}" }} }}"#,
+            fbuild_core::path::NormalizedPath::from(bin.as_path()).display_slash()
+        ),
+    )
+    .unwrap();
+
+    let found = elf_from_build_info(&bi).expect("the ELF beside the .bin");
+    assert_ne!(
+        found, bin,
+        "a .bin prog_path must never be returned as an ELF"
+    );
+    assert_eq!(found, elf);
+
+    // ...and the public discovery path agrees.
+    let discovered = discover_elf_in_project(tmp.path()).expect("discovery finds the ELF");
+    assert_eq!(discovered, elf);
+}
+
+/// A `prog_path` that names a differently-stemmed image (`app.bin`) still
+/// resolves through `firmware.elf`, the name both fbuild and PlatformIO use.
+#[test]
+fn build_info_bin_prog_path_falls_back_to_firmware_elf_in_its_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let release = tmp.path().join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let bin = release.join("app.bin");
+    let elf = release.join("firmware.elf");
+    std::fs::write(&bin, b"\x7fELF-not-really-a-bin").unwrap();
+    std::fs::write(&elf, b"\x7fELF").unwrap();
+    let bi = tmp.path().join("build_info.json");
+    std::fs::write(
+        &bi,
+        format!(
+            r#"{{ "prog_path": "{}" }}"#,
+            fbuild_core::path::NormalizedPath::from(bin.as_path()).display_slash()
+        ),
+    )
+    .unwrap();
+    assert_eq!(elf_from_build_info(&bi), Some(elf));
+}
+
+/// With no ELF beside the image, the build_info step must yield nothing so
+/// the `.fbuild/build/**` walk can find the real ELF — a `prog_path` of
+/// `.../release/firmware.bin` whose directory is gone is the production shape
+/// after a cache clean.
+#[test]
+fn build_info_bin_prog_path_without_a_sibling_falls_through_to_the_build_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let built = tmp
+        .path()
+        .join(fbuild_paths::FBUILD_DIR_NAME)
+        .join(fbuild_paths::BUILD_DIR_NAME)
+        .join("esp32c6")
+        .join("release");
+    std::fs::create_dir_all(&built).unwrap();
+    let elf = built.join("firmware.elf");
+    std::fs::write(&elf, b"\x7fELF").unwrap();
+    let staged = tmp.path().join("staged").join("firmware.bin");
+    let bi = tmp.path().join("build_info.json");
+    std::fs::write(
+        &bi,
+        format!(
+            r#"{{ "prog_path": "{}" }}"#,
+            fbuild_core::path::NormalizedPath::from(staged.as_path()).display_slash()
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(elf_from_build_info(&bi), None);
+    assert_eq!(discover_elf_in_project(tmp.path()), Some(elf));
+}
+
 // ---- markdown formatter ----
 
 #[test]

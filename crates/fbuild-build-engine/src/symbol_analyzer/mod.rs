@@ -708,24 +708,63 @@ pub fn discover_elf_in_project(project_dir: &Path) -> Option<PathBuf> {
     newest_elf_under(project_dir)
 }
 
-/// Pull `prog_path` out of a PlatformIO-style build_info.json. The
-/// outer object is keyed by env name; we accept the first env that
-/// has a usable prog_path. Robust to fbuild's flat shape too — if
-/// the top-level itself has `prog_path`, return that.
+/// Pull a candidate **ELF** path out of a PlatformIO-style
+/// build_info.json. The outer object is keyed by env name; we accept the
+/// first env that has a usable prog_path. Robust to fbuild's flat shape
+/// too — if the top-level itself has `prog_path`, accept that.
+///
+/// `prog_path` is the *flashable image*, not the linked ELF: fbuild writes
+/// `firmware.bin` there (`crates/fbuild-build-esp`'s artifact emitter), and
+/// so do the PlatformIO tool chains whose shape this inherits. Handing that
+/// path to `nm`/`gdb` fails with `file format not recognized` — the
+/// reported symptom of FastLED/fbuild#1144 (`fbuild symbols <dir>` refused
+/// every fbuild-built ESP32 project, and `fbuild debug` would have given
+/// gdb a raw binary). A non-`.elf` `prog_path` is therefore mapped to the
+/// ELF that is linked beside it (`<stem>.elf`, then `firmware.elf` in the
+/// same directory). When neither exists, this step yields nothing and the
+/// caller's `.fbuild/build/**` walk finds the ELF.
 fn elf_from_build_info(path: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let mut prog_paths: Vec<&str> = Vec::new();
     if let Some(s) = v.get("prog_path").and_then(|x| x.as_str()) {
-        return Some(PathBuf::from(s));
+        prog_paths.push(s);
     }
     if let Some(obj) = v.as_object() {
         for (_, inner) in obj.iter() {
             if let Some(s) = inner.get("prog_path").and_then(|x| x.as_str()) {
-                return Some(PathBuf::from(s));
+                if !prog_paths.contains(&s) {
+                    prog_paths.push(s);
+                }
             }
         }
     }
+    prog_paths
+        .into_iter()
+        .find_map(|prog| elf_for_prog_path(Path::new(prog)))
+}
+
+/// The ELF behind one `prog_path`: the path itself when it already names an
+/// ELF, else the linked ELF sitting beside the flashable image.
+fn elf_for_prog_path(prog: &Path) -> Option<PathBuf> {
+    if is_elf_file_name(prog) {
+        return Some(prog.to_path_buf());
+    }
+    let sibling = prog.with_extension("elf");
+    if sibling.exists() {
+        return Some(sibling);
+    }
+    let firmware_elf = prog.parent()?.join("firmware.elf");
+    if firmware_elf.exists() {
+        return Some(firmware_elf);
+    }
     None
+}
+
+fn is_elf_file_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("elf"))
 }
 
 fn newest_elf_under(root: &Path) -> Option<PathBuf> {
