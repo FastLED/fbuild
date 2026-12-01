@@ -740,7 +740,9 @@ fbuild fqbn arduino:avr:uno | grep '^board.build.mcu='
 ```
 
 Output is deterministic `key=value` lines: the identity (`fqbn`, `package`,
-`vendor`, `architecture`, `board_id`, `package_version`), then
+`vendor`, `architecture`, `board_id`, `package_version`, and `orchestrator` —
+the native orchestrator the package's own `build.mcu` claims, or
+`orchestrator_error` explaining why it claims none), then
 `board.<key>` for `boards.txt` properties **with the FQBN's menus applied**,
 then `platform.<key>` for `platform.txt` **verbatim** (`{…}` references
 unexpanded — recipe evaluation is a separate decision). `--json` emits the
@@ -749,10 +751,13 @@ same information as one object with `board_properties` and
 
 The version is never guessed: with no `--version`, the package resolves only
 when exactly one version is installed; several installed versions are an
-error that lists them. Solving this does not compile anything yet — the
-`build.mcu` a vendor core declares can be an ARM core rather than a chip, so
-mapping a resolved FQBN onto a native orchestrator is a separate step; the
-printed properties are what that step consumes.
+error that lists them. The orchestrator line follows one rule: a package claims
+an orchestrator only when its `build.mcu` names a chip the board database maps
+(`atmega328p` → `atmelavr`, `esp32s3` → `espressif32`). A vendor core whose
+`build.mcu` is an ARM **core** (`cortex-m4`, as Seeed's is) claims nothing — the
+query still prints `orchestrator_error` with the reason and all the properties.
+This does not compile anything yet: `fbuild build --fqbn` and the
+`compiler.path` toolchain mapping remain the follow-up cells.
 
 ## Batch And CI Commands
 

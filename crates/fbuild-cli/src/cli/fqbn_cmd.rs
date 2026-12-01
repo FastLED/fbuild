@@ -3,8 +3,8 @@
 //! FastLED/fbuild#1298 delivered the resolver (`fbuild_build::fqbn`); this is
 //! its CLI surface, so the resolution is reachable without writing Rust, and
 //! so the resolver has a production caller instead of only tests. It prints
-//! the normalized board properties plus `platform.txt` verbatim — exactly the
-//! input the FQBN → orchestrator mapping (follow-up 2) has to consume.
+//! the normalized board properties plus `platform.txt` verbatim, and the one
+//! native orchestrator the package claims (or why it claims none).
 //!
 //! Nothing is downloaded: the command consumes packages an Arduino tool has
 //! already installed at
@@ -81,11 +81,29 @@ fn render_text(resolved: &ResolvedFqbn) -> String {
     push_pair(&mut out, "architecture", resolved.package.architecture());
     push_pair(&mut out, "board_id", &resolved.fqbn.board);
     push_pair(&mut out, "package_version", resolved.package.version());
+    match orchestrator_name(resolved) {
+        Ok(name) => push_pair(&mut out, "orchestrator", &name),
+        Err(reason) => push_pair(&mut out, "orchestrator_error", &reason),
+    }
     out.push_str("# board properties (boards.txt, with the FQBN's menus applied)\n");
     push_sorted(&mut out, "board.", &resolved.board_props);
     out.push_str("# platform properties (platform.txt, verbatim)\n");
     push_sorted(&mut out, "platform.", &resolved.platform_props);
     out
+}
+
+/// The orchestrator the package claims, or the reason it claims none.
+///
+/// The name is the [`fbuild_core::Platform`] serialized identity
+/// (`atmelavr`, `espressif32`, …) — the same token the daemon uses for
+/// orchestrator dispatch — so the line can be compared in a script, not just
+/// read. A vendor core whose `build.mcu` names a CPU core (`cortex-m4`)
+/// claims nothing; its refusal is reported as `orchestrator_error` while the
+/// query itself still succeeds, because the properties remain the answer.
+fn orchestrator_name(resolved: &ResolvedFqbn) -> Result<String, String> {
+    let platform = resolved.platform().map_err(|error| error.to_string())?;
+    let serialized = serde_json::to_string(&platform).map_err(|error| error.to_string())?;
+    Ok(serialized.trim_matches('"').to_string())
 }
 
 fn push_pair(out: &mut String, key: &str, value: &str) {
@@ -107,6 +125,10 @@ fn push_sorted(out: &mut String, prefix: &str, props: &std::collections::HashMap
 /// native orchestrators consume; `platform_properties` keeps `{…}` references
 /// unexpanded, because recipe evaluation is a separate decision.
 fn render_json(resolved: &ResolvedFqbn) -> String {
+    let (orchestrator, orchestrator_error) = match orchestrator_name(resolved) {
+        Ok(name) => (Some(name), None),
+        Err(reason) => (None, Some(reason)),
+    };
     let document = json!({
         "fqbn": resolved.fqbn.canonical(),
         "package": resolved.package.root().display_slash(),
@@ -114,6 +136,8 @@ fn render_json(resolved: &ResolvedFqbn) -> String {
         "architecture": resolved.package.architecture(),
         "board_id": resolved.fqbn.board,
         "package_version": resolved.package.version(),
+        "orchestrator": orchestrator,
+        "orchestrator_error": orchestrator_error,
         "board_properties": resolved.board_props,
         "platform_properties": resolved.platform_props,
     });

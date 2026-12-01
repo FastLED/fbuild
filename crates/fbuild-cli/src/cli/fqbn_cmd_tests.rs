@@ -33,6 +33,17 @@ compiler.c.cmd=arm-none-eabi-gcc
 recipe.c.o.pattern=\"{compiler.path}{compiler.c.cmd}\" -c \"{source_file}\"
 ";
 
+/// A vendor core shaped like the measured `Seeeduino:mbed@2.9.3`: its MCU is
+/// named by ARM core, not by chip.
+const CORE_MCU_BOARDS: &str = "\
+demo.name=Demo Board
+demo.build.mcu=cortex-m4
+demo.build.f_cpu=64000000L
+demo.build.board=DEMO_CORE
+demo.build.core=arduino
+demo.build.variant=DEMO_BOARD
+";
+
 /// A temporary Arduino data dir.
 struct Fixture {
     dir: TempDir,
@@ -55,6 +66,11 @@ impl Fixture {
 
     /// Write `packages/<vendor>/hardware/<architecture>/<version>/`.
     fn package(&self, version: &str) {
+        self.package_with(MENU_BOARDS, version);
+    }
+
+    /// The same, with a caller-supplied `boards.txt`.
+    fn package_with(&self, boards_txt: &str, version: &str) {
         let root = self
             .root()
             .join("packages")
@@ -63,7 +79,7 @@ impl Fixture {
             .join("dummy")
             .join(version);
         fs::create_dir_all(root.as_path()).expect("package dir");
-        fs::write(root.join("boards.txt").as_path(), MENU_BOARDS).expect("boards.txt");
+        fs::write(root.join("boards.txt").as_path(), boards_txt).expect("boards.txt");
         fs::write(root.join("platform.txt").as_path(), DEMO_PLATFORM).expect("platform.txt");
     }
 
@@ -91,6 +107,10 @@ fn text_output_is_sorted_key_value_lines() {
     assert!(lines.contains(&"architecture=dummy"), "{text}");
     assert!(lines.contains(&"board_id=demo"), "{text}");
     assert!(lines.contains(&"package_version=1.2.3"), "{text}");
+    assert!(
+        lines.contains(&"orchestrator=atmelavr"),
+        "a chip-named board claims its orchestrator: {text}"
+    );
     assert!(lines.contains(&"board.build.mcu=atmega328p"), "{text}");
     assert!(lines.contains(&"platform.name=Demo Dummy Core"), "{text}");
     assert!(
@@ -151,6 +171,8 @@ fn json_output_carries_both_property_maps() {
     let document: serde_json::Value = serde_json::from_str(&text).expect("json");
     assert_eq!(document["fqbn"], "Demo:dummy:demo:cpu=fast");
     assert_eq!(document["board_id"], "demo");
+    assert_eq!(document["orchestrator"], "atmelavr");
+    assert_eq!(document["orchestrator_error"], serde_json::Value::Null);
     assert_eq!(document["board_properties"]["build.f_cpu"], "20000000L");
     assert_eq!(document["platform_properties"]["version"], "1.2.3");
 }
@@ -290,4 +312,39 @@ fn run_reports_success_and_failure_as_exit_codes() {
         json: false,
     };
     assert_eq!(run(&bad), 1, "an unresolved FQBN exits 1");
+}
+
+/// A core-named MCU claims no orchestrator: the query still succeeds and lists
+/// the properties, and the refusal is reported beside them (follow-up 2's
+/// measured Seeed shape).
+#[test]
+fn a_core_named_mcu_reports_the_refusal_beside_the_properties() {
+    let fixture = Fixture::new();
+    fixture.package_with(CORE_MCU_BOARDS, "2.9.3");
+    let text = fixture.query("Demo:dummy:demo", None, false);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.contains(&"board.build.mcu=cortex-m4"), "{text}");
+    assert!(
+        !text.contains("orchestrator="),
+        "a core must not claim an orchestrator: {text}"
+    );
+    let error = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("orchestrator_error="))
+        .unwrap_or_else(|| panic!("no orchestrator_error line: {text}"));
+    assert!(error.contains("build.mcu=cortex-m4"), "{error}");
+    assert!(error.contains("is a CPU core"), "{error}");
+}
+
+#[test]
+fn a_core_named_mcu_reports_the_refusal_in_json() {
+    let fixture = Fixture::new();
+    fixture.package_with(CORE_MCU_BOARDS, "2.9.3");
+    let text = fixture.query("Demo:dummy:demo", None, true);
+    let document: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(document["orchestrator"], serde_json::Value::Null);
+    let error = document["orchestrator_error"]
+        .as_str()
+        .expect("orchestrator_error is a string");
+    assert!(error.contains("cortex-m4"), "{error}");
 }
