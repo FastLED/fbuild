@@ -111,14 +111,14 @@ fn jittered(delay: Duration) -> Duration {
 
 /// Classify a `reqwest::Error` as worth retrying — anything that
 /// could plausibly succeed on a retry (connect timeout, request /
-/// body recv error, server-side 5xx). Deterministic-looking failures
+/// body recv error, server-side 5xx or an undefined 6xx). Deterministic-looking
 /// (URL parse, 4xx) are NOT retried; they'd just waste time.
 fn is_transient(err: &reqwest::Error) -> bool {
     if err.is_timeout() || err.is_connect() || err.is_request() || err.is_body() {
         return true;
     }
     if let Some(status) = err.status() {
-        return status.is_server_error();
+        return is_retryable_status(status);
     }
     // No HTTP status, not classified above → most likely a
     // network-stack transient (DNS, TLS handshake). Retry.
@@ -155,8 +155,12 @@ enum DownloadAttemptError {
 
 /// 5xx is transient by definition; 429 and 408 explicitly ask for a retry.
 /// Every other 4xx is deterministic and fails fast.
+///
+/// The 6xx range is undefined in HTTP (RFC 9110), and GitHub's release CDN
+/// answers `618` from it during a transient origin failure (#2230): anything
+/// at or above 500 gets the bounded retry budget, only 4xx fails fast.
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
-    status.is_server_error()
+    status.as_u16() >= 500
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
         || status == reqwest::StatusCode::REQUEST_TIMEOUT
 }
@@ -986,3 +990,7 @@ mod disk_tests;
 #[cfg(test)]
 #[path = "downloader_gate_tests.rs"]
 mod gate_tests;
+
+#[cfg(test)]
+#[path = "downloader_cdn_status_tests.rs"]
+mod cdn_status_tests;
