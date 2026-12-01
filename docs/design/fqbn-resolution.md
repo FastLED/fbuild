@@ -1,8 +1,9 @@
 # FQBN resolution as a native build input
 
-Status: **first cell delivered** (FastLED/fbuild#1298) — parser + installed-package
-resolver + normalized properties. Recipe evaluation, package installation and
-the CLI surface are follow-ups, listed at the end.
+Status: **parser + resolver + CLI surface delivered** (FastLED/fbuild#1298) —
+parsing, installed-package resolution, normalized properties, and
+`fbuild fqbn` as the query surface. Recipe evaluation, package installation and
+the orchestrator mapping are follow-ups, listed at the end.
 
 ## Why
 
@@ -200,10 +201,13 @@ an Arduino tool, which keeps this change additive and reversible.
 
 ## Open questions, answered for this cell
 
-- *User-facing surface?* `fbuild build --fqbn <fqbn>` plus an env key
-  (`board = <fqbn>` is ambiguous with a PlatformIO id, so an explicit
-  `board_build.fqbn` is the follow-up's shape). The CLI wiring is a follow-up:
-  this cell is the resolver it will call.
+- *User-facing surface?* `fbuild fqbn <fqbn> [--version V]
+  [--arduino-data-dir DIR] [--json]` is delivered: it resolves and prints the
+  identity plus both property maps (`board.*` with menus applied, `platform.*`
+  verbatim), deterministically and without a daemon. `fbuild build --fqbn`
+  plus a `board_build.fqbn` config key remain follow-up 2's shape — they can
+  only land once a resolved FQBN can be mapped onto an orchestrator, because a
+  flag that always ends in "cannot compile this" is worse than the query.
 - *Installed packages only, or index download from the first release?*
   Installed only — see "Offline and trust policy".
 - *How much `platform.txt` recipe evaluation?* None here. The follow-up decides
@@ -213,8 +217,9 @@ an Arduino tool, which keeps this change additive and reversible.
 
 ## Follow-ups
 
-1. CLI + config surface (`--fqbn`, `board_build.fqbn`) through
-   `ResolutionContext`, with the RED evidence above as its regression test.
+1. ~~CLI surface~~ **delivered** (`fbuild fqbn`, above). Remaining: the
+   build-side input — `fbuild build --fqbn` + `board_build.fqbn` through
+   `ResolutionContext` — which needs follow-up 2 to have something to compile.
 2. Architecture/core → orchestrator decision for vendor cores whose
    `build.mcu` is an ARM core (`cortex-m4`), including the toolchain mapping
    currently expressed by `compiler.path`.
