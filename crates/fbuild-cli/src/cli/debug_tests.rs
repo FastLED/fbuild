@@ -437,24 +437,11 @@ fn debug_port(
     serial: Option<&str>,
     health: fbuild_serial::ports::PortHealth,
 ) -> fbuild_serial::ports::DetectedPort {
-    fbuild_serial::ports::DetectedPort {
-        info: serialport::SerialPortInfo {
-            port_name: name.to_string(),
-            port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
-                vid,
-                pid,
-                serial_number: serial.map(str::to_string),
-                manufacturer: None,
-                product: None,
-                interface: None,
-            }),
-        },
-        health,
-        instance_id: None,
-        parent_instance_id: None,
-        ancestor_instance_ids: Vec::new(),
-        location_paths: Vec::new(),
-    }
+    // Built through `fbuild_serial`, never a direct `serialport::*` reference:
+    // that is what `ban_direct_serialport` denies outside the wrapper crate.
+    let mut port = fbuild_serial::ports::DetectedPort::synthetic_usb(name, vid, pid, serial);
+    port.health = health;
+    port
 }
 
 #[test]
@@ -474,10 +461,7 @@ fn debug_port_discovery_selects_a_bridge_only_board() {
 }
 
 fn plain_uart(name: &str) -> fbuild_serial::ports::DetectedPort {
-    fbuild_serial::ports::DetectedPort::unknown(serialport::SerialPortInfo {
-        port_name: name.to_string(),
-        port_type: serialport::SerialPortType::Unknown,
-    })
+    fbuild_serial::ports::DetectedPort::synthetic_non_usb(name)
 }
 
 #[test]
