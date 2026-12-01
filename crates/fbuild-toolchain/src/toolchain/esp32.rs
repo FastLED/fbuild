@@ -279,6 +279,12 @@ impl Toolchain for Esp32Toolchain {
 }
 
 /// A platform-specific ESP32 toolchain package entry.
+///
+/// `filename_suffix` is the tail of the asset name Espressif actually
+/// publishes on `github.com/espressif/crosstool-NG/releases` for this release
+/// (`<arch>-<version>-<filename_suffix>`). It is NOT the PlatformIO host key
+/// (`linux-amd64`, `macos-arm64`, ...): the two spellings diverge, and pairing
+/// them produced 404s for every platform.
 struct Esp32PlatformPackage {
     filename_suffix: &'static str,
     /// SHA-256 checksum. `None` = skip verification (not yet captured).
@@ -292,7 +298,7 @@ fn all_platform_packages() -> [(&'static str, Esp32PlatformPackage); 5] {
         (
             "windows",
             Esp32PlatformPackage {
-                filename_suffix: "win64.zip",
+                filename_suffix: "x86_64-w64-mingw32.zip",
                 // TODO: capture real checksum from Windows CI run
                 checksum: None,
             },
@@ -300,7 +306,7 @@ fn all_platform_packages() -> [(&'static str, Esp32PlatformPackage); 5] {
         (
             "macos-arm64",
             Esp32PlatformPackage {
-                filename_suffix: "macos-arm64.tar.xz",
+                filename_suffix: "aarch64-apple-darwin.tar.xz",
                 // TODO: capture real checksum from macOS ARM CI run
                 checksum: None,
             },
@@ -308,7 +314,7 @@ fn all_platform_packages() -> [(&'static str, Esp32PlatformPackage); 5] {
         (
             "macos-x86_64",
             Esp32PlatformPackage {
-                filename_suffix: "macos.tar.xz",
+                filename_suffix: "x86_64-apple-darwin.tar.xz",
                 // TODO: capture real checksum from macOS x86_64 CI run
                 checksum: None,
             },
@@ -316,7 +322,7 @@ fn all_platform_packages() -> [(&'static str, Esp32PlatformPackage); 5] {
         (
             "linux-aarch64",
             Esp32PlatformPackage {
-                filename_suffix: "linux-arm64.tar.xz",
+                filename_suffix: "aarch64-linux-gnu.tar.xz",
                 // TODO: capture real checksum from aarch64 CI run
                 checksum: None,
             },
@@ -324,7 +330,7 @@ fn all_platform_packages() -> [(&'static str, Esp32PlatformPackage); 5] {
         (
             "linux-x86_64",
             Esp32PlatformPackage {
-                filename_suffix: "linux-amd64.tar.xz",
+                filename_suffix: "x86_64-linux-gnu.tar.xz",
                 // TODO: capture real checksum from Linux x86_64 CI run
                 checksum: None,
             },
@@ -365,8 +371,10 @@ fn platform_package(is_riscv: bool) -> (String, Option<String>) {
         .expect("no ESP32 package for current platform");
 
     let url = format!(
-        "https://github.com/espressif/crosstool-NG/releases/download/esp-{}/{}-{}.{}",
-        ESP32_TOOLCHAIN_VERSION, arch_name, ESP32_TOOLCHAIN_VERSION, pkg.filename_suffix,
+        "https://github.com/espressif/crosstool-NG/releases/download/esp-{version}/{arch}-{version}-{suffix}",
+        version = ESP32_TOOLCHAIN_VERSION,
+        arch = arch_name,
+        suffix = pkg.filename_suffix,
     );
 
     (url, pkg.checksum.map(|s| s.to_string()))
@@ -549,15 +557,20 @@ mod tests {
         }
     }
 
-    /// Every platform entry must have a valid filename suffix.
+    /// Every platform entry must name an asset that Espressif publishes.
+    ///
+    /// The suffix is the tail of `<arch>-<version>-<suffix>`; the previous
+    /// table used the PlatformIO host keys (`linux-amd64.tar.xz`,
+    /// `macos.tar.xz`, `win64.zip`), which no `crosstool-NG` release ever
+    /// published, so every legacy download was a 404.
     #[test]
     fn test_all_platform_suffixes_are_valid() {
         let valid_suffixes = [
-            "win64.zip",
-            "macos-arm64.tar.xz",
-            "macos.tar.xz",
-            "linux-arm64.tar.xz",
-            "linux-amd64.tar.xz",
+            "x86_64-w64-mingw32.zip",
+            "aarch64-apple-darwin.tar.xz",
+            "x86_64-apple-darwin.tar.xz",
+            "aarch64-linux-gnu.tar.xz",
+            "x86_64-linux-gnu.tar.xz",
         ];
         for (platform, pkg) in &all_platform_packages() {
             assert!(
@@ -566,5 +579,60 @@ mod tests {
                 pkg.filename_suffix,
             );
         }
+    }
+
+    /// The legacy constructor's URL for every host must be the exact asset
+    /// name Espressif publishes (all ten answered HTTP 200 on 2026-12-01).
+    ///
+    /// `platform_package` reads the *current* host, so the table is asserted
+    /// directly here and the host-specific URL is asserted for this host.
+    #[test]
+    fn test_legacy_toolchain_urls_name_real_espressif_assets() {
+        let version = "14.2.0_20241119";
+        for (platform, suffix) in [
+            ("windows", "x86_64-w64-mingw32.zip"),
+            ("macos-arm64", "aarch64-apple-darwin.tar.xz"),
+            ("macos-x86_64", "x86_64-apple-darwin.tar.xz"),
+            ("linux-aarch64", "aarch64-linux-gnu.tar.xz"),
+            ("linux-x86_64", "x86_64-linux-gnu.tar.xz"),
+        ] {
+            let declared = all_platform_packages()
+                .iter()
+                .find(|(key, _)| *key == platform)
+                .unwrap_or_else(|| panic!("no package entry for {platform}"))
+                .1
+                .filename_suffix;
+            assert_eq!(declared, suffix, "suffix drift for {platform}");
+        }
+
+        let host = fbuild_core::platform::host::current();
+        let expected_key = if host.is_windows() {
+            "windows"
+        } else if host.is_macos() {
+            if host.arch() == fbuild_core::platform::host::HostArch::Aarch64 {
+                "macos-arm64"
+            } else {
+                "macos-x86_64"
+            }
+        } else if host.arch() == fbuild_core::platform::host::HostArch::Aarch64 {
+            "linux-aarch64"
+        } else {
+            "linux-x86_64"
+        };
+        let suffix = all_platform_packages()
+            .iter()
+            .find(|(key, _)| *key == expected_key)
+            .unwrap_or_else(|| panic!("no package entry for {expected_key}"))
+            .1
+            .filename_suffix;
+
+        let (url, _) = platform_package(false);
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/espressif/crosstool-NG/releases/download/esp-{version}/xtensa-esp-elf-{version}-{suffix}"
+            ),
+            "legacy URL must be <arch>-<version>-<asset> with dashes, not <arch>-<version>.<pio-host-key>"
+        );
     }
 }

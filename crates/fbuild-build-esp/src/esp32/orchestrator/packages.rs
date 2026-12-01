@@ -470,6 +470,26 @@ fn registry_toolchain(
     }
 }
 
+/// The error a build reports when a platform declares a toolchain metadata
+/// package that could not be resolved.
+///
+/// The platform knows *which* toolchain it wants, so the failure must name
+/// that metadata URL and the cause. Substituting the hard-coded legacy
+/// package instead pinned an unrelated compiler and, because its asset names
+/// were wrong, surfaced as `HTTP 404 Not Found` on a URL nobody had asked
+/// for -- a transient metadata fetch failure read as permanent trunk
+/// breakage.
+fn metadata_unresolved_error(
+    toolchain_name: &str,
+    metadata_url: &str,
+    cause: &str,
+) -> fbuild_core::FbuildError {
+    fbuild_core::FbuildError::PackageError(format!(
+        "could not resolve the {toolchain_name} toolchain from its metadata package \
+         {metadata_url}: {cause}"
+    ))
+}
+
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 async fn resolve_and_create_toolchain(
     platform: &fbuild_packages::library::Esp32Platform,
@@ -550,14 +570,11 @@ async fn resolve_and_create_toolchain(
                     )
                     .with_slice_variant(&mcu_config.mcu))
                 }
-                Err(e) => {
-                    tracing::warn!("metadata resolution failed, using legacy URLs: {}", e);
-                    Ok(fbuild_packages::toolchain::Esp32Toolchain::new(
-                        project_dir,
-                        is_riscv,
-                        &prefix,
-                    ))
-                }
+                Err(e) => Err(metadata_unresolved_error(
+                    toolchain_name,
+                    &metadata_url,
+                    &e.to_string(),
+                )),
             }
         }
         Err(e) => {
