@@ -1,0 +1,293 @@
+//! Tests for [`super`] (`fbuild fqbn`, FastLED/fbuild#1298).
+//!
+//! Every resolution case builds a real package tree under a temporary Arduino
+//! data dir and drives [`super::resolve_and_render`] / [`super::run`] — the
+//! real entry points — so the CLI surface is proven end to end, not the
+//! helpers in isolation.
+
+use std::fs;
+use std::path::Path;
+
+use fbuild_core::path::NormalizedPath;
+use tempfile::TempDir;
+
+use super::{FqbnQuery, conventional_data_dirs, resolve_and_render, run};
+
+const MENU_BOARDS: &str = "\
+demo.name=Demo Board
+demo.build.mcu=atmega328p
+demo.build.f_cpu=16000000L
+demo.build.board=DEMO_AVR
+demo.build.core=arduino
+demo.menu.cpu.slow=Slow
+demo.menu.cpu.slow.build.f_cpu=8000000L
+demo.menu.cpu.fast=Fast
+demo.menu.cpu.fast.build.f_cpu=20000000L
+";
+
+const DEMO_PLATFORM: &str = "\
+name=Demo Dummy Core
+version=1.2.3
+compiler.path={runtime.tools.arm-none-eabi-gcc.path}/bin/
+compiler.c.cmd=arm-none-eabi-gcc
+recipe.c.o.pattern=\"{compiler.path}{compiler.c.cmd}\" -c \"{source_file}\"
+";
+
+/// A temporary Arduino data dir.
+struct Fixture {
+    dir: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            dir: TempDir::new().expect("temp dir"),
+        }
+    }
+
+    fn root(&self) -> NormalizedPath {
+        NormalizedPath::new(self.dir.path())
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Write `packages/<vendor>/hardware/<architecture>/<version>/`.
+    fn package(&self, version: &str) {
+        let root = self
+            .root()
+            .join("packages")
+            .join("Demo")
+            .join("hardware")
+            .join("dummy")
+            .join(version);
+        fs::create_dir_all(root.as_path()).expect("package dir");
+        fs::write(root.join("boards.txt").as_path(), MENU_BOARDS).expect("boards.txt");
+        fs::write(root.join("platform.txt").as_path(), DEMO_PLATFORM).expect("platform.txt");
+    }
+
+    fn query(&self, raw: &str, version: Option<&str>, json: bool) -> String {
+        let data_dir = self.path().to_string_lossy().to_string();
+        let query = FqbnQuery {
+            raw,
+            version,
+            data_dir: Some(data_dir.as_str()),
+            json,
+        };
+        resolve_and_render(&query).expect("resolution")
+    }
+}
+
+#[test]
+fn text_output_is_sorted_key_value_lines() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let text = fixture.query("Demo:dummy:demo", Some("1.2.3"), false);
+
+    let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    assert!(lines.contains(&"fqbn=Demo:dummy:demo"), "{text}");
+    assert!(lines.contains(&"vendor=Demo"), "{text}");
+    assert!(lines.contains(&"architecture=dummy"), "{text}");
+    assert!(lines.contains(&"board_id=demo"), "{text}");
+    assert!(lines.contains(&"package_version=1.2.3"), "{text}");
+    assert!(lines.contains(&"board.build.mcu=atmega328p"), "{text}");
+    assert!(lines.contains(&"platform.name=Demo Dummy Core"), "{text}");
+    assert!(
+        lines.contains(&"platform.compiler.c.cmd=arm-none-eabi-gcc"),
+        "{text}"
+    );
+    // Verbatim platform properties keep their `{…}` references unexpanded.
+    assert!(text.contains("{source_file}"), "{text}");
+
+    let property_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("board.") || line.starts_with("platform."))
+        .collect();
+    let mut sorted = property_lines.clone();
+    sorted.sort_unstable();
+    assert_eq!(property_lines, sorted, "property lines must be sorted");
+}
+
+#[test]
+fn the_first_declared_menu_option_is_the_default() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    // No menu named: the first declared option (`slow`) applies, and its
+    // property overrides the board-level `build.f_cpu`.
+    let text = fixture.query("Demo:dummy:demo", Some("1.2.3"), false);
+    assert!(text.contains("board.build.f_cpu=8000000L"), "{text}");
+}
+
+#[test]
+fn an_explicit_menu_option_is_applied() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let text = fixture.query("Demo:dummy:demo:cpu=fast", Some("1.2.3"), false);
+    assert!(text.contains("board.build.f_cpu=20000000L"), "{text}");
+}
+
+#[test]
+fn an_unknown_menu_option_names_the_available_ones() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo:cpu=turbo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+    };
+    let error = resolve_and_render(&query).expect_err("unknown option must fail");
+    assert!(error.contains("has no option `turbo`"), "{error}");
+    assert!(error.contains("slow, fast"), "{error}");
+}
+
+#[test]
+fn json_output_carries_both_property_maps() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let text = fixture.query("Demo:dummy:demo:cpu=fast", Some("1.2.3"), true);
+    let document: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(document["fqbn"], "Demo:dummy:demo:cpu=fast");
+    assert_eq!(document["board_id"], "demo");
+    assert_eq!(document["board_properties"]["build.f_cpu"], "20000000L");
+    assert_eq!(document["platform_properties"]["version"], "1.2.3");
+}
+
+#[test]
+fn several_installed_versions_are_refused_without_one_named() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    fixture.package("1.3.0");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: None,
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+    };
+    let error = resolve_and_render(&query).expect_err("ambiguous version must fail");
+    assert!(error.contains("pass the version explicitly"), "{error}");
+    assert!(
+        error.contains("1.2.3") && error.contains("1.3.0"),
+        "{error}"
+    );
+
+    let pinned = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.3.0"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+    };
+    let text = resolve_and_render(&pinned).expect("explicit version resolves");
+    assert!(text.contains("package_version=1.3.0"), "{text}");
+}
+
+#[test]
+fn a_missing_board_is_named() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:nosuchboard",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+    };
+    let error = resolve_and_render(&query).expect_err("unknown board must fail");
+    assert!(error.contains("board `nosuchboard`"), "{error}");
+    assert!(error.contains("demo"), "{error}");
+}
+
+#[test]
+fn a_malformed_fqbn_names_the_input() {
+    let fixture = Fixture::new();
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy",
+        version: None,
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+    };
+    let error = resolve_and_render(&query).expect_err("malformed FQBN must fail");
+    assert!(error.contains("Demo:dummy"), "{error}");
+}
+
+#[test]
+fn a_missing_data_dir_says_where_fbuild_looked() {
+    let fixture = Fixture::new();
+    let missing = fixture.root().join("no-such-dir").display_slash();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: None,
+        data_dir: Some(missing.as_str()),
+        json: false,
+    };
+    let error = resolve_and_render(&query).expect_err("missing data dir must fail");
+    assert!(error.contains(&missing), "{error}");
+    assert!(error.contains("--arduino-data-dir"), "{error}");
+}
+
+#[test]
+fn conventional_data_dirs_follow_the_documented_order() {
+    let ordered = conventional_data_dirs(
+        Some("/local".to_string()),
+        Some("/home".to_string()),
+        Some("/profile".to_string()),
+    );
+    let rendered: Vec<String> = ordered.iter().map(NormalizedPath::display_slash).collect();
+    assert_eq!(
+        rendered,
+        vec![
+            "/local/Arduino15",
+            "/home/.arduino15",
+            "/profile/.arduino15"
+        ]
+    );
+
+    // A host without LOCALAPPDATA simply skips it.
+    let posix_only = conventional_data_dirs(None, Some("/home".to_string()), None);
+    assert_eq!(posix_only.len(), 1);
+    assert_eq!(posix_only[0].display_slash(), "/home/.arduino15");
+}
+
+#[test]
+fn an_explicit_data_dir_wins_even_when_it_does_not_exist() {
+    // Regression: `~/.arduino15` exists on this host, so a "first existing
+    // candidate wins" rule silently ignored `--arduino-data-dir` and resolved
+    // the wrong install. The flag is authoritative, and the error names it.
+    let fixture = Fixture::new();
+    let missing = fixture.root().join("no-such-dir").display_slash();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: None,
+        data_dir: Some(missing.as_str()),
+        json: false,
+    };
+    let error = resolve_and_render(&query).expect_err("missing data dir must fail");
+    assert!(error.contains(&missing), "{error}");
+    assert!(!error.contains(".arduino15"), "{error}");
+}
+
+#[test]
+fn run_reports_success_and_failure_as_exit_codes() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let ok = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: true,
+    };
+    assert_eq!(run(&ok), 0, "a resolved FQBN exits 0");
+
+    let bad = FqbnQuery {
+        raw: "Demo:dummy:nosuchboard",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+    };
+    assert_eq!(run(&bad), 1, "an unresolved FQBN exits 1");
+}

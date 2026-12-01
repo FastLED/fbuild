@@ -374,6 +374,7 @@ not reset, closed or flashed.
 | `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
+| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties. See [`fbuild fqbn`](#fbuild-fqbn) below. |
 | `fbuild libraries [project_dir] [-e <env>]` | Open the daemon-served, read-only Library Manager web page for this project/environment's declared `lib_deps`. See [`fbuild libraries`](#fbuild-libraries) below. |
 | `fbuild clang-tidy` | Run clang-tidy against project sources. |
 | `fbuild iwyu` | Run include-what-you-use analysis. |
@@ -715,6 +716,43 @@ though the source is perfectly resolvable — the response's
 `fbuild ide` generates a `"fbuild: Library Manager"` Zed task that runs
 `fbuild libraries -e <env>` for the environment the IDE config was
 generated for.
+
+### `fbuild fqbn`
+
+Resolve an Arduino FQBN — `vendor:architecture:board[:menu=value,...]` —
+against a package you already installed with an Arduino tool, and print the
+properties fbuild would build from (FastLED/fbuild#1298). This is the CLI
+surface of the native FQBN resolver: it exists so a vendor core that the
+PlatformIO registry does not carry can still be *named* and inspected.
+
+**Nothing is downloaded.** The package is read from
+`<data_dir>/packages/<vendor>/hardware/<architecture>/<version>/`, the layout
+`arduino-cli` and the Arduino IDE produce. `--arduino-data-dir` wins, then
+`ARDUINO_DIRECTORIES_DATA`, then the conventional install location
+(`~/.arduino15`, or `%LOCALAPPDATA%\Arduino15` on Windows); the directory that
+exists on disk is the one used.
+
+```bash
+fbuild fqbn arduino:avr:uno
+fbuild fqbn Seeeduino:mbed:xiaonRF52840Plus --version 2.9.3
+fbuild fqbn Demo:dummy:demo:cpu=fast --json | jq .board_properties
+fbuild fqbn arduino:avr:uno | grep '^board.build.mcu='
+```
+
+Output is deterministic `key=value` lines: the identity (`fqbn`, `package`,
+`vendor`, `architecture`, `board_id`, `package_version`), then
+`board.<key>` for `boards.txt` properties **with the FQBN's menus applied**,
+then `platform.<key>` for `platform.txt` **verbatim** (`{…}` references
+unexpanded — recipe evaluation is a separate decision). `--json` emits the
+same information as one object with `board_properties` and
+`platform_properties` maps.
+
+The version is never guessed: with no `--version`, the package resolves only
+when exactly one version is installed; several installed versions are an
+error that lists them. Solving this does not compile anything yet — the
+`build.mcu` a vendor core declares can be an ARM core rather than a chip, so
+mapping a resolved FQBN onto a native orchestrator is a separate step; the
+printed properties are what that step consumes.
 
 ## Batch And CI Commands
 

@@ -23,6 +23,7 @@ use super::debug::run_debug;
 use super::deploy::{run_deploy, run_monitor, run_test_emu};
 use super::device::run_device;
 use super::doctor::run_doctor;
+use super::fqbn_cmd::{FqbnQuery, run as run_fqbn};
 use super::graph_cmd::run_bloat_graph;
 use super::ide::{run_ide, run_ide_select};
 use super::libraries::run_libraries;
@@ -694,6 +695,20 @@ pub async fn async_main() {
                 &extra_refs,
             )
             .await
+        }
+        Some(Commands::Fqbn {
+            fqbn,
+            version,
+            arduino_data_dir,
+            json,
+        }) => {
+            let query = FqbnQuery {
+                raw: &fqbn,
+                version: version.as_deref(),
+                data_dir: arduino_data_dir.as_deref(),
+                json,
+            };
+            std::process::exit(run_fqbn(&query));
         }
         Some(Commands::Lnk { action }) => run_lnk(action, &top_level_project_dir).await,
         Some(Commands::Buildfs(args)) => {

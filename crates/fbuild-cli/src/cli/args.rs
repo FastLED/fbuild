@@ -786,6 +786,29 @@ pub enum Commands {
     /// where the firmware mounts it. A missing image is built first unless
     /// `--no-build` is given, and `--verify` reads the region back afterwards.
     Uploadfs(super::uploadfs::UploadfsArgs),
+    /// Resolve an Arduino FQBN (`vendor:architecture:board[:menu=value,...]`)
+    /// against installed Arduino packages and print the normalized board and
+    /// platform properties (FastLED/fbuild#1298).
+    ///
+    /// Consumes only packages an Arduino tool already installed at
+    /// `<data_dir>/packages/<vendor>/hardware/<architecture>/<version>/`;
+    /// nothing is downloaded. Compiling from an FQBN is not wired yet — this
+    /// is the resolver's CLI surface, and the printed properties are what that
+    /// wiring will consume.
+    Fqbn {
+        /// FQBN, e.g. `arduino:avr:uno` or `Demo:dummy:demo:cpu=fast`
+        fqbn: String,
+        /// Installed package version; required when several are installed
+        #[arg(long)]
+        version: Option<String>,
+        /// Arduino data directory (default: $ARDUINO_DIRECTORIES_DATA, else
+        /// the conventional install location, e.g. ~/.arduino15)
+        #[arg(long)]
+        arduino_data_dir: Option<String>,
+        /// Emit one JSON document instead of `key=value` lines
+        #[arg(long)]
+        json: bool,
+    },
     /// Diagnostic: drive the LDF-style library-selection resolver and print
     /// the selected library set. Useful for debugging FastLED/fbuild#202 /
     /// `#204`-style "library not found" issues without running a full build.
