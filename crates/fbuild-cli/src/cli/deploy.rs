@@ -546,53 +546,9 @@ fn select_monitor_port(
     requested: Option<String>,
     ports: &[fbuild_serial::ports::DetectedPort],
 ) -> fbuild_core::Result<String> {
-    match requested {
-        Some(port) => {
-            if let Some(detected) = ports
-                .iter()
-                .find(|detected| detected.info.port_name == port)
-                .filter(|detected| detected.health.is_known_unhealthy())
-            {
-                return Err(fbuild_core::FbuildError::SerialError(format!(
-                    "refusing to monitor {port}: endpoint health is {}; run `fbuild port scan` for recovery details",
-                    detected.health.label()
-                )));
-            }
-            Ok(port)
-        }
-        None => {
-            let selectable = ports
-                .iter()
-                .filter(|port| !port.health.is_known_unhealthy())
-                .collect::<Vec<_>>();
-            match selectable.as_slice() {
-                [port] => Ok(port.info.port_name.clone()),
-                [] if ports.is_empty() => Err(fbuild_core::FbuildError::SerialError(
-                    "no serial ports detected; specify one with --port".to_string(),
-                )),
-                [] => {
-                    let unhealthy = ports
-                        .iter()
-                        .map(|port| format!("{} ({})", port.info.port_name, port.health.label()))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    Err(fbuild_core::FbuildError::SerialError(format!(
-                        "no selectable serial ports detected ({unhealthy}); run `fbuild port scan` for recovery details"
-                    )))
-                }
-                selectable => {
-                    let names = selectable
-                        .iter()
-                        .map(|port| port.info.port_name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    Err(fbuild_core::FbuildError::SerialError(format!(
-                        "multiple serial ports detected ({names}); specify one with --port"
-                    )))
-                }
-            }
-        }
-    }
+    // The selection rules live in `fbuild_serial::port_selector` because
+    // `fbuild debug` needs exactly the same answer (FastLED/fbuild#1144).
+    fbuild_serial::port_selector::select_attached_port(requested.as_deref(), ports, "monitor")
 }
 
 #[allow(clippy::too_many_arguments)]

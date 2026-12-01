@@ -66,9 +66,13 @@
 //!    — the same resolution `fbuild symbols` uses (`build_info.json` →
 //!    `.fbuild/build/**/firmware.elf` → `.pio/build/**/firmware.elf` →
 //!    loose `*.elf`).
-//! 4. Find the CDC/serial port: `--port` wins; otherwise ask the daemon
-//!    for the device list and use the port if there's exactly one
-//!    candidate, else ask the user to disambiguate with `--port`.
+//! 4. Find the serial port: `--port` wins (a `ser=<usb serial>` selector is
+//!    resolved against the live enumeration first); otherwise enumerate the
+//!    attached ports and take the single healthy one, else list every
+//!    candidate (with its `ser=` serial) and ask for `--port`. The shared
+//!    selector is `fbuild_serial::port_selector::select_attached_port`, so
+//!    `monitor` and `debug` never disagree about which port to open, and a
+//!    USB-UART *bridge* port is as selectable as a native CDC one.
 //! 5. Resolve a `gdb` binary for the MCU's architecture: prefer deriving
 //!    it from the build's own `gcc` path (`build_info.json`'s `cc_path`,
 //!    GCC cross-toolchain naming convention: swap the `gcc` suffix for
@@ -102,7 +106,7 @@ use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Platform, Result};
 
 use super::debug_gdb::{GdbOrigin, ResolvedGdb};
-use crate::daemon_client::{self, DaemonClient};
+use crate::daemon_client;
 use crate::output;
 
 /// FastLED/fbuild#1144 tracking issue, quoted in every "not supported yet"
@@ -487,27 +491,24 @@ fn resolve_debug_target(project_dir: &Path, environment: Option<&str>) -> Result
 // Port discovery
 // ---------------------------------------------------------------------
 
-async fn resolve_debug_port(client: &DaemonClient, explicit: Option<String>) -> Result<String> {
-    if let Some(port) = explicit {
-        return Ok(port);
-    }
-    let devices = client.list_devices(true).await?.devices;
-    let cdc_ports: Vec<&str> = devices
-        .iter()
-        .filter(|d| d.is_cdc != Some(false))
-        .map(|d| d.port.as_str())
-        .collect();
-    match cdc_ports.as_slice() {
-        [] => Err(FbuildError::Other(
-            "no serial devices found — connect the board and retry, or pass --port explicitly"
-                .to_string(),
-        )),
-        [single] => Ok((*single).to_string()),
-        multiple => Err(FbuildError::Other(format!(
-            "multiple serial devices found ({}) — pass --port to pick one",
-            multiple.join(", ")
-        ))),
-    }
+/// Pick the gdbstub port among the endpoints enumerated *right now*.
+///
+/// Delegates to `fbuild_serial::port_selector::select_attached_port` — the
+/// same selector `fbuild monitor` uses — so both commands answer identically.
+/// This used to consult the daemon's device list and keep only
+/// `is_cdc == true` endpoints, which made a board whose console rides a
+/// USB-UART **bridge** (CH340/CP2102/FTDI) invisible: the command said "no
+/// serial devices found" with the board plugged in, even though gdb's
+/// `target remote` reaches a bridge node exactly like a CDC node
+/// (FastLED/fbuild#1144). Health is still honoured: a known-unhealthy
+/// (phantom/problem) endpoint is never selected, and an explicit `--port`
+/// naming one is refused rather than handed to gdb.
+fn resolve_debug_port(
+    ports: &[fbuild_serial::ports::DetectedPort],
+    explicit: Option<String>,
+) -> Result<String> {
+    let port = fbuild_serial::port_selector::resolve_port_arg(explicit)?;
+    fbuild_serial::port_selector::select_attached_port(port.as_deref(), ports, "debug")
 }
 
 // ---------------------------------------------------------------------
@@ -546,7 +547,6 @@ pub async fn run_debug(
     }
 
     daemon_client::ensure_daemon_running().await?;
-    let client = DaemonClient::new();
 
     let sdk_summary = SdkConfigSummary::from_project_dir(&project_path);
     output::diagnostic(gdbstub_readiness_note(&sdk_summary));
@@ -592,7 +592,9 @@ pub async fn run_debug(
     let elf_path = resolve_debug_elf(&project_path)?;
     output::diagnostic(format!("Using ELF: {}", elf_path.display()));
 
-    let serial_port = resolve_debug_port(&client, port).await?;
+    let ports = fbuild_serial::ports::available_ports()
+        .map_err(|e| FbuildError::Other(format!("failed to enumerate serial ports: {e}")))?;
+    let serial_port = resolve_debug_port(&ports, port)?;
     let serial_target = windows_gdb_serial_target(&serial_port);
 
     let mcu_config = fbuild_build::esp32::mcu_config::get_mcu_config(&target.mcu)
