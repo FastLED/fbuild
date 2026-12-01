@@ -18,6 +18,7 @@
 //! ```
 
 use fbuild_build::fqbn::{Fqbn, ResolvedFqbn, resolve as resolve_fqbn};
+use fbuild_build::fqbn_toolchain::{FqbnToolchain, resolve_toolchain};
 use fbuild_core::path::NormalizedPath;
 use serde_json::json;
 
@@ -61,15 +62,15 @@ pub fn resolve_and_render(query: &FqbnQuery<'_>) -> Result<String, String> {
     let resolved = resolve_fqbn(data_dir.as_path(), &fqbn, query.version)
         .map_err(|error| error.to_string())?;
     Ok(if query.json {
-        render_json(&resolved)
+        render_json(&resolved, &data_dir)
     } else {
-        render_text(&resolved)
+        render_text(&resolved, &data_dir)
     })
 }
 
 /// The resolution as `key=value` lines: identity first, then the two property
 /// maps under `board.` / `platform.`, each sorted by key.
-fn render_text(resolved: &ResolvedFqbn) -> String {
+fn render_text(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
     let mut out = String::new();
     push_pair(&mut out, "fqbn", &resolved.fqbn.canonical());
     push_pair(
@@ -84,6 +85,13 @@ fn render_text(resolved: &ResolvedFqbn) -> String {
     match orchestrator_name(resolved) {
         Ok(name) => push_pair(&mut out, "orchestrator", &name),
         Err(reason) => push_pair(&mut out, "orchestrator_error", &reason),
+    }
+    match toolchain_of(resolved, data_dir) {
+        Ok(toolchain) => {
+            push_pair(&mut out, "toolchain", &toolchain.label());
+            push_pair(&mut out, "compiler", &toolchain.cc.display_slash());
+        }
+        Err(reason) => push_pair(&mut out, "toolchain_error", &reason),
     }
     out.push_str("# board properties (boards.txt, with the FQBN's menus applied)\n");
     push_sorted(&mut out, "board.", &resolved.board_props);
@@ -106,6 +114,40 @@ fn orchestrator_name(resolved: &ResolvedFqbn) -> Result<String, String> {
     Ok(serialized.trim_matches('"').to_string())
 }
 
+/// The compiler the package's own recipes name, or why it cannot be named.
+///
+/// Reported in-band for the same reason as the orchestrator: the board
+/// properties are the answer to the query, and a package whose toolchain is not
+/// installed is still a package an FQBN names correctly. A caller that is about
+/// to build reads `toolchain_error=` and stops.
+fn toolchain_of(
+    resolved: &ResolvedFqbn,
+    data_dir: &NormalizedPath,
+) -> Result<FqbnToolchain, String> {
+    resolve_toolchain(data_dir.as_path(), resolved).map_err(|error| error.to_string())
+}
+
+fn toolchain_json(toolchain: &FqbnToolchain) -> serde_json::Value {
+    let tools: Vec<serde_json::Value> = toolchain
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "packager": tool.packager,
+                "name": tool.name,
+                "version": tool.version,
+                "path": tool.root.display_slash(),
+            })
+        })
+        .collect();
+    json!({
+        "label": toolchain.label(),
+        "compiler": toolchain.cc.display_slash(),
+        "compiler_path": toolchain.compiler_path.display_slash(),
+        "tools": tools,
+    })
+}
+
 fn push_pair(out: &mut String, key: &str, value: &str) {
     out.push_str(key);
     out.push('=');
@@ -124,10 +166,14 @@ fn push_sorted(out: &mut String, prefix: &str, props: &std::collections::HashMap
 /// The same resolution as one JSON document. `board_properties` is what the
 /// native orchestrators consume; `platform_properties` keeps `{…}` references
 /// unexpanded, because recipe evaluation is a separate decision.
-fn render_json(resolved: &ResolvedFqbn) -> String {
+fn render_json(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
     let (orchestrator, orchestrator_error) = match orchestrator_name(resolved) {
         Ok(name) => (Some(name), None),
         Err(reason) => (None, Some(reason)),
+    };
+    let (toolchain, toolchain_error) = match toolchain_of(resolved, data_dir) {
+        Ok(found) => (toolchain_json(&found), None),
+        Err(reason) => (serde_json::Value::Null, Some(reason)),
     };
     let document = json!({
         "fqbn": resolved.fqbn.canonical(),
@@ -138,6 +184,8 @@ fn render_json(resolved: &ResolvedFqbn) -> String {
         "package_version": resolved.package.version(),
         "orchestrator": orchestrator,
         "orchestrator_error": orchestrator_error,
+        "toolchain": toolchain,
+        "toolchain_error": toolchain_error,
         "board_properties": resolved.board_props,
         "platform_properties": resolved.platform_props,
     });

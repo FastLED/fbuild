@@ -1,9 +1,11 @@
 # FQBN resolution as a native build input
 
-Status: **parser + resolver + CLI surface delivered** (FastLED/fbuild#1298) —
-parsing, installed-package resolution, normalized properties, and
-`fbuild fqbn` as the query surface. Recipe evaluation, package installation and
-the orchestrator mapping are follow-ups, listed at the end.
+Status: **parser + resolver + CLI surface + orchestrator claim + toolchain
+mapping delivered** (FastLED/fbuild#1298) — parsing, installed-package
+resolution, normalized properties, `fbuild fqbn` as the query surface, the
+`build.mcu` → orchestrator claim rule, and the `compiler.path` → installed-tool
+expansion. Recipe evaluation, package installation and `fbuild build --fqbn`
+are follow-ups, listed at the end.
 
 ## Why
 
@@ -182,10 +184,69 @@ lowercase token the daemon dispatches on — or, when the package claims none,
 properties remain the useful answer. `--json` carries the same pair
 (`orchestrator: null` plus `orchestrator_error`).
 
-What this deliberately does **not** decide: the toolchain mapping expressed by
-`compiler.path`/`compiler.c.cmd` (follow-up 2's second half), and a ruling that
-would let a *core*-named vendor core through — that needs either a chip in its
-`boards.txt` or an explicit, named core → orchestrator decision per package.
+What this deliberately does **not** decide: a ruling that would let a
+*core*-named vendor core through — that needs either a chip in its `boards.txt`
+or an explicit, named core → orchestrator decision per package. The toolchain
+half of this follow-up is decided in “Follow-up 2b” below.
+
+## Follow-up 2b: the toolchain mapping (implemented)
+
+`compiler.path` is not a path in the package: it is a chain of `{…}` references
+that ends in a *tool* installed beside the package. The measured Seeed core
+spells it out across three files:
+
+```text
+platform.txt  compiler.path={build.compiler_path}
+              compiler.c.cmd={build.crossprefix}gcc
+boards.txt    demo.build.compiler_path={runtime.tools.arm-none-eabi-gcc-7-2017q4.path}/bin/
+              demo.build.crossprefix=arm-none-eabi-
+on disk       <data>/packages/Seeeduino/tools/arm-none-eabi-gcc/7-2017q4/bin/arm-none-eabi-gcc
+```
+
+`crate::fqbn_toolchain::resolve_toolchain` expands exactly two keys —
+`compiler.path` and `compiler.c.cmd` — over a property map of `platform.txt`
+overlaid with the board's own properties, and returns the compiler executable
+plus the tool that provides it. It evaluates no recipe, executes nothing, and
+does not touch the network.
+
+Three decisions, each inherited from an existing rule rather than invented:
+
+- **The version is never guessed.** `{runtime.tools.<tool>.path}` with a version
+  in the name (`arm-none-eabi-gcc-7-2017q4`, which is how vendor cores pin their
+  toolchain) must name an installed version. With a bare name the reference
+  resolves only when exactly one version of that tool is installed; several are
+  refused listing them, exactly as package versions are. The Arduino builder
+  publishes both spellings, so both are accepted.
+- **Nothing unset is invented.** A `{…}` reference that neither `boards.txt`
+  nor `platform.txt` defines is an error naming the reference — substituting an
+  empty value would silently compile for another target. `{runtime.platform.path}`
+  (the package root) and `runtime.tools.<tool>.path` are the only runtime
+  properties expanded here; anything else is refused by name.
+- **A tool is looked for where the package's own vendor would have installed it
+  first** (`<data>/packages/<vendor>/tools/…`), then across packagers; two
+  packagers installing the same tool is refused, naming both. That is the
+  `toolsDependencies` relationship arduino-cli creates — it installs a platform's
+  tools under the platform's own packager — made explicit rather than assumed.
+
+A missing compiler is **not** fatal to resolution: the caller still has the board
+properties, so `fbuild fqbn` prints `toolchain_error=` beside a successful query,
+the same way it prints `orchestrator_error=`. Real output against the published
+`Seeeduino:mbed@2.9.3` package (34,722,259 B, SHA-256 `65d9de0b…fd784f`) plus the
+real x86_64 `arm-none-eabi-gcc 7-2017q4` tool (99,857,645 B):
+
+```text
+$ fbuild fqbn Seeeduino:mbed:xiaonRF52840Plus --arduino-data-dir ./data
+toolchain=arm-none-eabi-gcc@7-2017q4
+compiler=./data/packages/Seeeduino/tools/arm-none-eabi-gcc/7-2017q4/bin/arm-none-eabi-gcc
+```
+
+The resolved compiler builds for that board with the board's own flags:
+`arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfloat-abi=softfp -mfpu=fpv4-sp-d16`
+produced an `ELF32, Machine: ARM, Version5 EABI` object. With the tool directory
+moved aside the same query keeps its properties and reports
+``toolchain_error=… needs tool `arm-none-eabi-gcc-7-2017q4`, which is not
+installed under …/packages/Seeeduino/tools (installed versions of
+arm-none-eabi-gcc: 9-2019q4)``.
 
 ## Diagnostics
 
@@ -265,12 +326,14 @@ an Arduino tool, which keeps this change additive and reversible.
 1. ~~CLI surface~~ **delivered** (`fbuild fqbn`, above). Remaining: the
    build-side input — `fbuild build --fqbn` + `board_build.fqbn` through
    `ResolutionContext` — which needs follow-up 2 to have something to compile.
-2. Architecture/core → orchestrator decision: **the claim rule is decided and
-   implemented** ("Follow-up 2: the claim rule", above) — a chip-named
-   `build.mcu` claims its orchestrator through `BoardConfig::platform()`, a
-   core-named one claims nothing and says why. Remaining: an explicit ruling
-   for core-named vendor cores (`cortex-m4`) and the toolchain mapping
-   currently expressed by `compiler.path`.
+2. Architecture/core → orchestrator decision: **decided and implemented**
+   (“Follow-up 2”, above) — a chip-named `build.mcu` claims its orchestrator
+   through `BoardConfig::platform()`, a core-named one claims nothing and says
+   why. **The toolchain half is also delivered** (“Follow-up 2b”):
+   `compiler.path`/`compiler.c.cmd` expand to the tool that provides the
+   compiler, or to a `toolchain_error` naming what is missing. Remaining: an
+   explicit ruling for core-named vendor cores (`cortex-m4`), which is a
+   maintainer decision about which orchestrator a *core* may select.
 3. Package index install: cache layout, streaming checksum enforcement, offline
    reuse, trust policy.
 4. Recipe evaluation for categories the native orchestrators do not model

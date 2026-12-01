@@ -742,7 +742,9 @@ fbuild fqbn arduino:avr:uno | grep '^board.build.mcu='
 Output is deterministic `key=value` lines: the identity (`fqbn`, `package`,
 `vendor`, `architecture`, `board_id`, `package_version`, and `orchestrator` —
 the native orchestrator the package's own `build.mcu` claims, or
-`orchestrator_error` explaining why it claims none), then
+`orchestrator_error` explaining why it claims none; `toolchain` and `compiler` —
+the compiler the package's own recipes name, or `toolchain_error` explaining why
+it cannot be named), then
 `board.<key>` for `boards.txt` properties **with the FQBN's menus applied**,
 then `platform.<key>` for `platform.txt` **verbatim** (`{…}` references
 unexpanded — recipe evaluation is a separate decision). `--json` emits the
@@ -756,8 +758,25 @@ an orchestrator only when its `build.mcu` names a chip the board database maps
 (`atmega328p` → `atmelavr`, `esp32s3` → `espressif32`). A vendor core whose
 `build.mcu` is an ARM **core** (`cortex-m4`, as Seeed's is) claims nothing — the
 query still prints `orchestrator_error` with the reason and all the properties.
-This does not compile anything yet: `fbuild build --fqbn` and the
-`compiler.path` toolchain mapping remain the follow-up cells.
+The compiler is expanded the way the Arduino builder does it, resolving
+nothing else: `compiler.path` and `compiler.c.cmd` are expanded through
+`boards.txt`/`platform.txt` (`{build.crossprefix}`, `{runtime.platform.path}`,
+`{runtime.tools.<tool>.path}`), and the result must exist on disk. A
+`{runtime.tools.*}` reference resolves against
+`<data_dir>/packages/<packager>/tools/<name>/<version>/`; a versioned name
+(`arm-none-eabi-gcc-7-2017q4`) pins the version, an unversioned one resolves
+only when exactly one version is installed. An unset `{…}` reference is an
+error, never an empty substitution.
+
+```bash
+$ fbuild fqbn Seeeduino:mbed:xiaonRF52840Plus --arduino-data-dir ./data
+toolchain=arm-none-eabi-gcc@7-2017q4
+compiler=./data/packages/Seeeduino/tools/arm-none-eabi-gcc/7-2017q4/bin/arm-none-eabi-gcc
+```
+
+This does not compile anything yet: `fbuild build --fqbn` remains the
+follow-up cell, and recipe evaluation (`recipe.objcopy.*`, `recipe.hooks.*`) is
+a separate decision.
 
 ## Batch And CI Commands
 
