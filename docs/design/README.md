@@ -16,6 +16,15 @@ architecture doc for the subsystem once the feature lands.
   (FastLED/fbuild#1882): per-component identities instead of a tree hash, one
   opt-out shared with the slices, and why pilot PR FastLED/fbuild#1883 was
   closed unmerged.
+- **`fqbn-resolution.md`** — decision record for FastLED/fbuild#1298: resolving
+  an Arduino FQBN (`vendor:architecture:board[:menu=value,...]`) against an
+  installed Arduino data directory, as an additive input beside PlatformIO board
+  ids. Pins the grammar and canonical form, the refuse-to-guess package-version
+  rule, menu semantics (first declared option is the default, duplicate menu
+  selections refused), verbatim `platform.txt` exposure, the measured
+  `Seeeduino:mbed@2.9.3` vertical slice (package SHA-256 and the
+  `build.mcu=cortex-m4` finding), and the follow-ups (CLI surface, architecture
+  → orchestrator mapping, index install/trust, recipe evaluation).
 - **`bare-idf-component-builds.md`** — decision record for FastLED/fbuild#1761:
   fbuild honors genuine bare-IDF / CMake-component projects through an opt-in
   (`board_build.build_system = espidf`) that delegates to a pinned ESP-IDF

@@ -1,0 +1,224 @@
+# FQBN resolution as a native build input
+
+Status: **first cell delivered** (FastLED/fbuild#1298) — parser + installed-package
+resolver + normalized properties. Recipe evaluation, package installation and
+the CLI surface are follow-ups, listed at the end.
+
+## Why
+
+Reproducing FastLED/FastLED#3876 needed the exact Arduino identity
+`Seeeduino:mbed:xiaonRF52840Plus` from Seeed's `Seeeduino:mbed@2.9.3`. Arduino
+CLI installs that vendor package and compiles from the FQBN; fbuild had to go
+through a PlatformIO board/platform definition, and the Seeed platform URL was
+rejected before board resolution (`unsupported platform: …`).
+
+The gap is not a missing board entry, it is a missing *input kind*. A PlatformIO
+board id names a registry row; an FQBN names a package **and** a version **and**
+a board **and** a set of menu selections. A vendor core the PlatformIO registry
+does not carry cannot be named at all. Measured on `fbuild 2.5.50`, every
+attempt is refused before any board work happens:
+
+```text
+$ fbuild build --fqbn Seeeduino:mbed:xiaonRF52840Plus
+error: unexpected argument '--fqbn' found
+  tip: to pass '--fqbn' as a value, use '-- --fqbn'
+Usage: fbuild build [OPTIONS] [PROJECT_DIR]
+```
+
+`--board` accepts only ids the bundled database or a project-local
+`boards/<id>.json` defines; `Seeeduino:mbed:xiaonRF52840Plus` is neither.
+
+## Grammar and canonical form
+
+`vendor:architecture:board[:menu=value,menu=value]`
+
+- Exactly three or four colon-separated fields (`splitn(4, ':')`), so the menu
+  list — the only field that may contain `,` — is unambiguous.
+- Every field must be non-empty and must not contain whitespace, `:`, `,` or
+  `=`. Those characters cannot be escaped in the form; accepting them would
+  silently resolve a different board.
+- Each menu selection must contain exactly one `=`; an empty trailing field
+  (`…:uno:`) is an error with the fix in the message.
+- **A menu may be selected at most once.** Arduino CLI tolerates the repetition
+  and takes the last value; fbuild refuses it, because "which of the two did you
+  mean" is not answerable from the string and the resolution must be
+  deterministic.
+- Canonical form: the same field order with no whitespace, options in written
+  order. `Display` and `canonical()` agree, and parse→display round-trips.
+
+All parse failures name the raw input and the offending field, for example
+`invalid FQBN `arduino:avr`: expected at least three colon-separated fields
+vendor:architecture:board, found 2`.
+
+## Package and version selection
+
+An Arduino data directory installs packages at
+
+```text
+<data_dir>/packages/<vendor>/hardware/<architecture>/<version>/
+```
+
+which is exactly the layout `arduino-cli` and the Arduino IDE produce, so
+`--fqbn` works against an existing installation with no migration step.
+
+**The FQBN carries no version, and fbuild will not guess one.** Resolution rules:
+
+1. An explicit version (`--fqbn-version`, or the caller's argument) must name an
+   installed directory, else the error lists what is installed.
+2. No explicit version: resolve only when **exactly one** version is installed.
+3. No explicit version and several installed: error listing all of them and
+   telling the caller to pass one.
+
+Rule 3 is the decision that matters. Picking "the newest" would make a build
+depend on what happened to be installed on that machine — the same
+non-determinism the issue's own decision list forbids ("silently selecting a
+latest vendor core would make builds nondeterministic").
+
+`boards.txt` and `platform.txt` are both required; a package missing either names
+the expected path in the error rather than resolving half a core.
+
+## Menus
+
+Menu expansion is **not** reimplemented. The resolver feeds the FQBN's
+selections into `arduino_props::load_board_props_with_menu_overrides`, the same
+helper the PlatformIO path uses (`board_build.<menu>`), so both inputs agree by
+construction:
+
+- a menu's **first declared option is the default** (`or_insert` on first
+  sighting, then the override map wins);
+- an option's `<board>.menu.<menu>.<option>.<prop>=<value>` lines overlay the
+  board's own keys;
+- `{build.<key>}` substitution happens in that helper, once.
+
+Before expansion, the selection is **validated against the package** so an
+unknown menu or option is an actionable error instead of a silent fallback:
+
+```text
+FQBN `Demo:dummy:demo:clock=fast`: board `demo` has no menu `clock` (available menus: cpu)
+FQBN `Demo:dummy:demo:cpu=turbo`: menu `cpu` has no option `turbo` (available options: slow, fast)
+FQBN `Demo:plain:demo:cpu=fast`: board `demo` has no menu `cpu` (the board declares no menus)
+```
+
+## `platform.txt`
+
+Exposed **verbatim**: `name`, `version`, `compiler.*`, `recipe.*`, `tools.*`,
+`upload.*` with `{…}` references unexpanded. It is a flat properties file (no
+sections, no continuation lines, `#` comments only at line start), so parsing is
+a `split_once('=')` per line.
+
+Recipe **evaluation** is the follow-up cell, deliberately not this one: a
+`recipe.c.o.pattern` is a shell command template over `{build.*}`,
+`{runtime.tools.*}`, `{includes}`, `{object_file}` and `{source_file}`, and
+mapping it onto a native orchestrator is a separate decision per architecture
+(see "Mapping" below). Returning the properties makes the decision measurable
+now; inventing a partial evaluator would only hide which semantics are missing.
+
+## Mapping onto native orchestrators
+
+This module reports the resolved `mcu`; it does not choose an orchestrator.
+`fbuild-build-engine` never references a platform module
+(`ENGINE→PLATFORM = 0`), and an FQBN's `architecture` is a *package* directory
+name, not a PlatformIO platform: Arduino's `mbed` architecture is used by cores
+targeting both nRF52 and RP2040, so `architecture → Platform` would be wrong in
+general.
+
+The measured vertical slice shows why the follow-up needs a real decision rather
+than a table. Seeed's `xiaonRF52840Plus` declares:
+
+```text
+build.mcu=cortex-m4
+build.variant=SEEED_XIAO_NRF52840_PLUS
+build.board=SEEED_XIAO_NRF52840_PLUS
+build.crossprefix=arm-none-eabi-
+build.compiler_path={runtime.tools.arm-none-eabi-gcc-7-2017q4.path}/bin/
+```
+
+`build.mcu` there is an **ARM core**, not a chip — fbuild's nRF52 orchestrator
+keys off `nrf52840`. Likewise `compiler.c.cmd` is `{build.crossprefix}gcc` with
+an explicit `compiler.path`, whereas fbuild's orchestrators resolve their
+toolchain from the provisioned package set. So the FQBN cell can name and expose
+the board today; compiling it needs (a) an architecture/core → orchestrator
+decision that accepts a vendor `build.mcu`, and (b) recipe-or-toolchain mapping.
+Both are follow-ups listed below, and neither is gated on hardware.
+
+## Diagnostics
+
+Every error names the identity plus the directory or field that rejected it:
+
+| Situation | Message shape |
+| --- | --- |
+| malformed FQBN | `invalid FQBN `X`: …` (field, found count, structural char) |
+| architecture not installed | `architecture `mbed` is not installed for vendor `Demo` (expected …; installed architectures: dummy)` |
+| no version installed | `no version of `Demo:dummy` is installed under …` |
+| several versions installed | `2 versions … (installed: 1.2.3, 1.3.0); pass the version explicitly` |
+| requested version absent | `version `9.9.9` is not installed … (installed: …)` |
+| board absent from `boards.txt` | `board `nosuchboard` is not defined in … (1 defined: demo)` |
+| unknown menu / option | `has no menu `clock` (available menus: cpu)` / `menu `cpu` has no option `turbo` (available options: slow, fast)` |
+| package file missing | `cannot read the package's build recipes at …/platform.txt: …` |
+
+## Measured vertical slice
+
+2026-12-01, on this host, against the real published package (network fetch,
+not a fixture):
+
+- `https://files.seeedstudio.com/arduino/core/mbed/ArduinoCore-mbed-2.9.3.tar.bz2`
+  → 34,722,259 bytes, SHA-256
+  `65d9de0b77010859dd1ca16bfb36b333ddcfbbd7a93270c431cbf49825fd784f`, matching
+  the checksum in `package_seeeduino_boards_index.json`. Extracted whole, the
+  package is 5,894 entries; `boards.txt` is 10,898 bytes and declares four
+  boards (`xiaonRF52840`, `xiaonRF52840Plus`, `xiaonRF52840Sense`,
+  `xiaonRF52840SensePlus`) and **zero menus**; `platform.txt` is 12,435 bytes.
+- Installed as
+  `<data>/packages/Seeeduino/hardware/mbed/2.9.3/{boards.txt,platform.txt}`,
+  `resolve(data, "Seeeduino:mbed:xiaonRF52840Plus", Some("2.9.3"))` returns
+  `core=arduino`, `mcu=cortex-m4`, `variant=SEEED_XIAO_NRF52840_PLUS`,
+  `board=SEEED_XIAO_NRF52840_PLUS`, `crossprefix=arm-none-eabi-`,
+  `ldscript=linker_script.ld`, and the platform's
+  `name="Seeed nRF52 mbed-enabled Boards"`, `version=2.9.3`,
+  `compiler.c.cmd="{build.crossprefix}gcc"`.
+- `board_config()` on top of those properties yields `mcu=cortex-m4`,
+  `variant=SEEED_XIAO_NRF52840_PLUS`, `board=SEEED_XIAO_NRF52840_PLUS`.
+
+That last line is the honest limit of this cell: the identity and properties
+resolve, the MCU is the ARM core name, and compiling it is the follow-up below.
+
+## Offline and trust policy
+
+The first cell **consumes only already-installed packages**. Downloading an
+index and installing a package is deliberately out of scope because it owns, at
+minimum:
+
+- a **cache layout** for index snapshots and archives (and their GC);
+- a **checksum policy**: the index gives `SHA-256:…` per platform, which must be
+  enforced *during* extraction, not after;
+- **offline behaviour**: an installed package must build with no network;
+- **trust**: a package index is code execution (post-install recipes), so
+  installing from a caller-supplied URL is a security decision, not a fetch.
+
+Until that cell lands, `fbuild` builds only packages the user installed with
+an Arduino tool, which keeps this change additive and reversible.
+
+## Open questions, answered for this cell
+
+- *User-facing surface?* `fbuild build --fqbn <fqbn>` plus an env key
+  (`board = <fqbn>` is ambiguous with a PlatformIO id, so an explicit
+  `board_build.fqbn` is the follow-up's shape). The CLI wiring is a follow-up:
+  this cell is the resolver it will call.
+- *Installed packages only, or index download from the first release?*
+  Installed only — see "Offline and trust policy".
+- *How much `platform.txt` recipe evaluation?* None here. The follow-up decides
+  per architecture between "translate the recipe onto an existing native
+  orchestrator" and "evaluate recipes generically"; the properties exposed here
+  are what that decision is made from.
+
+## Follow-ups
+
+1. CLI + config surface (`--fqbn`, `board_build.fqbn`) through
+   `ResolutionContext`, with the RED evidence above as its regression test.
+2. Architecture/core → orchestrator decision for vendor cores whose
+   `build.mcu` is an ARM core (`cortex-m4`), including the toolchain mapping
+   currently expressed by `compiler.path`.
+3. Package index install: cache layout, streaming checksum enforcement, offline
+   reuse, trust policy.
+4. Recipe evaluation for categories the native orchestrators do not model
+   (post-link `recipe.objcopy.*`, `recipe.hooks.*`).
