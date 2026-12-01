@@ -23,7 +23,7 @@ use super::debug::run_debug;
 use super::deploy::{run_deploy, run_monitor, run_test_emu};
 use super::device::run_device;
 use super::doctor::run_doctor;
-use super::fqbn_cmd::{FqbnQuery, run as run_fqbn};
+use super::fqbn_cmd::{FqbnInstall, FqbnQuery, run as run_fqbn, run_install as run_fqbn_install};
 use super::graph_cmd::run_bloat_graph;
 use super::ide::{run_ide, run_ide_select};
 use super::libraries::run_libraries;
@@ -701,7 +701,20 @@ pub async fn async_main() {
             version,
             arduino_data_dir,
             json,
+            install,
+            package_index,
         }) => {
+            if install {
+                let index = package_index.as_deref().unwrap_or_default();
+                let request = FqbnInstall {
+                    raw: &fqbn,
+                    version: version.as_deref(),
+                    data_dir: arduino_data_dir.as_deref(),
+                    index,
+                    json,
+                };
+                std::process::exit(run_fqbn_install(&request).await);
+            }
             let query = FqbnQuery {
                 raw: &fqbn,
                 version: version.as_deref(),

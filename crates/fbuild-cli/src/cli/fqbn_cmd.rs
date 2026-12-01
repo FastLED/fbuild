@@ -6,10 +6,15 @@
 //! the normalized board properties plus `platform.txt` verbatim, and the one
 //! native orchestrator the package claims (or why it claims none).
 //!
-//! Nothing is downloaded: the command consumes packages an Arduino tool has
-//! already installed at
+//! A query downloads nothing: it consumes packages an Arduino tool has already
+//! installed at
 //! `<data_dir>/packages/<vendor>/hardware/<architecture>/<version>/`, which is
 //! the layout `arduino-cli` and the Arduino IDE produce.
+//!
+//! `--install --package-index <file>` is the separate verb that populates that
+//! layout from a caller-supplied package index, checksum-verifying every
+//! archive before extraction (FastLED/fbuild#1298 follow-up 3). A build never
+//! reaches it.
 //!
 //! Output is deterministic (`key=value`, sorted), so it pipes:
 //!
@@ -18,6 +23,7 @@
 //! ```
 
 use fbuild_build::fqbn::{Fqbn, ResolvedFqbn, resolve as resolve_fqbn};
+use fbuild_build::fqbn_install;
 use fbuild_build::fqbn_toolchain::{FqbnToolchain, resolve_toolchain};
 use fbuild_core::path::NormalizedPath;
 use serde_json::json;
@@ -46,6 +52,74 @@ pub fn run(query: &FqbnQuery<'_>) -> i32 {
             1
         }
     }
+}
+
+/// One `fbuild fqbn --install --package-index <file>` invocation.
+pub struct FqbnInstall<'a> {
+    /// The raw FQBN (`vendor:architecture:board[:menu=value,…]`).
+    pub raw: &'a str,
+    /// Package version to install; required when the index offers several.
+    pub version: Option<&'a str>,
+    /// Explicit Arduino data directory (overrides the environment and defaults).
+    pub data_dir: Option<&'a str>,
+    /// Local `package_<vendor>_index.json`; the trust root for the install.
+    pub index: &'a str,
+    /// Emit the report as one JSON document instead of `key=value` lines.
+    pub json: bool,
+}
+
+/// Entry point for `--install`. Returns a process exit code: 0 installed.
+pub async fn run_install(request: &FqbnInstall<'_>) -> i32 {
+    match install_and_render(request).await {
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
+        Err(message) => {
+            eprintln!("fqbn install: {message}");
+            1
+        }
+    }
+}
+
+/// Plan and install in one step: no printing, no exiting, so it is testable.
+///
+/// The plan goes to stderr before the first download, because a vendor core
+/// plus its toolchain is tens to hundreds of megabytes and a silent install
+/// looks like a hang. The report (what was installed, what was already there)
+/// goes to stdout, so it pipes.
+pub async fn install_and_render(request: &FqbnInstall<'_>) -> Result<String, String> {
+    let fqbn = Fqbn::parse(request.raw).map_err(|error| error.to_string())?;
+    let data_dir = arduino_data_dir(request.data_dir)?;
+    if request.index.trim().is_empty() {
+        return Err("no package index given; pass --package-index <file>".to_string());
+    }
+    let index = NormalizedPath::from(request.index);
+    let plan = fqbn_install::plan(index.as_path(), &fqbn, request.version, &data_dir)
+        .map_err(|error| error.to_string())?;
+    eprint!("{}", plan.render());
+    let report = fqbn_install::install(&plan)
+        .await
+        .map_err(|error| error.to_string())?;
+    if request.json {
+        let steps = report
+            .steps
+            .iter()
+            .map(|step| {
+                json!({
+                    "target": step.target,
+                    "state": if step.reused { "reused" } else { "installed" },
+                    "destination": step.destination.display_slash(),
+                    "bytes": step.downloaded_bytes,
+                })
+            })
+            .collect::<Vec<_>>();
+        let document = json!({ "fqbn": fqbn.canonical(), "steps": steps });
+        return serde_json::to_string_pretty(&document)
+            .map(|text| format!("{text}\n"))
+            .map_err(|error| error.to_string());
+    }
+    Ok(report.render())
 }
 
 /// Resolve and format in one step: no printing, no exiting, so it is testable.

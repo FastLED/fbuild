@@ -459,3 +459,90 @@ fn a_missing_toolchain_is_null_in_json() {
         .expect("toolchain_error is a string");
     assert!(error.contains("arm-none-eabi-gcc-7-2017q4"), "{error}");
 }
+
+// ---- `fqbn --install` (FastLED/fbuild#1298 cell 3) ----
+
+#[test]
+fn the_install_flags_parse_into_the_fqbn_command() {
+    use crate::cli::args::{Cli, Commands};
+    use clap::Parser;
+    let cli = Cli::try_parse_from([
+        "fbuild",
+        "fqbn",
+        "Demo:dummy:demo",
+        "--install",
+        "--package-index",
+        "/tmp/index.json",
+    ])
+    .expect("the install flags must parse");
+    match cli.command {
+        Some(Commands::Fqbn {
+            install,
+            package_index,
+            ..
+        }) => {
+            assert!(install, "--install must set the flag");
+            assert_eq!(package_index.as_deref(), Some("/tmp/index.json"));
+        }
+        _ => panic!("expected the fqbn command variant"),
+    }
+}
+
+#[test]
+fn install_without_a_package_index_is_refused_by_the_parser() {
+    use crate::cli::args::Cli;
+    use clap::Parser;
+    let error = Cli::try_parse_from(["fbuild", "fqbn", "Demo:dummy:demo", "--install"])
+        .err()
+        .expect("--install without --package-index must not parse");
+    assert!(error.to_string().contains("package-index"), "got: {error}");
+}
+
+#[tokio::test]
+async fn install_names_a_missing_package_index() {
+    let error = super::install_and_render(&super::FqbnInstall {
+        raw: "Demo:dummy:demo",
+        version: None,
+        data_dir: Some("/tmp/fbuild-fqbn-install-missing"),
+        index: "/tmp/fbuild-no-such-index.json",
+        json: false,
+    })
+    .await
+    .expect_err("a missing index must be refused");
+    assert!(
+        error.contains("cannot read package index /tmp/fbuild-no-such-index.json"),
+        "got: {error}"
+    );
+}
+
+#[test]
+fn install_render_reports_state_and_destination() {
+    use fbuild_build::fqbn_install::{InstallReport, StepOutcome};
+    use fbuild_core::path::NormalizedPath;
+    let report = InstallReport {
+        steps: vec![
+            StepOutcome {
+                target: "Demo:dummy@1.2.3".to_string(),
+                destination: NormalizedPath::from("/tmp/data/packages/Demo/hardware/dummy/1.2.3"),
+                reused: false,
+                downloaded_bytes: 111,
+            },
+            StepOutcome {
+                target: "Demo:demo-gcc@9.9".to_string(),
+                destination: NormalizedPath::from("/tmp/data/packages/Demo/tools/demo-gcc/9.9"),
+                reused: true,
+                downloaded_bytes: 0,
+            },
+        ],
+    };
+    let text = report.render();
+    assert!(
+        text.contains("target=Demo:dummy@1.2.3 state=installed"),
+        "got: {text}"
+    );
+    assert!(
+        text.contains("target=Demo:demo-gcc@9.9 state=reused"),
+        "got: {text}"
+    );
+    assert!(text.contains("bytes=111"), "got: {text}");
+}

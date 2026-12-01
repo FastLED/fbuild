@@ -808,6 +808,12 @@ pub enum Commands {
         /// Emit one JSON document instead of `key=value` lines
         #[arg(long)]
         json: bool,
+        /// Install the package and its tools from --package-index, then report
+        #[arg(long, requires = "package_index")]
+        install: bool,
+        /// Local Arduino `package_<vendor>_index.json` to install from
+        #[arg(long, value_name = "FILE", requires = "install")]
+        package_index: Option<String>,
     },
     /// Diagnostic: drive the LDF-style library-selection resolver and print
     /// the selected library set. Useful for debugging FastLED/fbuild#202 /

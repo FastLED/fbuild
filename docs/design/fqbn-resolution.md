@@ -289,21 +289,106 @@ not a fixture):
 That last line is the honest limit of this cell: the identity and properties
 resolve, the MCU is the ARM core name, and compiling it is the follow-up below.
 
-## Offline and trust policy
+## Follow-up 3: installing from a package index (implemented)
 
-The first cell **consumes only already-installed packages**. Downloading an
-index and installing a package is deliberately out of scope because it owns, at
-minimum:
+Cell 1 consumed only packages an Arduino tool had already installed, so the
+motivating case still needed `arduino-cli core install` first. That cell is
+closed: `fbuild fqbn` can now install the package and its tools itself, from a
+package index the caller names.
 
-- a **cache layout** for index snapshots and archives (and their GC);
-- a **checksum policy**: the index gives `SHA-256:…` per platform, which must be
-  enforced *during* extraction, not after;
-- **offline behaviour**: an installed package must build with no network;
-- **trust**: a package index is code execution (post-install recipes), so
-  installing from a caller-supplied URL is a security decision, not a fetch.
+```text
+fbuild fqbn <FQBN> --install --package-index <package_<vendor>_index.json> \
+  [--version V] [--arduino-data-dir DIR] [--json]
+```
 
-Until that cell lands, `fbuild` builds only packages the user installed with
-an Arduino tool, which keeps this change additive and reversible.
+The plan (one line per archive) goes to stderr before the first byte is
+fetched; the report — `target=… state=installed|reused destination=… bytes=…`
+— goes to stdout.
+
+### Trust root: the index file the caller supplied
+
+Nothing searches for an index, and no default URL exists. Installing from an
+index is code execution (a package ships binaries and post-install hooks a
+later build may run), so the file is named explicitly and is where trust
+begins. Every archive is then matched against **that file's** `SHA-256` and
+`size`, so:
+
+- integrity does not depend on the transport, which is why both `http` and
+  `https` archive URLs are accepted and anything else (`ftp:`, `file:`) is
+  refused by name. This is measured, not theoretical: the published Seeeduino
+  index serves `openocd` and `mkspiffs` over plain `http`, and an https-only
+  rule made the motivating package uninstallable;
+- an index that verifies an archive with `MD5` is refused by name rather than
+  trusted, and a digest that is not 64 hex characters is refused;
+- a size the index does not state is refused — an archive of unknown length
+  cannot be verified.
+
+### Verification happens before extraction
+
+`size` is compared first, then SHA-256, then the archive is unpacked. A refused
+archive leaves no trace: the existing `extractor` (the same one PlatformIO
+package installs use, with its hostile-tar and long-path guards) unpacks into a
+staging directory inside the data dir, and the tree is renamed into place only
+after it validates. A package must contain `boards.txt` and `platform.txt` at
+its root; a tool must contain something, and a single top-level wrapper
+directory (`gcc-arm-none-eabi-7-2017-q4-major/…`) is flattened, which is how
+Arduino tools are packaged.
+
+### The data dir is the cache; a second run is offline
+
+Both installs land in the canonical layout (`packages/<vendor>/hardware/
+<architecture>/<version>` and `packages/<packager>/tools/<name>/<version>`), so
+the resolver and the toolchain mapping read them with no migration step. A
+target that is already installed is skipped **without a request**: a package
+when `boards.txt` and `platform.txt` are both there, a tool when its directory
+is non-empty. Nothing else is cached — there is no index snapshot to go stale.
+
+### What the index is allowed to contain
+
+Package indexes are published data, and the real Seeeduino index carries an
+element that is a *platform* object inside a `tools` array (no `host`, no
+`systems`). Failing the whole file on an entry the caller never selected made
+every other package in it unusable, so every field of the index model is
+optional and a malformed entry simply never matches a selection; the archive
+this run *does* need is validated when it is chosen.
+
+### Measured
+
+On this host, against the published
+`https://files.seeedstudio.com/arduino/package_seeeduino_boards_index.json`
+(290,172 B):
+
+```text
+$ fbuild fqbn Seeeduino:mbed:xiaonRF52840Plus --version 2.9.3 --install \
+    --package-index package_seeeduino_boards_index.json --arduino-data-dir ./data
+Seeeduino:mbed@2.9.3 ArduinoCore-mbed-2.9.3.tar.bz2 -> …/hardware/mbed/2.9.3
+Seeeduino:openocd@0.11.0-arduino2  …ubuntu12.04-linux-gnu.tar.bz2 -> …/tools/openocd/…
+Seeeduino:arm-none-eabi-gcc@7-2017q4 gcc-arm-none-eabi-7-2017-q4-major-linux64.tar.bz2 -> …
+Seeeduino:bossac@1.9.1-arduino2 … | Seeeduino:dfu-util@0.10.0-arduino1 …
+target=Seeeduino:mbed@2.9.3 state=installed bytes=34722259
+target=Seeeduino:openocd@0.11.0-arduino2 state=installed bytes=2052080
+target=Seeeduino:arm-none-eabi-gcc@7-2017q4 state=installed bytes=99857645
+target=Seeeduino:bossac@1.9.1-arduino2 state=installed bytes=399532
+target=Seeeduino:dfu-util@0.10.0-arduino1 state=installed bytes=77184
+```
+
+- Second run: all five `state=reused bytes=0`, no network.
+- `fbuild fqbn Seeeduino:mbed:xiaonRF52840Plus --arduino-data-dir ./data` on the
+  installed tree prints `toolchain=arm-none-eabi-gcc@7-2017q4` and
+  `compiler=…/tools/arm-none-eabi-gcc/7-2017q4/bin/arm-none-eabi-gcc` — cells
+  1–2b and 3 compose.
+- That installed compiler, run with the board's own flags
+  (`-mcpu=cortex-m4 -mfloat-abi=softfp -mfpu=fpv4-sp-d16`), produced an
+  `ELF32` object; `--version` reports `7.2.1 20170904`.
+
+### Deliberately not done
+
+- **No implicit install.** `fbuild build --fqbn` never downloads; only the
+  explicit `--install` verb does, and only from a named index.
+- **No post-install recipe execution** (`recipe.hooks.*`). The tree is
+  installed; running its scripts is recipe evaluation, follow-up 4.
+- **No index discovery or "latest" tracking.** A version is named or must be
+  the only one the index offers, and the index file itself is the caller's.
 
 ## Open questions, answered for this cell
 
@@ -315,7 +400,9 @@ an Arduino tool, which keeps this change additive and reversible.
   only land once a resolved FQBN can be mapped onto an orchestrator, because a
   flag that always ends in "cannot compile this" is worse than the query.
 - *Installed packages only, or index download from the first release?*
-  Installed only — see "Offline and trust policy".
+  Both, kept apart: resolution reads installed packages only, and installing is
+  a separate explicit verb (`--install --package-index`, follow-up 3) that
+  never runs during a build.
 - *How much `platform.txt` recipe evaluation?* None here. The follow-up decides
   per architecture between "translate the recipe onto an existing native
   orchestrator" and "evaluate recipes generically"; the properties exposed here
@@ -334,7 +421,9 @@ an Arduino tool, which keeps this change additive and reversible.
    compiler, or to a `toolchain_error` naming what is missing. Remaining: an
    explicit ruling for core-named vendor cores (`cortex-m4`), which is a
    maintainer decision about which orchestrator a *core* may select.
-3. Package index install: cache layout, streaming checksum enforcement, offline
-   reuse, trust policy.
+3. ~~Package index install~~ **delivered** ("Follow-up 3", above): cache
+   layout, checksum enforcement before extraction, offline reuse, trust rooted
+   in the caller-supplied index. Remaining: post-install hook execution and
+   index discovery, both deliberately declined above.
 4. Recipe evaluation for categories the native orchestrators do not model
    (post-link `recipe.objcopy.*`, `recipe.hooks.*`).
