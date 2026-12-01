@@ -33,6 +33,26 @@ compiler.c.cmd=arm-none-eabi-gcc
 recipe.c.o.pattern=\"{compiler.path}{compiler.c.cmd}\" -c \"{source_file}\"
 ";
 
+/// The compiler chain the measured Seeed core declares: the platform points at
+/// a board property, which points at a versioned installed tool.
+const MBED_CHAIN_BOARDS: &str = "\
+demo.name=Demo Board
+demo.build.mcu=cortex-m4
+demo.build.crossprefix=arm-none-eabi-
+demo.build.compiler_path={runtime.tools.arm-none-eabi-gcc-7-2017q4.path}/bin/
+demo.build.board=DEMO_CORE
+demo.build.core=arduino
+demo.build.variant=DEMO_BOARD
+";
+
+const MBED_CHAIN_PLATFORM: &str = "\
+name=Demo Mbed Core
+version=2.9.3
+compiler.path={build.compiler_path}
+compiler.c.cmd={build.crossprefix}gcc
+recipe.c.o.pattern=\"{compiler.path}{compiler.c.cmd}\"
+";
+
 /// A vendor core shaped like the measured `Seeeduino:mbed@2.9.3`: its MCU is
 /// named by ARM core, not by chip.
 const CORE_MCU_BOARDS: &str = "\
@@ -71,6 +91,11 @@ impl Fixture {
 
     /// The same, with a caller-supplied `boards.txt`.
     fn package_with(&self, boards_txt: &str, version: &str) {
+        self.package_full(boards_txt, DEMO_PLATFORM, version);
+    }
+
+    /// The same, with a caller-supplied `boards.txt` *and* `platform.txt`.
+    fn package_full(&self, boards_txt: &str, platform_txt: &str, version: &str) {
         let root = self
             .root()
             .join("packages")
@@ -80,7 +105,24 @@ impl Fixture {
             .join(version);
         fs::create_dir_all(root.as_path()).expect("package dir");
         fs::write(root.join("boards.txt").as_path(), boards_txt).expect("boards.txt");
-        fs::write(root.join("platform.txt").as_path(), DEMO_PLATFORM).expect("platform.txt");
+        fs::write(root.join("platform.txt").as_path(), platform_txt).expect("platform.txt");
+    }
+
+    /// Install `packages/Demo/tools/arm-none-eabi-gcc/<version>/bin/`, the
+    /// layout an Arduino package install produces, and return the compiler.
+    fn gcc_tool(&self, version: &str) -> NormalizedPath {
+        let bin = self
+            .root()
+            .join("packages")
+            .join("Demo")
+            .join("tools")
+            .join("arm-none-eabi-gcc")
+            .join(version)
+            .join("bin");
+        fs::create_dir_all(bin.as_path()).expect("tool dir");
+        let cc = bin.join("arm-none-eabi-gcc");
+        fs::write(cc.as_path(), "#!/bin/sh\n").expect("compiler");
+        cc
     }
 
     fn query(&self, raw: &str, version: Option<&str>, json: bool) -> String {
@@ -347,4 +389,73 @@ fn a_core_named_mcu_reports_the_refusal_in_json() {
         .as_str()
         .expect("orchestrator_error is a string");
     assert!(error.contains("cortex-m4"), "{error}");
+}
+
+/// Follow-up 2's second half: the compiler a package's own recipes name, in
+/// the shape the measured Seeed core declares it (`compiler.path` →
+/// `build.compiler_path` → `{runtime.tools.*.path}`).
+#[test]
+fn the_toolchain_line_names_the_compiler_and_its_tool() {
+    let fixture = Fixture::new();
+    fixture.package_full(MBED_CHAIN_BOARDS, MBED_CHAIN_PLATFORM, "2.9.3");
+    let cc = fixture.gcc_tool("7-2017q4");
+    let text = fixture.query("Demo:dummy:demo", None, false);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines.contains(&"toolchain=arm-none-eabi-gcc@7-2017q4"),
+        "{text}"
+    );
+    assert!(
+        lines.contains(&format!("compiler={}", cc.display_slash()).as_str()),
+        "{text}"
+    );
+    assert!(
+        !text.contains("toolchain_error="),
+        "a resolved compiler must not report an error: {text}"
+    );
+}
+
+#[test]
+fn a_missing_toolchain_is_reported_beside_the_properties() {
+    let fixture = Fixture::new();
+    fixture.package_full(MBED_CHAIN_BOARDS, MBED_CHAIN_PLATFORM, "2.9.3");
+    let text = fixture.query("Demo:dummy:demo", None, false);
+    assert!(text.contains("toolchain_error="), "{text}");
+    assert!(
+        text.contains("needs tool `arm-none-eabi-gcc-7-2017q4`"),
+        "{text}"
+    );
+    // The properties remain the answer.
+    assert!(text.contains("board.build.mcu=cortex-m4"), "{text}");
+    assert!(!text.contains("\ntoolchain="), "{text}");
+}
+
+#[test]
+fn the_toolchain_is_reported_in_json() {
+    let fixture = Fixture::new();
+    fixture.package_full(MBED_CHAIN_BOARDS, MBED_CHAIN_PLATFORM, "2.9.3");
+    let cc = fixture.gcc_tool("7-2017q4");
+    let text = fixture.query("Demo:dummy:demo", None, true);
+    let document: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(document["toolchain"]["label"], "arm-none-eabi-gcc@7-2017q4");
+    assert_eq!(
+        document["toolchain"]["compiler"],
+        cc.display_slash().as_str()
+    );
+    assert_eq!(document["toolchain"]["tools"][0]["packager"], "Demo");
+    assert_eq!(document["toolchain"]["tools"][0]["version"], "7-2017q4");
+    assert_eq!(document["toolchain_error"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_missing_toolchain_is_null_in_json() {
+    let fixture = Fixture::new();
+    fixture.package_full(MBED_CHAIN_BOARDS, MBED_CHAIN_PLATFORM, "2.9.3");
+    let text = fixture.query("Demo:dummy:demo", None, true);
+    let document: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(document["toolchain"], serde_json::Value::Null);
+    let error = document["toolchain_error"]
+        .as_str()
+        .expect("toolchain_error is a string");
+    assert!(error.contains("arm-none-eabi-gcc-7-2017q4"), "{error}");
 }
