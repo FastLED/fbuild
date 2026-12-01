@@ -187,6 +187,26 @@ jobs:
             --pages-url https://fastled.github.io/fbuild/ \
             --raw-base-url https://raw.githubusercontent.com/FastLED/fbuild/benchmark-stats
 
+      # The comparison binary writes its own log, so a failed measurement used
+      # to report a bare exit code plus "see benchmark-output/benchmark.log"
+      # (run 46617135727: a 2 h 22 m nightly that only said exit 1, and every
+      # diagnosis needed a 1.6 MB artifact download). Print the tail into the
+      # job log so the failure is readable -- and classifiable -- where it
+      # happens (FastLED/fbuild#2230).
+      - name: Surface the benchmark log tail on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -uo pipefail
+          log="benchmark-output/benchmark.log"
+          if [[ ! -f "${log}" ]]; then
+            echo "No ${log} to surface."
+            exit 0
+          fi
+          echo "::group::${log} (last 120 lines)"
+          tail -n 120 "${log}" || true
+          echo "::endgroup::"
+
       - name: Remove the benchmark network namespace
         if: always()
         shell: bash
