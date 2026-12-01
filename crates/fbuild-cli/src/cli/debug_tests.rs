@@ -473,6 +473,34 @@ fn debug_port_discovery_selects_a_bridge_only_board() {
     assert_eq!(resolve_debug_port(&ports, None).unwrap(), "/dev/ttyUSB0");
 }
 
+fn plain_uart(name: &str) -> fbuild_serial::ports::DetectedPort {
+    fbuild_serial::ports::DetectedPort::unknown(serialport::SerialPortInfo {
+        port_name: name.to_string(),
+        port_type: serialport::SerialPortType::Unknown,
+    })
+}
+
+#[test]
+fn debug_port_discovery_ignores_motherboard_uarts() {
+    // Measured 2026-12-01 on the steward host: /dev/ttyS0..3 are always
+    // enumerated, and counting them made auto-selection unusable with a
+    // single board attached.
+    let ports = [
+        plain_uart("/dev/ttyS0"),
+        plain_uart("/dev/ttyS1"),
+        plain_uart("/dev/ttyS2"),
+        plain_uart("/dev/ttyS3"),
+        debug_port(
+            "/dev/ttyACM1",
+            0x303a,
+            0x1001,
+            Some("8C:BF:EA:CF:87:B4"),
+            fbuild_serial::ports::PortHealth::Unknown,
+        ),
+    ];
+    assert_eq!(resolve_debug_port(&ports, None).unwrap(), "/dev/ttyACM1");
+}
+
 #[test]
 fn debug_port_discovery_lists_both_candidates_with_serial_hints() {
     let ports = [

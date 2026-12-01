@@ -138,6 +138,13 @@ pub fn missing_node_message(port: &str, ports: &[DetectedPort]) -> String {
 ///   sending users to hunt a disconnected cable that was connected.
 /// * Health *is* a filter. A known-unhealthy endpoint (Windows phantom/problem
 ///   devnode) is never auto-selected and is refused even when named.
+/// * A **USB** endpoint is required for auto-selection. Every Linux host with
+///   a southbridge UART enumerates `/dev/ttyS0..3`; counting those made the
+///   single-candidate rule unreachable on real desktops (measured on this
+///   host: `fbuild debug` answered "multiple serial devices
+///   detected (/dev/ttyS2, /dev/ttyS0, /dev/ttyACM0, /dev/ttyS3, /dev/ttyS1,
+///   /dev/ttyACM1)"). A board attached over USB is what these commands drive;
+///   an explicit `--port` still accepts any node name.
 ///
 /// `purpose` names the command in the messages (`monitor`, `debug`).
 pub fn select_attached_port(
@@ -165,6 +172,7 @@ pub fn select_attached_port(
     }
     let selectable: Vec<&DetectedPort> = ports
         .iter()
+        .filter(|port| is_usb_endpoint(port))
         .filter(|port| !port.health.is_known_unhealthy())
         .collect();
     match selectable.as_slice() {
@@ -172,7 +180,13 @@ pub fn select_attached_port(
         [] => {
             let unhealthy: Vec<String> = ports
                 .iter()
-                .map(|port| format!("{} ({})", port.info.port_name, port.health.label()))
+                .map(|port| {
+                    if is_usb_endpoint(port) {
+                        format!("{} ({})", port.info.port_name, port.health.label())
+                    } else {
+                        format!("{} (not a USB endpoint)", port.info.port_name)
+                    }
+                })
                 .collect();
             Err(FbuildError::SerialError(format!(
                 "no selectable serial ports detected ({}); run `fbuild port scan` for recovery details",
@@ -187,6 +201,12 @@ pub fn select_attached_port(
             )))
         }
     }
+}
+
+/// Whether this endpoint is a USB device (native CDC or a USB-UART bridge).
+/// Platform UARTs and Bluetooth serials are not auto-selectable.
+fn is_usb_endpoint(port: &DetectedPort) -> bool {
+    matches!(port.info.port_type, serialport::SerialPortType::UsbPort(_))
 }
 
 /// `node (ser=<usb serial>)` for a port: the `ser=` hint is what makes a
@@ -415,6 +435,46 @@ mod tests {
             select_attached_port(None, &ports, "monitor").unwrap(),
             "COM3"
         );
+    }
+
+    fn uart(name: &str) -> DetectedPort {
+        DetectedPort::unknown(serialport::SerialPortInfo {
+            port_name: name.to_string(),
+            port_type: serialport::SerialPortType::Unknown,
+        })
+    }
+
+    #[test]
+    fn motherboard_uarts_never_make_the_selection_ambiguous() {
+        // Every Linux host with a southbridge UART enumerates /dev/ttyS0..3.
+        // Measured 2026-12-01 on the steward host: they were counted as
+        // candidates and made auto-selection impossible with one board
+        // attached.
+        let ports = [
+            uart("/dev/ttyS0"),
+            uart("/dev/ttyS1"),
+            uart("/dev/ttyS2"),
+            uart("/dev/ttyS3"),
+            usb(
+                "/dev/ttyACM1",
+                Some("8C:BF:EA:CF:87:B4"),
+                PortHealth::Unknown,
+            ),
+        ];
+        assert_eq!(
+            select_attached_port(None, &ports, "debug").unwrap(),
+            "/dev/ttyACM1"
+        );
+    }
+
+    #[test]
+    fn only_non_usb_ports_says_so() {
+        let ports = [uart("/dev/ttyS0"), uart("/dev/ttyS1")];
+        let err = select_attached_port(None, &ports, "monitor")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("/dev/ttyS0 (not a USB endpoint)"), "{err}");
+        assert!(err.contains("no selectable serial ports"), "{err}");
     }
 
     #[test]
