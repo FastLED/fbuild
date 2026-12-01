@@ -544,9 +544,18 @@ for CH32V's injected stub and `fbuild crashdump`.
   convention: `<prefix>gcc` → `<prefix>gdb` in the same directory), then
   falls back to searching `PATH` for the architecture's conventional name
   (`riscv32-esp-elf-gdb` for RISC-V ESP32 chips, `xtensa-<mcu>-elf-gdb` /
-  `xtensa-esp32-elf-gdb` for Xtensa chips). If neither resolves, the error
-  names what it searched and says what to install: Espressif ships the
-  debugger as a **separate package** (`riscv32-esp-elf-gdb` /
+  `xtensa-esp32-elf-gdb` for Xtensa chips). The third rung is a **host**
+  `gdb` — plain `gdb` on `PATH` — which is accepted only if it proves it
+  knows the target architecture by answering `set architecture
+  riscv:rv32` / `set architecture xtensa` with gdb's own success line
+  (`The target architecture is set to "..."`). The exit status is not the
+  signal: GNU gdb 17.2 answers `set architecture bogusarch` with
+  `Undefined item: "bogusarch".` and still exits 0 (measured 2026-12-01),
+  so the probe parses the reported architecture. The command prints which
+  rung answered, and warns when it used the fallback, because that proves
+  architecture support — not a working attach. If no rung resolves, the
+  error names what it searched and says what to install: Espressif ships
+  the debugger as a **separate package** (`riscv32-esp-elf-gdb` /
   `xtensa-esp32-elf-gdb`). fbuild's own downloaded ESP32 toolchain does
   **not** include it — measured 2026-11-30 on the riscv32-esp-elf toolchain
   a stock ESP32-C6 build uses: 33 binaries in `bin/`, zero gdb (#1144), so
@@ -567,10 +576,12 @@ The interactive half was exercised end-to-end against a real ESP32-C6
 (`303A:1001`, USB-CDC) on 2026-11-30 (FastLED/fbuild#1144): build 204 s,
 deploy 274 912 B verified, the sketch booted and `abort()`ed. That run
 produced the three findings above and the ELF-discovery fix in #2223;
-**no gdb session has yet reached a stub on real hardware**, because the
-toolchain fbuild downloads carries no gdb. Install the separate Espressif
-gdb package first, then treat live attach as unvalidated until a break is
-actually reached.
+**no gdb session has yet reached a stub on real hardware**. The toolchain
+fbuild downloads carries no gdb, and the host-`gdb` fallback moves the
+blocker from "no debugger binary" to "no stub answering": the architecture
+probe is real, the attach is not. Install the separate Espressif gdb
+package, then treat live attach as unvalidated until a break is actually
+reached.
 
 ### `fbuild plotter`
 
