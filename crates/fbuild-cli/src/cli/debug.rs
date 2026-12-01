@@ -31,10 +31,13 @@
 //! (Arduino-ESP32's stock `sdkconfig.h` ships `panic=print`, i.e. a plain
 //! backtrace on panic, not an attachable gdbstub). `docs/sdkconfig.md`
 //! documents fbuild's sdkconfig-override story as a **design proposal, not
-//! yet implemented** — there is no sanctioned knob today (beyond a raw
-//! `build_flags = -D CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` in
-//! `platformio.ini`, which is the *existing* general-purpose build-flags
-//! extension point, not something this command adds).
+//! yet implemented** — and the obvious workaround is measured dead: a real
+//! ESP32-C6 run (2026-11-30) added
+//! `build_flags = -D CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` to `platformio.ini`,
+//! got byte-identical firmware (262 930 B) and an `abort()` that still
+//! printed, because the panic mode is compiled into the prebuilt
+//! `libesp_system.a` the framework links. So this module does not point
+//! users at that define as a fix; it names the real blocker instead.
 //!
 //! This command therefore does **not** silently assume gdbstub-on-panic is
 //! enabled. [`gdbstub_readiness_note`] inspects the project's
@@ -42,12 +45,13 @@
 //! whether the *current* build is actually gdbstub-reachable-on-panic or
 //! only has the framework default (`panic=print`) — so a user who hits
 //! "gdb attached but the target isn't listening" understands why, instead
-//! of it looking like an fbuild bug. The command still proceeds: on ESP32,
-//! `target remote` also works against a *live* target break (Ctrl+C from
-//! gdb, or a deliberate `abort()`/breakpoint) even without
-//! `CONFIG_ESP_SYSTEM_PANIC_GDBSTUB`, since the ROM/IDF gdbstub component
-//! itself is always present in the framework — only the *panic-triggers-it*
-//! behavior depends on the sdkconfig knob.
+//! of it looking like an fbuild bug. The command still proceeds, and the
+//! ROM/IDF gdbstub component is itself always present in the framework, so
+//! a *live* break (Ctrl+C in gdb, or a deliberate breakpoint) is the
+//! plausible route without `CONFIG_ESP_SYSTEM_PANIC_GDBSTUB` — but on the
+//! 2026-11-30 ESP32-C6 run a live host-gdb `target remote` received only
+//! console text and no stub answered, so live-break attach is UNVALIDATED
+//! and the readiness note says so rather than promising it.
 //!
 //! ## Orchestration
 //!
@@ -75,7 +79,10 @@
 //!    adds the extra resolution step rather than modifying that trait,
 //!    since the toolchain crate has no notion of "just find gdb for this
 //!    already-installed toolchain" without the download URL/checksum
-//!    plumbing `Esp32Toolchain::from_resolved` requires.
+//!    plumbing `Esp32Toolchain::from_resolved` requires. Note that the
+//!    toolchain fbuild downloads does not ship gdb at all (measured
+//!    2026-11-30: 33 binaries, zero gdb), so on a stock host both paths
+//!    miss and the error names the separate Espressif gdb package.
 //! 6. Spawn `gdb` interactively (inherits stdio — the default for
 //!    `std::process::Command` when stdio isn't otherwise configured) with
 //!    `-ex "set serial baud <baud>" -ex "target remote <port>" <elf>`.
@@ -182,16 +189,20 @@ pub(crate) fn debug_support_message(
 pub(crate) fn gdbstub_readiness_note(summary: &SdkConfigSummary) -> String {
     if summary.panic_gdbstub {
         "gdbstub-on-panic: ENABLED (CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=y found in sdkconfig) — \
-         a panic will drop straight into the attached gdb session."
+         a panic will drop straight into the attached gdb session. This is what the project's \
+         sdkconfig says; whether the prebuilt framework library (libesp_system.a) was actually \
+         compiled with the option is not re-checked here — see docs/sdkconfig.md."
             .to_string()
     } else {
         "gdbstub-on-panic: NOT enabled (framework default is panic=print — a panic prints a \
-         backtrace and reboots rather than waiting for gdb). The ROM/IDF gdbstub is still \
-         present and reachable for a live break (Ctrl+C in gdb, or a deliberate breakpoint); \
-         to make panics themselves stop in gdb, add \
-         `build_flags = -D CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` to this environment in \
-         platformio.ini (fbuild's own sdkconfig-override layer is a design proposal, not yet \
-         implemented — see docs/sdkconfig.md)."
+         backtrace and restarts rather than waiting for gdb). Two things a real ESP32-C6 run \
+         measured on 2026-11-30 (FastLED/fbuild#1144): the panic mode is compiled into the \
+         prebuilt libesp_system.a, so `-D CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` in build_flags does \
+         NOT change it (identical firmware byte size, and a real abort() still printed), and a \
+         live `target remote` from a host gdb received only the console text with no stub \
+         answering — live-break attach is therefore unvalidated. Turning panic-gdbstub on needs \
+         the sdkconfig-override layer (a design proposal, not yet implemented — see \
+         docs/sdkconfig.md) or a framework rebuild that compiles the option in."
             .to_string()
     }
 }
@@ -300,13 +311,30 @@ fn resolve_gdb_path(elf_path: &Path, toolchain_prefix: &str) -> Result<Normalize
         return Ok(found);
     }
 
-    Err(FbuildError::Other(format!(
+    Err(FbuildError::Other(gdb_not_found_message(
+        toolchain_prefix,
+        &candidate_names,
+    )))
+}
+
+/// The install-guidance error text when no gdb could be resolved. Pure so
+/// the wording is pinned by a test: this message used to claim the ESP32
+/// GCC toolchain "ships gdb alongside gcc", which a 2026-11-30 measurement
+/// disproved (FastLED/fbuild#1144 — fbuild's downloaded riscv32-esp-elf
+/// toolchain has 33 binaries in `bin/` and zero gdb).
+pub(crate) fn gdb_not_found_message(toolchain_prefix: &str, candidate_names: &[String]) -> String {
+    let package = format!("{toolchain_prefix}gdb");
+    format!(
         "gdb not found: looked for {} derived from this build's gcc, then searched PATH for {}.\n\
-         Install the ESP32 GCC toolchain (it ships gdb alongside gcc) and ensure its bin/ \
-         directory is on PATH, or point `fbuild build` at a toolchain whose bin/ contains gdb.",
+         Espressif ships the debugger as a separate package ({package}), not alongside gcc: \
+         fbuild's own downloaded ESP32 toolchain has no gdb in its bin/ at all (measured \
+         2026-11-30 on the riscv32-esp-elf toolchain a stock ESP32-C6 build uses: 33 binaries, \
+         zero gdb -- FastLED/fbuild#1144).\n\
+         Install the matching Espressif gdb package and put its bin/ on PATH, or symlink its gdb \
+         into the toolchain's bin/ directory.",
         candidate_names.first().cloned().unwrap_or_default(),
         candidate_names.join(", "),
-    )))
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -667,6 +695,55 @@ mod tests {
         assert!(note.contains("NOT enabled"));
         assert!(note.contains("CONFIG_ESP_SYSTEM_PANIC_GDBSTUB"));
         assert!(note.contains("docs/sdkconfig.md"));
+    }
+
+    // ---------- honesty of the measured 2026-11-30 claims ----------
+    // An ESP32-C6 run (FastLED/fbuild#1144) proved two of this module's
+    // user-facing claims false: fbuild's own downloaded ESP32 toolchain
+    // contains no gdb at all (33 binaries, zero gdb), and
+    // `-D CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` in build_flags is inert
+    // (identical firmware byte size, abort still panic=print). The
+    // messages below must not repeat them.
+
+    #[test]
+    fn gdb_not_found_message_names_a_separate_package_not_a_toolchain_claim() {
+        let names = gdb_candidate_names("riscv32-esp-elf-");
+        let msg = gdb_not_found_message("riscv32-esp-elf-", &names);
+        // Names what was searched, so the user can check by hand.
+        assert!(msg.contains("riscv32-esp-elf-gdb"));
+        // The measured install path: gdb is its own Espressif package.
+        assert!(msg.contains("separate"));
+        assert!(msg.contains("esp-elf-gdb"));
+        // The retracted claim must not come back.
+        assert!(
+            !msg.contains("ships gdb alongside gcc"),
+            "message repeats the retracted \"ships gdb alongside gcc\" claim: {msg}"
+        );
+    }
+
+    #[test]
+    fn readiness_note_disabled_does_not_offer_the_inert_build_flags_shortcut() {
+        let note = gdbstub_readiness_note(&SdkConfigSummary::default());
+        assert!(note.contains("NOT enabled"));
+        assert!(note.contains("CONFIG_ESP_SYSTEM_PANIC_GDBSTUB"));
+        // Names the real reason it cannot be flipped from platformio.ini.
+        assert!(note.contains("libesp_system.a"));
+        assert!(note.contains("docs/sdkconfig.md"));
+        // The retracted remedy: "to make panics themselves stop in gdb, add
+        // build_flags = -D ..." was measured inert, so it is gone.
+        assert!(
+            !note.contains("to make panics themselves stop in gdb"),
+            "note still offers the inert build_flags shortcut: {note}"
+        );
+    }
+
+    #[test]
+    fn readiness_note_disabled_marks_live_break_as_unvalidated() {
+        // 2026-11-30 ESP32-C6: host gdb's `target remote` got only console
+        // text, no stub handshake. The note must not promise a live break.
+        let note = gdbstub_readiness_note(&SdkConfigSummary::default());
+        assert!(note.contains("unvalidated"), "note: {note}");
+        assert!(!note.contains("gdb can still"), "note: {note}");
     }
 
     // ---------- gdb path derivation ----------
