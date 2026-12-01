@@ -508,16 +508,22 @@ What's still pending is *panic-triggers-gdbstub* behavior
 prints an honest readiness note:
 
 - If the project's `sdkconfig`/`sdkconfig.defaults` already sets
-  `CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=y`, the note says panics will drop
-  straight into gdb.
-  - Otherwise (the common case — Arduino-ESP32's framework default is
-  `panic=print`), the note says panics only print a backtrace and reboot;
-  gdb can still attach and control a *live* break (Ctrl+C in gdb, or a
-  deliberate breakpoint), and the note points at the existing
-  general-purpose escape hatch — `build_flags = -D
-  CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` in the environment's
-  `platformio.ini` section — as the way to get panic-triggered gdbstub
-  today, ahead of the proper sdkconfig-override layer landing.
+  `CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=y`, the note reports it — and also says
+  that whether the prebuilt `libesp_system.a` was built with it isn't
+  re-checked, so a framework that ignores project sdkconfig edits can still
+  print instead of stopping.
+- Otherwise (the common case — Arduino-ESP32's framework default is
+  `panic=print`), the note says panics only print a backtrace and reboot,
+  and names the two things a real ESP32-C6 run measured on 2026-11-30
+  (FastLED/fbuild#1144): the panic mode is compiled into the prebuilt
+  `libesp_system.a`, so `build_flags = -D
+  CONFIG_ESP_SYSTEM_PANIC_GDBSTUB=1` in the environment's `platformio.ini`
+  section **does not change it** (identical firmware byte size, and a real
+  `abort()` still printed and rebooted), and a live `target remote` from a
+  host gdb saw only the console text with no stub answering — so live-break
+  attach is **unvalidated**. Getting panic-triggered gdbstub today needs
+  the sdkconfig-override layer (or a framework rebuild) to compile that
+  library with the option on.
 
 The orchestration half (build/flash/port-discovery/ELF-and-toolchain
 resolution/gdb launch) is what this command implements; #1144 stays open
@@ -539,8 +545,12 @@ for CH32V's injected stub and `fbuild crashdump`.
   falls back to searching `PATH` for the architecture's conventional name
   (`riscv32-esp-elf-gdb` for RISC-V ESP32 chips, `xtensa-<mcu>-elf-gdb` /
   `xtensa-esp32-elf-gdb` for Xtensa chips). If neither resolves, the error
-  names the toolchain prefix so you know what to install/add to `PATH` —
-  the ESP32 GCC toolchain ships `gdb` alongside `gcc`.
+  names what it searched and says what to install: Espressif ships the
+  debugger as a **separate package** (`riscv32-esp-elf-gdb` /
+  `xtensa-esp32-elf-gdb`). fbuild's own downloaded ESP32 toolchain does
+  **not** include it — measured 2026-11-30 on the riscv32-esp-elf toolchain
+  a stock ESP32-C6 build uses: 33 binaries in `bin/`, zero gdb (#1144), so
+  install the matching package and put its `bin/` on `PATH`.
 - **Launch**: `gdb -ex "set serial baud 115200" -ex "target remote <port>"
   <elf>`, spawned interactively with the parent's stdio (so it behaves
   exactly like running `gdb` yourself). On Windows, bare `COMx` names are
@@ -551,9 +561,16 @@ for CH32V's injected stub and `fbuild crashdump`.
 The capability matrix, argv construction, gdb/ELF resolution, and CLI
 parsing are covered by unit tests (`crates/fbuild-cli/src/cli/debug.rs`)
 against fake toolchain/project fixtures — no hardware or real `gdb`
-required. The interactive `gdb` attach itself has not been validated
-against real ESP32 hardware as part of this change; treat it as
-implemented-but-unvalidated until it's been run against a physical board.
+required.
+
+The interactive half was exercised end-to-end against a real ESP32-C6
+(`303A:1001`, USB-CDC) on 2026-11-30 (FastLED/fbuild#1144): build 204 s,
+deploy 274 912 B verified, the sketch booted and `abort()`ed. That run
+produced the three findings above and the ELF-discovery fix in #2223;
+**no gdb session has yet reached a stub on real hardware**, because the
+toolchain fbuild downloads carries no gdb. Install the separate Espressif
+gdb package first, then treat live attach as unvalidated until a break is
+actually reached.
 
 ### `fbuild plotter`
 
