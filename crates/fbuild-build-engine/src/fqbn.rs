@@ -33,10 +33,14 @@
 //! - **No recipe evaluation.** `platform.txt` recipes are returned verbatim;
 //!   `{build.*}`/`{runtime.tools.*}` expansion and the mapping of a recipe onto
 //!   a native orchestrator is the follow-up cell.
-//! - **No orchestrator choice.** This crate never references a platform module
-//!   (`ENGINE→PLATFORM = 0`), so the resolved `mcu` is reported, not
-//!   interpreted. A vendor core may name its MCU by ARM core (`cortex-m4`), as
-//!   Seeed's does — a fact the follow-up has to decide on, not this module.
+//! - **No recipe evaluation or orchestrator implementation.** This crate never
+//!   references a platform module (`ENGINE→PLATFORM = 0`). [`ResolvedFqbn::platform`]
+//!   *claims* the one orchestrator the package's own `build.mcu` names, by
+//!   asking the bundled board database's owner of that mapping
+//!   ([`fbuild_config::BoardConfig::platform`]) — see "Mapping onto native
+//!   orchestrators" in `docs/design/fqbn-resolution.md`. A vendor core may name
+//!   its MCU by ARM core (`cortex-m4`), as Seeed's does; that claims nothing and
+//!   is refused with the identity named instead of guessed.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -44,7 +48,7 @@ use std::path::Path;
 
 use fbuild_config::BoardConfig;
 use fbuild_core::path::NormalizedPath;
-use fbuild_core::{FbuildError, Result};
+use fbuild_core::{FbuildError, Platform, Result};
 
 /// Directory under an Arduino data dir that holds installed packages.
 const PACKAGES_DIR: &str = "packages";
@@ -399,6 +403,58 @@ impl ResolvedFqbn {
             ))
         })
     }
+
+    /// The one native orchestrator this package claims.
+    ///
+    /// The rule is the bundled board database's own, not a second table: an
+    /// orchestrator claims an FQBN only when the package's `build.mcu` names a
+    /// **chip** that exactly one orchestrator supports.
+    /// [`BoardConfig::platform`] is the owner of that mapping (`atmega328p` →
+    /// `atmelavr`, `esp32*` → `espressif32`, …), so an FQBN and a PlatformIO
+    /// board id naming the same chip can never disagree.
+    ///
+    /// A vendor core may name its MCU by ARM **core** instead of a chip:
+    /// Seeed's `Seeeduino:mbed@2.9.3` declares `build.mcu=cortex-m4`, which both
+    /// the nRF52 and the SAMD orchestrators could target. That is refused —
+    /// naming the identity, the architecture and the core — rather than
+    /// guessed; deciding otherwise needs the ruling recorded in
+    /// `docs/design/fqbn-resolution.md` ("Mapping onto native orchestrators").
+    pub fn platform(&self) -> Result<Platform> {
+        let board = self.board_config()?;
+        if let Some(platform) = board.platform() {
+            return Ok(platform);
+        }
+        let mcu = board.mcu.as_str();
+        let core_hint = if names_a_cpu_core(mcu) {
+            format!(
+                "; `{mcu}` is a CPU core, and more than one orchestrator can target the same \
+                 core, so a package naming a core must also name the chip"
+            )
+        } else {
+            String::new()
+        };
+        Err(config_error(format!(
+            "FQBN `{}` resolved to architecture `{}` but claims no native orchestrator: its \
+             board declares `build.mcu={mcu}`, which no orchestrator's chip rule matches{core_hint}",
+            self.fqbn,
+            self.package.architecture()
+        )))
+    }
+}
+
+/// Whether an MCU string names a CPU core/family rather than a chip.
+///
+/// Arduino cores for ARM parts declare `build.mcu=cortex-m0plus`, `cortex-m4`,
+/// …; a RISC-V core may declare `riscv` or `rv32imac`. None of these can select
+/// an orchestrator on its own — the same core name is used by several silicon
+/// families with different linkers, start files and flash tooling.
+fn names_a_cpu_core(mcu: &str) -> bool {
+    let mcu = mcu.trim().to_ascii_lowercase();
+    mcu.starts_with("cortex-")
+        || mcu.starts_with("arm")
+        || mcu == "riscv"
+        || mcu.starts_with("rv32")
+        || mcu.starts_with("rv64")
 }
 
 /// Resolve an FQBN to an installed package and its normalized properties.

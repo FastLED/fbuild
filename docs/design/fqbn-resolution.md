@@ -142,6 +142,51 @@ the board today; compiling it needs (a) an architecture/core → orchestrator
 decision that accepts a vendor `build.mcu`, and (b) recipe-or-toolchain mapping.
 Both are follow-ups listed below, and neither is gated on hardware.
 
+## Follow-up 2: the claim rule (implemented)
+
+The question this cell had to answer is *which orchestrator does a resolved FQBN
+belong to?* The answer is one rule, not a table:
+
+> **A package claims an orchestrator only when its own `build.mcu` names a
+> chip that exactly one orchestrator supports.**
+
+`ResolvedFqbn::platform()` implements it by **delegating to the owner that
+already exists**: `BoardConfig::platform()`, the same `mcu` → `Platform` rule a
+PlatformIO board goes through (`atmega328p` → `atmelavr`, `esp32*` →
+`espressif32`, `nrf52*` → `nordicnrf52`, …). Nothing else is consulted, so an
+FQBN and a PlatformIO board naming the same chip can never disagree, and a chip
+gains FQBN support the day the board database learns it.
+
+An **architecture** is never the input. The measured Seeed package is the
+counter-example that rules it out: architecture `mbed` is shared by cores
+targeting nRF52 *and* RP2040, and `build.mcu=cortex-m4` is an ARM **core** that
+both fbuild's nRF52 and SAMD orchestrators could claim. A core name therefore
+claims nothing, and the refusal names the identity, the architecture, the
+declared `build.mcu`, and the fact that a core cannot pick an orchestrator:
+
+```text
+FQBN `Seeeduino:mbed:xiaonRF52840Plus` resolved to architecture `mbed` but claims
+no native orchestrator: its board declares `build.mcu=cortex-m4`, which no
+orchestrator's chip rule matches; `cortex-m4` is a CPU core, and more than one
+orchestrator can target the same core, so a package naming a core must also name
+the chip
+```
+
+Guessing here would be worse than refusing: the wrong choice compiles with
+another family's link script, start files and flash tooling, and the resulting
+image fails on hardware rather than at resolution.
+
+`fbuild fqbn` surfaces the outcome as `orchestrator=<platform>` — the same
+lowercase token the daemon dispatches on — or, when the package claims none,
+`orchestrator_error=<reason>` beside a still-successful resolution, because the
+properties remain the useful answer. `--json` carries the same pair
+(`orchestrator: null` plus `orchestrator_error`).
+
+What this deliberately does **not** decide: the toolchain mapping expressed by
+`compiler.path`/`compiler.c.cmd` (follow-up 2's second half), and a ruling that
+would let a *core*-named vendor core through — that needs either a chip in its
+`boards.txt` or an explicit, named core → orchestrator decision per package.
+
 ## Diagnostics
 
 Every error names the identity plus the directory or field that rejected it:
@@ -220,8 +265,11 @@ an Arduino tool, which keeps this change additive and reversible.
 1. ~~CLI surface~~ **delivered** (`fbuild fqbn`, above). Remaining: the
    build-side input — `fbuild build --fqbn` + `board_build.fqbn` through
    `ResolutionContext` — which needs follow-up 2 to have something to compile.
-2. Architecture/core → orchestrator decision for vendor cores whose
-   `build.mcu` is an ARM core (`cortex-m4`), including the toolchain mapping
+2. Architecture/core → orchestrator decision: **the claim rule is decided and
+   implemented** ("Follow-up 2: the claim rule", above) — a chip-named
+   `build.mcu` claims its orchestrator through `BoardConfig::platform()`, a
+   core-named one claims nothing and says why. Remaining: an explicit ruling
+   for core-named vendor cores (`cortex-m4`) and the toolchain mapping
    currently expressed by `compiler.path`.
 3. Package index install: cache layout, streaming checksum enforcement, offline
    reuse, trust policy.

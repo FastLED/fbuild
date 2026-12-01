@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use fbuild_core::Platform;
 use fbuild_core::path::NormalizedPath;
 use tempfile::TempDir;
 
@@ -88,6 +89,17 @@ version=1.2.3
 compiler.path={runtime.tools.arm-none-eabi-gcc.path}/bin/
 compiler.c.cmd=arm-none-eabi-gcc
 recipe.c.o.pattern=\"{compiler.path}{compiler.c.cmd}\" -mcpu={build.mcu} -c \"{source_file}\" -o \"{object_file}\"
+";
+
+/// A board whose `build.mcu` names a chip (`esp32s3`), the shape every
+/// chip-named Arduino core has.
+const ESP32_BOARDS: &str = "\
+demo.name=Demo ESP32 Board
+demo.build.mcu=esp32s3
+demo.build.f_cpu=240000000L
+demo.build.board=DEMO_ESP32
+demo.build.core=esp32
+demo.build.variant=demo
 ";
 
 #[test]
@@ -412,4 +424,82 @@ fn parses_platform_properties_and_skips_comments() {
     assert_eq!(props.get("empty").map(String::as_str), Some(""));
     assert!(!props.contains_key("no_equals"));
     assert!(!props.contains_key("# comment"));
+}
+
+/// Follow-up 2's rule, positive case: the package's own `build.mcu` names a
+/// chip, so it claims exactly the orchestrator the bundled board database maps
+/// that chip to — no FQBN-specific table.
+#[test]
+fn a_chip_named_fqbn_claims_the_avr_orchestrator() {
+    let fixture = Fixture::new();
+    fixture.package("arduino", "avr", "1.8.6", MENU_BOARDS, DEMO_PLATFORM);
+    let resolved = resolve(
+        fixture.path(),
+        &Fqbn::parse("arduino:avr:demo:cpu=fast").expect("parse"),
+        None,
+    )
+    .expect("resolve");
+    assert_eq!(resolved.platform().expect("platform"), Platform::AtmelAvr);
+}
+
+#[test]
+fn a_chip_named_esp32_fqbn_claims_the_espressif_orchestrator() {
+    let fixture = Fixture::new();
+    fixture.package("espressif", "esp32", "3.3.12", ESP32_BOARDS, DEMO_PLATFORM);
+    let resolved = resolve(
+        fixture.path(),
+        &Fqbn::parse("espressif:esp32:demo").expect("parse"),
+        None,
+    )
+    .expect("resolve");
+    assert_eq!(
+        resolved.platform().expect("platform"),
+        Platform::Espressif32
+    );
+}
+
+/// The measured Seeed shape: `build.mcu=cortex-m4` names a CPU **core**, which
+/// more than one orchestrator could target, so the package claims nothing and
+/// the refusal names the identity, the architecture and the core.
+#[test]
+fn an_arm_core_mcu_claims_no_orchestrator_and_names_the_core() {
+    let fixture = Fixture::new();
+    fixture.package(
+        "Seeeduino",
+        "mbed",
+        "2.9.3",
+        MBED_STYLE_BOARDS,
+        DEMO_PLATFORM,
+    );
+    let resolved = resolve(
+        fixture.path(),
+        &Fqbn::parse("Seeeduino:mbed:demo").expect("parse"),
+        None,
+    )
+    .expect("resolve");
+
+    let error = resolved
+        .platform()
+        .expect_err("cortex-m4 must not select an orchestrator");
+    let message = error.to_string();
+    assert!(
+        message.contains("Seeeduino:mbed:demo"),
+        "message must name the identity: {message}"
+    );
+    assert!(
+        message.contains("architecture `mbed`"),
+        "message must name the architecture: {message}"
+    );
+    assert!(
+        message.contains("build.mcu=cortex-m4"),
+        "message must name the declared mcu: {message}"
+    );
+    assert!(
+        message.contains("is a CPU core"),
+        "message must explain why a core cannot pick an orchestrator: {message}"
+    );
+    assert!(
+        message.contains("must also name the chip"),
+        "message must say what the package has to add: {message}"
+    );
 }
