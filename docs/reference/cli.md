@@ -484,6 +484,17 @@ fbuild debug -e esp32dev --no-flash       # attach to the existing build
 fbuild debug -e esp32dev --port COM5      # skip port auto-detection
 ```
 
+Port discovery uses the same selector as `fbuild monitor`: with no `--port`,
+the single healthy attached **USB** endpoint is used (host UARTs such as
+`/dev/ttyS0` are never auto-selected — they exist on every desktop and are not
+boards); with several, every candidate is listed **with the USB serial that
+identifies it** so you can pick one with `--port <node>` or, to survive
+renumbering, `--port ser=<serial>`.
+USB-UART **bridge** ports (CH340/CP2102/FTDI) are as selectable as native
+CDC-ACM ones — `gdb`'s `target remote` opens the node, not a USB class — and an
+endpoint whose health is known-bad (Windows phantom/problem devnode) is never
+selected automatically and is refused even when named.
+
 #### Capability matrix
 
 | Target | Mechanism | Status in `fbuild debug` |

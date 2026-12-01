@@ -131,6 +131,38 @@ impl DetectedPort {
             location_paths: Vec::new(),
         }
     }
+
+    /// A synthetic **USB** endpoint, for tests and fixtures.
+    ///
+    /// A `serialport::*` reference outside `crates/fbuild-serial/` is denied by
+    /// the `ban_direct_serialport` dylint (test code included), so a downstream
+    /// crate cannot build a `DetectedPort` to test port selection with. This is
+    /// the sanctioned fixture constructor; it never opens a handle. Not for
+    /// production code — real endpoints come from `available_ports()`.
+    #[doc(hidden)]
+    pub fn synthetic_usb(port_name: &str, vid: u16, pid: u16, serial: Option<&str>) -> Self {
+        Self::unknown(serialport::SerialPortInfo {
+            port_name: port_name.to_string(),
+            port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                vid,
+                pid,
+                serial_number: serial.map(str::to_string),
+                manufacturer: None,
+                product: None,
+                interface: None,
+            }),
+        })
+    }
+
+    /// A synthetic **non-USB** endpoint (a host UART or a pty), for tests.
+    /// See [`Self::synthetic_usb`] for why this lives here.
+    #[doc(hidden)]
+    pub fn synthetic_non_usb(port_name: &str) -> Self {
+        Self::unknown(serialport::SerialPortInfo {
+            port_name: port_name.to_string(),
+            port_type: serialport::SerialPortType::Unknown,
+        })
+    }
 }
 
 fn classify_port_health(observation: DevNodeObservation) -> PortHealth {

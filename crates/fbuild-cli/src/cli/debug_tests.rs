@@ -421,3 +421,130 @@ fn resolve_debug_target_errors_on_unknown_env() {
 // ---------- CLI shape ----------
 // See crate-level `cli::tests` for `Cli::try_parse_from` coverage of
 // `Commands::Debug` (project_dir/environment/no_flash/port wiring).
+
+// ---------- port discovery (FastLED/fbuild#1144) ----------
+//
+// The selection *rules* are tested in `fbuild_serial::port_selector`; these
+// tests pin the WIRING — that `fbuild debug` goes through that selector and
+// therefore inherits its behaviour, including the two defects it fixes: a
+// bridge-only board must be selectable, and `--port` in the `ser=` form must
+// resolve against the live enumeration before the health/exclusivity rules.
+
+fn debug_port(
+    name: &str,
+    vid: u16,
+    pid: u16,
+    serial: Option<&str>,
+    health: fbuild_serial::ports::PortHealth,
+) -> fbuild_serial::ports::DetectedPort {
+    // Built through `fbuild_serial`, never a direct `serialport::*` reference:
+    // that is what `ban_direct_serialport` denies outside the wrapper crate.
+    let mut port = fbuild_serial::ports::DetectedPort::synthetic_usb(name, vid, pid, serial);
+    port.health = health;
+    port
+}
+
+#[test]
+fn debug_port_discovery_selects_a_bridge_only_board() {
+    // A CH340-style USB-UART bridge: `is_cdc == false` on the daemon's
+    // classification. The pre-#1144 code filtered to CDC-ACM endpoints and
+    // reported "no serial devices found" for exactly this board, although
+    // gdb's `target remote` opens a bridge node the same way.
+    let ports = [debug_port(
+        "/dev/ttyUSB0",
+        0x1a86,
+        0x7523,
+        Some("BRIDGE01"),
+        fbuild_serial::ports::PortHealth::Unknown,
+    )];
+    assert_eq!(resolve_debug_port(&ports, None).unwrap(), "/dev/ttyUSB0");
+}
+
+fn plain_uart(name: &str) -> fbuild_serial::ports::DetectedPort {
+    fbuild_serial::ports::DetectedPort::synthetic_non_usb(name)
+}
+
+#[test]
+fn debug_port_discovery_ignores_motherboard_uarts() {
+    // Measured 2026-12-01 on the steward host: /dev/ttyS0..3 are always
+    // enumerated, and counting them made auto-selection unusable with a
+    // single board attached.
+    let ports = [
+        plain_uart("/dev/ttyS0"),
+        plain_uart("/dev/ttyS1"),
+        plain_uart("/dev/ttyS2"),
+        plain_uart("/dev/ttyS3"),
+        debug_port(
+            "/dev/ttyACM1",
+            0x303a,
+            0x1001,
+            Some("8C:BF:EA:CF:87:B4"),
+            fbuild_serial::ports::PortHealth::Unknown,
+        ),
+    ];
+    assert_eq!(resolve_debug_port(&ports, None).unwrap(), "/dev/ttyACM1");
+}
+
+#[test]
+fn debug_port_discovery_lists_both_candidates_with_serial_hints() {
+    let ports = [
+        debug_port(
+            "/dev/ttyACM1",
+            0x303a,
+            0x1001,
+            Some("8C:BF:EA:CF:87:B4"),
+            fbuild_serial::ports::PortHealth::Unknown,
+        ),
+        debug_port(
+            "/dev/ttyUSB0",
+            0x1a86,
+            0x7523,
+            Some("BRIDGE01"),
+            fbuild_serial::ports::PortHealth::Unknown,
+        ),
+    ];
+    let err = resolve_debug_port(&ports, None).unwrap_err().to_string();
+    assert!(
+        err.contains("/dev/ttyACM1 (ser=8C:BF:EA:CF:87:B4)"),
+        "{err}"
+    );
+    assert!(err.contains("/dev/ttyUSB0 (ser=BRIDGE01)"), "{err}");
+    assert!(err.contains("--port"), "{err}");
+}
+
+#[test]
+fn debug_port_discovery_honours_an_explicit_port() {
+    let ports = [debug_port(
+        "/dev/ttyACM1",
+        0x303a,
+        0x1001,
+        Some("8C:BF:EA:CF:87:B4"),
+        fbuild_serial::ports::PortHealth::Unknown,
+    )];
+    assert_eq!(
+        resolve_debug_port(&ports, Some("/dev/ttyACM9".to_string())).unwrap(),
+        "/dev/ttyACM9"
+    );
+}
+
+#[test]
+fn debug_port_discovery_refuses_an_unhealthy_endpoint() {
+    let phantom = fbuild_serial::ports::PortHealth::Phantom {
+        problem_code: Some(45),
+        status: Some(0),
+    };
+    let ports = [debug_port("COM12", 0x1a86, 0x7523, None, phantom)];
+    let auto = resolve_debug_port(&ports, None).unwrap_err().to_string();
+    assert!(auto.contains("no selectable serial ports"), "{auto}");
+    let explicit = resolve_debug_port(&ports, Some("COM12".to_string()))
+        .unwrap_err()
+        .to_string();
+    assert!(explicit.contains("refusing to debug COM12"), "{explicit}");
+}
+
+#[test]
+fn debug_port_discovery_says_what_to_do_with_nothing_attached() {
+    let err = resolve_debug_port(&[], None).unwrap_err().to_string();
+    assert!(err.contains("no serial ports detected"), "{err}");
+    assert!(err.contains("--port"), "{err}");
+}

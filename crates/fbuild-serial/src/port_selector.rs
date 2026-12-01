@@ -124,6 +124,104 @@ pub fn missing_node_message(port: &str, ports: &[DetectedPort]) -> String {
     )
 }
 
+/// Pick the one serial port a serial-client command should use, from a live
+/// enumeration of the ports attached *right now*.
+///
+/// Shared by `fbuild monitor` and `fbuild debug` so both commands answer the
+/// same way (FastLED/fbuild#1144). Two rules are load-bearing:
+///
+/// * Port *type* is never a filter. A board whose console rides a USB-UART
+///   **bridge** (CH340/CP2102/FTDI, `is_cdc == false`) is exactly as
+///   debuggable as one with native USB CDC: gdb's `target remote` talks to
+///   the node, not to the USB class. `fbuild debug` used to filter to CDC-ACM
+///   endpoints and then reported "no serial devices found" on such a board,
+///   sending users to hunt a disconnected cable that was connected.
+/// * Health *is* a filter. A known-unhealthy endpoint (Windows phantom/problem
+///   devnode) is never auto-selected and is refused even when named.
+/// * A **USB** endpoint is required for auto-selection. Every Linux host with
+///   a southbridge UART enumerates `/dev/ttyS0..3`; counting those made the
+///   single-candidate rule unreachable on real desktops (measured on this
+///   host: `fbuild debug` answered "multiple serial devices
+///   detected (/dev/ttyS2, /dev/ttyS0, /dev/ttyACM0, /dev/ttyS3, /dev/ttyS1,
+///   /dev/ttyACM1)"). A board attached over USB is what these commands drive;
+///   an explicit `--port` still accepts any node name.
+///
+/// `purpose` names the command in the messages (`monitor`, `debug`).
+pub fn select_attached_port(
+    requested: Option<&str>,
+    ports: &[DetectedPort],
+    purpose: &str,
+) -> fbuild_core::Result<String> {
+    if let Some(port) = requested {
+        if let Some(detected) = ports
+            .iter()
+            .find(|detected| detected.info.port_name == port)
+            .filter(|detected| detected.health.is_known_unhealthy())
+        {
+            return Err(FbuildError::SerialError(format!(
+                "refusing to {purpose} {port}: endpoint health is {}; run `fbuild port scan` for recovery details",
+                detected.health.label()
+            )));
+        }
+        return Ok(port.to_string());
+    }
+    if ports.is_empty() {
+        return Err(FbuildError::SerialError(
+            "no serial ports detected; specify one with --port".to_string(),
+        ));
+    }
+    let selectable: Vec<&DetectedPort> = ports
+        .iter()
+        .filter(|port| is_usb_endpoint(port))
+        .filter(|port| !port.health.is_known_unhealthy())
+        .collect();
+    match selectable.as_slice() {
+        [one] => Ok(one.info.port_name.clone()),
+        [] => {
+            let unhealthy: Vec<String> = ports
+                .iter()
+                .map(|port| {
+                    if is_usb_endpoint(port) {
+                        format!("{} ({})", port.info.port_name, port.health.label())
+                    } else {
+                        format!("{} (not a USB endpoint)", port.info.port_name)
+                    }
+                })
+                .collect();
+            Err(FbuildError::SerialError(format!(
+                "no selectable serial ports detected ({}); run `fbuild port scan` for recovery details",
+                unhealthy.join(", ")
+            )))
+        }
+        many => {
+            let names: Vec<String> = many.iter().map(|port| describe_port(port)).collect();
+            Err(FbuildError::SerialError(format!(
+                "multiple serial ports detected ({}); specify one with --port",
+                names.join(", ")
+            )))
+        }
+    }
+}
+
+/// Whether this endpoint is a USB device (native CDC or a USB-UART bridge).
+/// Platform UARTs and Bluetooth serials are not auto-selectable.
+fn is_usb_endpoint(port: &DetectedPort) -> bool {
+    matches!(port.info.port_type, serialport::SerialPortType::UsbPort(_))
+}
+
+/// `node (ser=<usb serial>)` for a port: the `ser=` hint is what makes a
+/// multi-board host pickable without guessing which node number a board
+/// landed on after re-enumeration.
+fn describe_port(port: &DetectedPort) -> String {
+    match &port.info.port_type {
+        serialport::SerialPortType::UsbPort(usb) => match &usb.serial_number {
+            Some(serial) => format!("{} (ser={serial})", port.info.port_name),
+            None => port.info.port_name.clone(),
+        },
+        _ => port.info.port_name.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +367,122 @@ mod tests {
             resolve_port_arg(Some("/dev/ttyACM2".to_string())).unwrap(),
             Some("/dev/ttyACM2".to_string())
         );
+    }
+    #[test]
+    fn a_bridge_endpoint_is_as_selectable_as_a_cdc_one() {
+        // Port *type* is never a filter: gdb/monitor open the node, not the
+        // USB class. A CH340-style bridge (0x1a86:0x7523) is the case that
+        // used to be reported as "no serial devices found" (#1144).
+        let ports = [usb("/dev/ttyUSB0", Some("BRIDGE01"), PortHealth::Unknown)];
+        assert_eq!(
+            select_attached_port(None, &ports, "debug").unwrap(),
+            "/dev/ttyUSB0"
+        );
+    }
+
+    #[test]
+    fn multiple_ports_are_listed_with_their_usb_serials() {
+        let ports = [
+            usb(
+                "/dev/ttyACM1",
+                Some("8C:BF:EA:CF:87:B4"),
+                PortHealth::Unknown,
+            ),
+            usb("/dev/ttyUSB0", Some("BRIDGE01"), PortHealth::Unknown),
+        ];
+        let err = select_attached_port(None, &ports, "debug")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("/dev/ttyACM1 (ser=8C:BF:EA:CF:87:B4)"),
+            "{err}"
+        );
+        assert!(err.contains("/dev/ttyUSB0 (ser=BRIDGE01)"), "{err}");
+        assert!(err.contains("specify one with --port"), "{err}");
+    }
+
+    #[test]
+    fn explicit_port_is_refused_when_unhealthy_and_names_the_command() {
+        let phantom = PortHealth::Phantom {
+            problem_code: Some(45),
+            status: Some(0),
+        };
+        let ports = [usb("COM12", None, phantom)];
+        let err = select_attached_port(Some("COM12"), &ports, "debug")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("refusing to debug COM12"), "{err}");
+        assert!(err.contains("endpoint health is"), "{err}");
+        // A healthy explicit port passes straight through.
+        let healthy = [usb("COM3", None, PortHealth::Unknown)];
+        assert_eq!(
+            select_attached_port(Some("COM3"), &healthy, "monitor").unwrap(),
+            "COM3"
+        );
+    }
+
+    #[test]
+    fn one_healthy_endpoint_is_selected_among_unhealthy_records() {
+        let phantom = PortHealth::Phantom {
+            problem_code: None,
+            status: None,
+        };
+        let ports = [
+            usb("COM9", Some("GHOST"), phantom),
+            usb("COM3", Some("LIVE"), PortHealth::Unknown),
+        ];
+        assert_eq!(
+            select_attached_port(None, &ports, "monitor").unwrap(),
+            "COM3"
+        );
+    }
+
+    fn uart(name: &str) -> DetectedPort {
+        DetectedPort::unknown(serialport::SerialPortInfo {
+            port_name: name.to_string(),
+            port_type: serialport::SerialPortType::Unknown,
+        })
+    }
+
+    #[test]
+    fn motherboard_uarts_never_make_the_selection_ambiguous() {
+        // Every Linux host with a southbridge UART enumerates /dev/ttyS0..3.
+        // Measured 2026-12-01 on the steward host: they were counted as
+        // candidates and made auto-selection impossible with one board
+        // attached.
+        let ports = [
+            uart("/dev/ttyS0"),
+            uart("/dev/ttyS1"),
+            uart("/dev/ttyS2"),
+            uart("/dev/ttyS3"),
+            usb(
+                "/dev/ttyACM1",
+                Some("8C:BF:EA:CF:87:B4"),
+                PortHealth::Unknown,
+            ),
+        ];
+        assert_eq!(
+            select_attached_port(None, &ports, "debug").unwrap(),
+            "/dev/ttyACM1"
+        );
+    }
+
+    #[test]
+    fn only_non_usb_ports_says_so() {
+        let ports = [uart("/dev/ttyS0"), uart("/dev/ttyS1")];
+        let err = select_attached_port(None, &ports, "monitor")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("/dev/ttyS0 (not a USB endpoint)"), "{err}");
+        assert!(err.contains("no selectable serial ports"), "{err}");
+    }
+
+    #[test]
+    fn empty_enumeration_names_the_override() {
+        let err = select_attached_port(None, &[], "debug")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no serial ports detected"), "{err}");
+        assert!(err.contains("--port"), "{err}");
     }
 }
