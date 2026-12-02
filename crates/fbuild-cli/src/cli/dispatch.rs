@@ -23,7 +23,10 @@ use super::debug::run_debug;
 use super::deploy::{run_deploy, run_monitor, run_test_emu};
 use super::device::run_device;
 use super::doctor::run_doctor;
-use super::fqbn_cmd::{FqbnInstall, FqbnQuery, run as run_fqbn, run_install as run_fqbn_install};
+use super::fqbn_cmd::{
+    CompileQuery, FqbnInstall, FqbnQuery, run as run_fqbn, run_install as run_fqbn_install,
+    run_sources as run_fqbn_sources,
+};
 use super::graph_cmd::run_bloat_graph;
 use super::ide::{run_ide, run_ide_select};
 use super::libraries::run_libraries;
@@ -705,6 +708,11 @@ pub async fn async_main() {
             package_index,
             recipe,
             prop,
+            compile,
+            object,
+            include,
+            run,
+            sources,
         }) => {
             if install {
                 let index = package_index.as_deref().unwrap_or_default();
@@ -725,7 +733,16 @@ pub async fn async_main() {
                 recipe: recipe.as_deref(),
                 props: &prop,
             };
-            std::process::exit(run_fqbn(&query));
+            if sources {
+                std::process::exit(run_fqbn_sources(&query));
+            }
+            let plan = compile.as_deref().map(|source| CompileQuery {
+                source,
+                object: object.as_deref().unwrap_or_default(),
+                includes: &include,
+                run,
+            });
+            std::process::exit(run_fqbn(&query, plan.as_ref()));
         }
         Some(Commands::Lnk { action }) => run_lnk(action, &top_level_project_dir).await,
         Some(Commands::Buildfs(args)) => {

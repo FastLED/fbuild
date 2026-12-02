@@ -374,7 +374,7 @@ not reset, closed or flashed.
 | `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
-| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names. See [`fbuild fqbn`](#fbuild-fqbn) below. |
+| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--compile <file> --object <file> [--run] [--include <dir>]]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, or compiling one translation unit through the package's own recipe. See [`fbuild fqbn`](#fbuild-fqbn) below. |
 | `fbuild libraries [project_dir] [-e <env>]` | Open the daemon-served, read-only Library Manager web page for this project/environment's declared `lib_deps`. See [`fbuild libraries`](#fbuild-libraries) below. |
 | `fbuild clang-tidy` | Run clang-tidy against project sources. |
 | `fbuild iwyu` | Run include-what-you-use analysis. |
@@ -807,9 +807,42 @@ Three rules, all stated as refusals rather than guesses:
 A recipe that cannot expand is reported in-band as `recipe_error=` beside a
 successful resolution, like `orchestrator_error=`/`toolchain_error=`.
 
-This still does not build: nothing runs the command, the contents of
-`{includes}` and the source ordering remain the builder's job, and
-`fbuild build --fqbn` is the remaining cell.
+#### Compiling one translation unit
+
+`--compile <file> --object <file>` plans the compile of one `.c`/`.cpp`/`.S`
+file through the recipe that file's extension names, and prints it: the recipe
+key, the source, the object, every `-I` directory, and the expanded command.
+`--run` executes it and adds `compile_exit=` plus `compile_object_bytes=`; the
+process exit code then reports the compiler's verdict (1 on a failed compile,
+0 when the object is non-empty).
+
+```bash
+fbuild fqbn arduino:avr:uno --compile ./Blink.cpp --object ./build/Blink.cpp.o \
+  --prop runtime.ide.version=10607 --run
+```
+
+What is **derived**, not guessed, because the package tree is now in hand:
+`build.arch` (the package architecture, uppercased — Arduino's definition),
+`build.core.path` (`cores/<build.core>`), `build.variant.path`
+(`variants/<build.variant>`, when the board declares one), `build.path` (the
+object's directory), `source_file`, `object_file`, and `includes` — the core
+directory, the board's variant, the source's own directory, then every
+`--include`. Each include is written `-I"<path>"` with the recipe grammar's
+quoting, so a path with a space survives as one argument.
+
+`runtime.ide.version` is **not** derived: it is the Arduino IDE's version and
+fbuild is not that IDE, so it stays a `--prop` and a recipe that names it fails
+naming the reference. A `--include` that does not exist, a source that does
+not exist, a declared-but-missing core/variant directory, and a `--prop` that
+collides with a derived value are all refused by name.
+
+`--sources` lists the package core library's compilable sources (`cores/<build.core>`,
+recursive, sorted, one path per line) — the source set a full build feeds to
+the same recipes. A sketch (`.ino`) is refused with the stage it needs: Arduino
+preprocesses a sketch into a `.cpp` (`#include <Arduino.h>` plus prototypes)
+before any `recipe.*.o.pattern` applies, and fbuild does not model that stage
+yet. Linking, library discovery and `fbuild build --fqbn` remain the open
+cells.
 
 ## Batch And CI Commands
 

@@ -11,7 +11,10 @@ use std::path::Path;
 use fbuild_core::path::NormalizedPath;
 use tempfile::TempDir;
 
-use super::{FqbnQuery, conventional_data_dirs, resolve_and_render, run};
+use super::{
+    CompileQuery, FqbnQuery, conventional_data_dirs, prepare, resolve_and_render, run,
+    sources_and_render,
+};
 
 const MENU_BOARDS: &str = "\
 demo.name=Demo Board
@@ -363,7 +366,7 @@ fn run_reports_success_and_failure_as_exit_codes() {
         recipe: None,
         props: &[],
     };
-    assert_eq!(run(&ok), 0, "a resolved FQBN exits 0");
+    assert_eq!(run(&ok, None), 0, "a resolved FQBN exits 0");
 
     let bad = FqbnQuery {
         raw: "Demo:dummy:nosuchboard",
@@ -373,7 +376,7 @@ fn run_reports_success_and_failure_as_exit_codes() {
         recipe: None,
         props: &[],
     };
-    assert_eq!(run(&bad), 1, "an unresolved FQBN exits 1");
+    assert_eq!(run(&bad, None), 1, "an unresolved FQBN exits 1");
 }
 
 /// A core-named MCU claims no orchestrator: the query still succeeds and lists
@@ -662,4 +665,138 @@ fn a_recipe_that_cannot_expand_is_reported_in_band() {
     assert!(text.contains("recipe_error="), "{text}");
     assert!(text.contains("source_file"), "{text}");
     assert!(text.contains("orchestrator=atmelavr"), "{text}");
+}
+
+/// A core library plus the board's variant directory, as an installed package
+/// has them, and one sketch `.cpp` beside the data dir.
+fn compile_fixture(fixture: &Fixture) -> (NormalizedPath, NormalizedPath) {
+    let package = fixture
+        .root()
+        .join("packages")
+        .join("Demo")
+        .join("hardware")
+        .join("dummy")
+        .join("1.2.3");
+    let core = package.join("cores").join("arduino");
+    fs::create_dir_all(core.as_path()).expect("core dir");
+    fs::write(core.join("wiring.c").as_path(), "int wiring;\n").expect("core source");
+    fs::write(core.join("Print.h").as_path(), "#pragma once\n").expect("core header");
+    let variant = package.join("variants").join("DEMO_BOARD");
+    fs::create_dir_all(variant.as_path()).expect("variant dir");
+    let sketch = fixture.root().join("sketch");
+    fs::create_dir_all(sketch.as_path()).expect("sketch dir");
+    fs::write(sketch.join("Blink.cpp").as_path(), "int blink;\n").expect("sketch source");
+    (core, sketch)
+}
+
+#[test]
+fn compile_plan_is_printed_with_the_derived_properties() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    fixture.gcc_tool("7-2017q4");
+    let (core, sketch) = compile_fixture(&fixture);
+    // The demo platform declares only `recipe.c.o.pattern`, so the unit is a
+    // C source: the extension is what selects the recipe.
+    let source = core.join("wiring.c");
+    let object = sketch.join("build").join("wiring.c.o");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: None,
+        props: &[],
+    };
+    let source_text = source.display_slash();
+    let object_text = object.display_slash();
+    let plan = CompileQuery {
+        source: &source_text,
+        object: &object_text,
+        includes: &[],
+        run: false,
+    };
+    let prepared = prepare(&query, Some(&plan)).expect("prepared");
+    assert_eq!(prepared.exit, 0, "{}", prepared.text);
+    let text = prepared.text;
+    assert!(text.contains("compile_recipe=recipe.c.o.pattern"), "{text}");
+    assert!(
+        text.contains(&format!("compile_source={}", source.display_slash())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("compile_include.0={}", core.display_slash())),
+        "{text}"
+    );
+    // The command is the package's own recipe, expanded for this board.
+    assert!(text.contains("compile_command="), "{text}");
+}
+
+#[test]
+fn a_sketch_refusal_is_in_band_and_exits_one() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    fixture.gcc_tool("7-2017q4");
+    let (_core, sketch) = compile_fixture(&fixture);
+    let source = sketch.join("Blink.ino");
+    fs::write(source.as_path(), "void setup() {}\n").expect("sketch");
+    let object = sketch.join("build").join("Blink.ino.cpp.o");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: None,
+        props: &[],
+    };
+    let source_text = source.display_slash();
+    let object_text = object.display_slash();
+    let plan = CompileQuery {
+        source: &source_text,
+        object: &object_text,
+        includes: &[],
+        run: false,
+    };
+    let prepared = prepare(&query, Some(&plan)).expect("a refusal is in-band");
+    assert_eq!(prepared.exit, 1, "{}", prepared.text);
+    assert!(
+        prepared.text.contains("compile_error="),
+        "{}",
+        prepared.text
+    );
+    assert!(
+        prepared.text.contains("preprocessed"),
+        "the refusal names the stage: {}",
+        prepared.text
+    );
+    // The resolution is still printed: the properties remain the answer.
+    assert!(
+        prepared.text.contains("fqbn=Demo:dummy:demo"),
+        "{}",
+        prepared.text
+    );
+}
+
+#[test]
+fn sources_lists_the_core_library() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    fixture.gcc_tool("7-2017q4");
+    let (core, _sketch) = compile_fixture(&fixture);
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: None,
+        props: &[],
+    };
+    let text = sources_and_render(&query).expect("sources");
+    assert_eq!(
+        text.trim(),
+        core.join("wiring.c").display_slash(),
+        "headers are not sources: {text}"
+    );
 }
