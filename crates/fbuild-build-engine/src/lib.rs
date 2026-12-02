@@ -25,6 +25,7 @@ pub mod elf_size;
 pub mod flag_overlay;
 pub mod fqbn;
 pub mod fqbn_install;
+pub mod fqbn_recipe;
 pub mod fqbn_toolchain;
 pub mod framework_core_cache;
 pub mod framework_libs;

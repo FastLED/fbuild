@@ -703,6 +703,8 @@ pub async fn async_main() {
             json,
             install,
             package_index,
+            recipe,
+            prop,
         }) => {
             if install {
                 let index = package_index.as_deref().unwrap_or_default();
@@ -720,6 +722,8 @@ pub async fn async_main() {
                 version: version.as_deref(),
                 data_dir: arduino_data_dir.as_deref(),
                 json,
+                recipe: recipe.as_deref(),
+                props: &prop,
             };
             std::process::exit(run_fqbn(&query));
         }

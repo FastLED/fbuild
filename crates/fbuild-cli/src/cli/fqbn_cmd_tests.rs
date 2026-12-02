@@ -132,6 +132,8 @@ impl Fixture {
             version,
             data_dir: Some(data_dir.as_str()),
             json,
+            recipe: None,
+            props: &[],
         };
         resolve_and_render(&query).expect("resolution")
     }
@@ -199,6 +201,8 @@ fn an_unknown_menu_option_names_the_available_ones() {
         version: Some("1.2.3"),
         data_dir: Some(data_dir.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let error = resolve_and_render(&query).expect_err("unknown option must fail");
     assert!(error.contains("has no option `turbo`"), "{error}");
@@ -230,6 +234,8 @@ fn several_installed_versions_are_refused_without_one_named() {
         version: None,
         data_dir: Some(data_dir.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let error = resolve_and_render(&query).expect_err("ambiguous version must fail");
     assert!(error.contains("pass the version explicitly"), "{error}");
@@ -243,6 +249,8 @@ fn several_installed_versions_are_refused_without_one_named() {
         version: Some("1.3.0"),
         data_dir: Some(data_dir.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let text = resolve_and_render(&pinned).expect("explicit version resolves");
     assert!(text.contains("package_version=1.3.0"), "{text}");
@@ -258,6 +266,8 @@ fn a_missing_board_is_named() {
         version: Some("1.2.3"),
         data_dir: Some(data_dir.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let error = resolve_and_render(&query).expect_err("unknown board must fail");
     assert!(error.contains("board `nosuchboard`"), "{error}");
@@ -273,6 +283,8 @@ fn a_malformed_fqbn_names_the_input() {
         version: None,
         data_dir: Some(data_dir.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let error = resolve_and_render(&query).expect_err("malformed FQBN must fail");
     assert!(error.contains("Demo:dummy"), "{error}");
@@ -287,6 +299,8 @@ fn a_missing_data_dir_says_where_fbuild_looked() {
         version: None,
         data_dir: Some(missing.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let error = resolve_and_render(&query).expect_err("missing data dir must fail");
     assert!(error.contains(&missing), "{error}");
@@ -328,6 +342,8 @@ fn an_explicit_data_dir_wins_even_when_it_does_not_exist() {
         version: None,
         data_dir: Some(missing.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     let error = resolve_and_render(&query).expect_err("missing data dir must fail");
     assert!(error.contains(&missing), "{error}");
@@ -344,6 +360,8 @@ fn run_reports_success_and_failure_as_exit_codes() {
         version: Some("1.2.3"),
         data_dir: Some(data_dir.as_str()),
         json: true,
+        recipe: None,
+        props: &[],
     };
     assert_eq!(run(&ok), 0, "a resolved FQBN exits 0");
 
@@ -352,6 +370,8 @@ fn run_reports_success_and_failure_as_exit_codes() {
         version: Some("1.2.3"),
         data_dir: Some(data_dir.as_str()),
         json: false,
+        recipe: None,
+        props: &[],
     };
     assert_eq!(run(&bad), 1, "an unresolved FQBN exits 1");
 }
@@ -545,4 +565,101 @@ fn install_render_reports_state_and_destination() {
         "got: {text}"
     );
     assert!(text.contains("bytes=111"), "got: {text}");
+}
+
+#[test]
+fn recipe_output_prints_the_expanded_command() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let cc = fixture.gcc_tool("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let props = vec!["source_file=/w/Blink.c".to_string()];
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: Some("recipe.c.o.pattern"),
+        props: &props,
+    };
+    let text = resolve_and_render(&query).expect("resolution");
+    assert!(text.contains("recipe=recipe.c.o.pattern"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "command=\"{}\" -c \"/w/Blink.c\"",
+            cc.display_slash()
+        )),
+        "{text}"
+    );
+    // The properties are still the answer, so they are still printed.
+    assert!(text.contains("orchestrator=atmelavr"), "{text}");
+}
+
+#[test]
+fn recipe_json_carries_the_argv() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    let cc = fixture.gcc_tool("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: true,
+        recipe: Some("recipe.c.o.pattern"),
+        props: &["source_file=/w/Blink.c".to_string()],
+    };
+    let text = resolve_and_render(&query).expect("resolution");
+    let document: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let argv = document["recipe"]["argv"]
+        .as_array()
+        .expect("argv must be an array");
+    assert_eq!(argv[0].as_str(), Some(cc.display_slash().as_str()));
+    assert_eq!(argv[1].as_str(), Some("-c"));
+    assert_eq!(argv[2].as_str(), Some("/w/Blink.c"));
+    assert_eq!(
+        document["recipe"]["key"].as_str(),
+        Some("recipe.c.o.pattern")
+    );
+}
+
+#[test]
+fn a_malformed_prop_is_a_caller_error() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    fixture.gcc_tool("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: Some("recipe.c.o.pattern"),
+        props: &["source_file".to_string()],
+    };
+    let error = resolve_and_render(&query).expect_err("malformed prop must fail");
+    assert!(
+        error.contains("--prop `source_file` is not `key=value`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_recipe_that_cannot_expand_is_reported_in_band() {
+    let fixture = Fixture::new();
+    fixture.package("1.2.3");
+    fixture.gcc_tool("1.2.3");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: Some("recipe.c.o.pattern"),
+        props: &[],
+    };
+    let text = resolve_and_render(&query).expect("the query itself still succeeds");
+    assert!(text.contains("recipe_error="), "{text}");
+    assert!(text.contains("source_file"), "{text}");
+    assert!(text.contains("orchestrator=atmelavr"), "{text}");
 }

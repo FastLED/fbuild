@@ -814,6 +814,15 @@ pub enum Commands {
         /// Local Arduino `package_<vendor>_index.json` to install from
         #[arg(long, value_name = "FILE", requires = "install")]
         package_index: Option<String>,
+        /// Expand this `platform.txt` build recipe (`recipe.c.o.pattern`, …)
+        /// into the command it names, for this board, without executing it
+        #[arg(long, value_name = "KEY")]
+        recipe: Option<String>,
+        /// Builder-supplied recipe property, `key=value` (e.g.
+        /// `--prop source_file=/w/Blink.c --prop build.arch=AVR`); repeatable.
+        /// A name the package already defines is refused, never overridden.
+        #[arg(long = "prop", value_name = "KEY=VALUE")]
+        prop: Vec<String>,
     },
     /// Diagnostic: drive the LDF-style library-selection resolver and print
     /// the selected library set. Useful for debugging FastLED/fbuild#202 /

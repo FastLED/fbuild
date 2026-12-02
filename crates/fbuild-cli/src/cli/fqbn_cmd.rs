@@ -24,6 +24,7 @@
 
 use fbuild_build::fqbn::{Fqbn, ResolvedFqbn, resolve as resolve_fqbn};
 use fbuild_build::fqbn_install;
+use fbuild_build::fqbn_recipe::{BuildRecipe, expand_recipe};
 use fbuild_build::fqbn_toolchain::{FqbnToolchain, resolve_toolchain};
 use fbuild_core::path::NormalizedPath;
 use serde_json::json;
@@ -38,6 +39,10 @@ pub struct FqbnQuery<'a> {
     pub data_dir: Option<&'a str>,
     /// Emit one JSON document instead of `key=value` lines.
     pub json: bool,
+    /// Expand this `platform.txt` recipe (`recipe.c.o.pattern`, …).
+    pub recipe: Option<&'a str>,
+    /// Builder-supplied recipe properties, `key=value` (`source_file`, …).
+    pub props: &'a [String],
 }
 
 /// Entry point. Returns a process exit code: 0 resolved, 1 not.
@@ -135,16 +140,60 @@ pub fn resolve_and_render(query: &FqbnQuery<'_>) -> Result<String, String> {
     }
     let resolved = resolve_fqbn(data_dir.as_path(), &fqbn, query.version)
         .map_err(|error| error.to_string())?;
+    let props = parse_builder_props(query.props)?;
     Ok(if query.json {
-        render_json(&resolved, &data_dir)
+        render_json(&resolved, &data_dir, query.recipe, &props)
     } else {
-        render_text(&resolved, &data_dir)
+        render_text(&resolved, &data_dir, query.recipe, &props)
     })
+}
+
+/// `--prop key=value` pairs, in the order given.
+///
+/// A malformed pair is a caller error (exit 1) rather than an in-band report:
+/// a property the caller meant to pass but misspelled would otherwise expand
+/// into a command that silently omits it.
+fn parse_builder_props(
+    raw: &[String],
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut props = std::collections::HashMap::new();
+    for pair in raw {
+        let Some((name, value)) = pair.split_once('=') else {
+            return Err(format!(
+                "--prop `{pair}` is not `key=value`; pass e.g. --prop source_file=/w/Blink.c"
+            ));
+        };
+        if name.trim().is_empty() {
+            return Err(format!(
+                "--prop `{pair}` has an empty property name; pass e.g. --prop source_file=…"
+            ));
+        }
+        props.insert(name.trim().to_string(), value.trim().to_string());
+    }
+    Ok(props)
+}
+
+/// Expand the requested recipe, or say why it cannot be expanded. In-band for
+/// the same reason as the orchestrator and toolchain: the properties remain
+/// the answer to the query.
+fn recipe_of(
+    resolved: &ResolvedFqbn,
+    data_dir: &NormalizedPath,
+    key: Option<&str>,
+    props: &std::collections::HashMap<String, String>,
+) -> Option<Result<BuildRecipe, String>> {
+    let key = key?;
+    Some(expand_recipe(data_dir.as_path(), resolved, key, props).map_err(|error| error.to_string()))
 }
 
 /// The resolution as `key=value` lines: identity first, then the two property
 /// maps under `board.` / `platform.`, each sorted by key.
-fn render_text(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
+fn render_text(
+    resolved: &ResolvedFqbn,
+    data_dir: &NormalizedPath,
+    recipe_key: Option<&str>,
+    props: &std::collections::HashMap<String, String>,
+) -> String {
     let mut out = String::new();
     push_pair(&mut out, "fqbn", &resolved.fqbn.canonical());
     push_pair(
@@ -166,6 +215,14 @@ fn render_text(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
             push_pair(&mut out, "compiler", &toolchain.cc.display_slash());
         }
         Err(reason) => push_pair(&mut out, "toolchain_error", &reason),
+    }
+    match recipe_of(resolved, data_dir, recipe_key, props) {
+        Some(Ok(recipe)) => {
+            push_pair(&mut out, "recipe", &recipe.key);
+            push_pair(&mut out, "command", &recipe.command);
+        }
+        Some(Err(reason)) => push_pair(&mut out, "recipe_error", &reason),
+        None => {}
     }
     out.push_str("# board properties (boards.txt, with the FQBN's menus applied)\n");
     push_sorted(&mut out, "board.", &resolved.board_props);
@@ -222,6 +279,20 @@ fn toolchain_json(toolchain: &FqbnToolchain) -> serde_json::Value {
     })
 }
 
+fn recipe_json(recipe: &BuildRecipe) -> serde_json::Value {
+    json!({
+        "key": recipe.key,
+        "template": recipe.template,
+        "command": recipe.command,
+        "argv": recipe.argv,
+        "tools": recipe
+            .tools
+            .iter()
+            .map(|tool| tool.label())
+            .collect::<Vec<String>>(),
+    })
+}
+
 fn push_pair(out: &mut String, key: &str, value: &str) {
     out.push_str(key);
     out.push('=');
@@ -240,7 +311,12 @@ fn push_sorted(out: &mut String, prefix: &str, props: &std::collections::HashMap
 /// The same resolution as one JSON document. `board_properties` is what the
 /// native orchestrators consume; `platform_properties` keeps `{…}` references
 /// unexpanded, because recipe evaluation is a separate decision.
-fn render_json(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
+fn render_json(
+    resolved: &ResolvedFqbn,
+    data_dir: &NormalizedPath,
+    recipe_key: Option<&str>,
+    props: &std::collections::HashMap<String, String>,
+) -> String {
     let (orchestrator, orchestrator_error) = match orchestrator_name(resolved) {
         Ok(name) => (Some(name), None),
         Err(reason) => (None, Some(reason)),
@@ -248,6 +324,11 @@ fn render_json(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
     let (toolchain, toolchain_error) = match toolchain_of(resolved, data_dir) {
         Ok(found) => (toolchain_json(&found), None),
         Err(reason) => (serde_json::Value::Null, Some(reason)),
+    };
+    let (recipe, recipe_error) = match recipe_of(resolved, data_dir, recipe_key, props) {
+        Some(Ok(expanded)) => (recipe_json(&expanded), None),
+        Some(Err(reason)) => (serde_json::Value::Null, Some(reason)),
+        None => (serde_json::Value::Null, None),
     };
     let document = json!({
         "fqbn": resolved.fqbn.canonical(),
@@ -260,6 +341,8 @@ fn render_json(resolved: &ResolvedFqbn, data_dir: &NormalizedPath) -> String {
         "orchestrator_error": orchestrator_error,
         "toolchain": toolchain,
         "toolchain_error": toolchain_error,
+        "recipe": recipe,
+        "recipe_error": recipe_error,
         "board_properties": resolved.board_props,
         "platform_properties": resolved.platform_props,
     });
