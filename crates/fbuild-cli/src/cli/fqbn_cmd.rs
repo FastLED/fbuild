@@ -23,6 +23,9 @@
 //! ```
 
 use fbuild_build::fqbn::{Fqbn, ResolvedFqbn, resolve as resolve_fqbn};
+use fbuild_build::fqbn_compile::{
+    CompileOutcome, CompileUnit, UnitRequest, compile as compile_unit, core_sources, plan_unit,
+};
 use fbuild_build::fqbn_install;
 use fbuild_build::fqbn_recipe::{BuildRecipe, expand_recipe};
 use fbuild_build::fqbn_toolchain::{FqbnToolchain, resolve_toolchain};
@@ -45,18 +48,44 @@ pub struct FqbnQuery<'a> {
     pub props: &'a [String],
 }
 
-/// Entry point. Returns a process exit code: 0 resolved, 1 not.
-pub fn run(query: &FqbnQuery<'_>) -> i32 {
-    match resolve_and_render(query) {
-        Ok(text) => {
-            print!("{text}");
-            0
+/// One `--compile` request: a translation unit to plan, and optionally run.
+pub struct CompileQuery<'a> {
+    /// The translation unit (`.c`, `.cpp`, `.S`).
+    pub source: &'a str,
+    /// The object file the recipe writes; its directory is `build.path`.
+    pub object: &'a str,
+    /// Extra `-I` directories, after the package's own.
+    pub includes: &'a [String],
+    /// Execute the planned command instead of only printing it.
+    pub run: bool,
+}
+
+/// Entry point. Returns a process exit code: 0 resolved (and, with
+/// `--compile --run`, compiled), 1 otherwise.
+pub fn run(query: &FqbnQuery<'_>, compile: Option<&CompileQuery<'_>>) -> i32 {
+    match prepare(query, compile) {
+        Ok(prepared) => {
+            print!("{}", prepared.text);
+            prepared.exit
         }
         Err(message) => {
             eprintln!("fqbn: {message}");
             1
         }
     }
+}
+
+/// A rendered report plus the exit code its content implies.
+struct Prepared {
+    text: String,
+    exit: i32,
+}
+
+/// A `--compile` request resolved into the unit that would run, and what
+/// happened when `--run` asked for it.
+struct Compiled {
+    unit: CompileUnit,
+    outcome: Option<CompileOutcome>,
 }
 
 /// One `fbuild fqbn --install --package-index <file>` invocation.
@@ -128,7 +157,19 @@ pub async fn install_and_render(request: &FqbnInstall<'_>) -> Result<String, Str
 }
 
 /// Resolve and format in one step: no printing, no exiting, so it is testable.
+///
+/// Test-facing only: the binary goes through [`prepare`] so a compile request
+/// shares one render.
+#[cfg(test)]
 pub fn resolve_and_render(query: &FqbnQuery<'_>) -> Result<String, String> {
+    prepare(query, None).map(|prepared| prepared.text)
+}
+
+/// Resolve, plan the requested compile, and run it when asked. The compile
+/// section is **in-band** (`compile_error=`) because the resolution is still
+/// the answer to the query; only the exit code reports that the request — not
+/// the resolution — failed.
+fn prepare(query: &FqbnQuery<'_>, compile: Option<&CompileQuery<'_>>) -> Result<Prepared, String> {
     let fqbn = Fqbn::parse(query.raw).map_err(|error| error.to_string())?;
     let data_dir = arduino_data_dir(query.data_dir)?;
     if !data_dir.as_path().is_dir() {
@@ -141,11 +182,94 @@ pub fn resolve_and_render(query: &FqbnQuery<'_>) -> Result<String, String> {
     let resolved = resolve_fqbn(data_dir.as_path(), &fqbn, query.version)
         .map_err(|error| error.to_string())?;
     let props = parse_builder_props(query.props)?;
-    Ok(if query.json {
-        render_json(&resolved, &data_dir, query.recipe, &props)
+    let compiled = compile.map(|request| plan_compile(&resolved, &data_dir, request, &props));
+    let exit = match &compiled {
+        None => 0,
+        Some(Err(_)) => 1,
+        Some(Ok(compiled)) => match &compiled.outcome {
+            Some(outcome) if !outcome.success() => 1,
+            _ => 0,
+        },
+    };
+    let text = if query.json {
+        render_json(&resolved, &data_dir, query.recipe, &props, &compiled)
     } else {
-        render_text(&resolved, &data_dir, query.recipe, &props)
-    })
+        render_text(&resolved, &data_dir, query.recipe, &props, &compiled)
+    };
+    Ok(Prepared { text, exit })
+}
+
+/// Plan one compile, and run it when the caller asked.
+///
+/// The derived builder properties (`build.arch`, `build.core.path`,
+/// `build.variant.path`, `build.path`, `source_file`, `object_file`,
+/// `includes`) come from [`plan_unit`]; the caller's `--prop` values supply
+/// what only a build knows (`runtime.ide.version`), and a collision is refused
+/// there, not resolved here.
+fn plan_compile(
+    resolved: &ResolvedFqbn,
+    data_dir: &NormalizedPath,
+    request: &CompileQuery<'_>,
+    props: &std::collections::HashMap<String, String>,
+) -> Result<Compiled, String> {
+    let includes: Vec<NormalizedPath> = request
+        .includes
+        .iter()
+        .map(|dir| NormalizedPath::from(dir.as_str()))
+        .collect();
+    let unit = plan_unit(
+        data_dir.as_path(),
+        resolved,
+        &UnitRequest {
+            source: std::path::Path::new(request.source),
+            object: std::path::Path::new(request.object),
+            extra_includes: &includes,
+            caller_props: props,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let outcome = if request.run {
+        Some(compile_unit(&unit).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    Ok(Compiled { unit, outcome })
+}
+
+/// List the package core library's compilable sources — the source set a
+/// build feeds to `recipe.*.o.pattern`.
+pub fn sources_and_render(query: &FqbnQuery<'_>) -> Result<String, String> {
+    let fqbn = Fqbn::parse(query.raw).map_err(|error| error.to_string())?;
+    let data_dir = arduino_data_dir(query.data_dir)?;
+    let resolved = resolve_fqbn(data_dir.as_path(), &fqbn, query.version)
+        .map_err(|error| error.to_string())?;
+    let sources = core_sources(&resolved).map_err(|error| error.to_string())?;
+    let paths: Vec<String> = sources.iter().map(NormalizedPath::display_slash).collect();
+    if query.json {
+        let document = json!({ "fqbn": resolved.fqbn.canonical(), "sources": paths });
+        let mut text =
+            serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?;
+        text.push('\n');
+        return Ok(text);
+    }
+    Ok(paths
+        .iter()
+        .map(|path| format!("{path}\n"))
+        .collect::<String>())
+}
+
+/// Entry point for `--sources`.
+pub fn run_sources(query: &FqbnQuery<'_>) -> i32 {
+    match sources_and_render(query) {
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
+        Err(message) => {
+            eprintln!("fqbn sources: {message}");
+            1
+        }
+    }
 }
 
 /// `--prop key=value` pairs, in the order given.
@@ -193,6 +317,7 @@ fn render_text(
     data_dir: &NormalizedPath,
     recipe_key: Option<&str>,
     props: &std::collections::HashMap<String, String>,
+    compiled: &Option<Result<Compiled, String>>,
 ) -> String {
     let mut out = String::new();
     push_pair(&mut out, "fqbn", &resolved.fqbn.canonical());
@@ -224,6 +349,7 @@ fn render_text(
         Some(Err(reason)) => push_pair(&mut out, "recipe_error", &reason),
         None => {}
     }
+    push_compile_text(&mut out, compiled);
     out.push_str("# board properties (boards.txt, with the FQBN's menus applied)\n");
     push_sorted(&mut out, "board.", &resolved.board_props);
     out.push_str("# platform properties (platform.txt, verbatim)\n");
@@ -293,6 +419,76 @@ fn recipe_json(recipe: &BuildRecipe) -> serde_json::Value {
     })
 }
 
+/// The compile section of the text report: the plan, then what ran.
+fn push_compile_text(out: &mut String, compiled: &Option<Result<Compiled, String>>) {
+    let Some(result) = compiled else {
+        return;
+    };
+    let compiled = match result {
+        Ok(compiled) => compiled,
+        Err(reason) => {
+            push_pair(out, "compile_error", reason);
+            return;
+        }
+    };
+    push_pair(out, "compile_source", &compiled.unit.source.display_slash());
+    push_pair(out, "compile_object", &compiled.unit.object.display_slash());
+    push_pair(out, "compile_recipe", &compiled.unit.recipe.key);
+    for (index, dir) in compiled.unit.include_dirs.iter().enumerate() {
+        push_pair(
+            out,
+            &format!("compile_include.{index}"),
+            &dir.display_slash(),
+        );
+    }
+    push_pair(out, "compile_command", &compiled.unit.recipe.command);
+    let Some(outcome) = &compiled.outcome else {
+        return;
+    };
+    push_pair(out, "compile_exit", &outcome.exit_code.to_string());
+    push_pair(
+        out,
+        "compile_object_bytes",
+        &outcome.object_bytes.to_string(),
+    );
+    if !outcome.success() && !outcome.stderr.trim().is_empty() {
+        out.push_str("# compiler stderr\n");
+        out.push_str(outcome.stderr.trim_end());
+        out.push('\n');
+    }
+}
+
+fn compile_json(unit: &CompileUnit) -> serde_json::Value {
+    json!({
+        "source": unit.source.display_slash(),
+        "object": unit.object.display_slash(),
+        "recipe": unit.recipe.key,
+        "includes": unit
+            .include_dirs
+            .iter()
+            .map(NormalizedPath::display_slash)
+            .collect::<Vec<String>>(),
+        "command": unit.recipe.command,
+        "argv": unit.recipe.argv,
+        "tools": unit
+            .recipe
+            .tools
+            .iter()
+            .map(|tool| tool.label())
+            .collect::<Vec<String>>(),
+    })
+}
+
+fn outcome_json(outcome: &CompileOutcome) -> serde_json::Value {
+    json!({
+        "label": outcome.label,
+        "exit_code": outcome.exit_code,
+        "object_bytes": outcome.object_bytes,
+        "success": outcome.success(),
+        "stderr": outcome.stderr,
+    })
+}
+
 fn push_pair(out: &mut String, key: &str, value: &str) {
     out.push_str(key);
     out.push('=');
@@ -316,6 +512,7 @@ fn render_json(
     data_dir: &NormalizedPath,
     recipe_key: Option<&str>,
     props: &std::collections::HashMap<String, String>,
+    compiled: &Option<Result<Compiled, String>>,
 ) -> String {
     let (orchestrator, orchestrator_error) = match orchestrator_name(resolved) {
         Ok(name) => (Some(name), None),
@@ -330,6 +527,15 @@ fn render_json(
         Some(Err(reason)) => (serde_json::Value::Null, Some(reason)),
         None => (serde_json::Value::Null, None),
     };
+    let (compile, compile_error, compile_result) = match compiled {
+        Some(Ok(compiled)) => (
+            compile_json(&compiled.unit),
+            None,
+            compiled.outcome.as_ref().map(outcome_json),
+        ),
+        Some(Err(reason)) => (serde_json::Value::Null, Some(reason.clone()), None),
+        None => (serde_json::Value::Null, None, None),
+    };
     let document = json!({
         "fqbn": resolved.fqbn.canonical(),
         "package": resolved.package.root().display_slash(),
@@ -343,6 +549,9 @@ fn render_json(
         "toolchain_error": toolchain_error,
         "recipe": recipe,
         "recipe_error": recipe_error,
+        "compile": compile,
+        "compile_error": compile_error,
+        "compile_result": compile_result,
         "board_properties": resolved.board_props,
         "platform_properties": resolved.platform_props,
     });

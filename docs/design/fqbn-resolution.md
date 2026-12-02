@@ -1,11 +1,14 @@
 # FQBN resolution as a native build input
 
 Status: **parser + resolver + CLI surface + orchestrator claim + toolchain
-mapping delivered** (FastLED/fbuild#1298) — parsing, installed-package
-resolution, normalized properties, `fbuild fqbn` as the query surface, the
-`build.mcu` → orchestrator claim rule, and the `compiler.path` → installed-tool
-expansion. Recipe evaluation, package installation and `fbuild build --fqbn`
-are follow-ups, listed at the end.
+mapping + package install + recipe expansion + one-unit compile delivered**
+(FastLED/fbuild#1298) — parsing, installed-package resolution, normalized
+properties, `fbuild fqbn` as the query surface, the `build.mcu` → orchestrator
+claim rule, the `compiler.path` → installed-tool expansion, index-verified
+package installs, `platform.txt` recipe expansion, and the builder's part of a
+compile: source→recipe mapping, the core source list, the derived builder
+properties, and the spawn. Linking, library discovery, sketch preprocessing and
+`fbuild build --fqbn` are follow-ups, listed at the end.
 
 ## Why
 
@@ -454,6 +457,64 @@ menus at all.
 - **No hooks.** `recipe.hooks.*` are executed, not expanded; that half of
   follow-up 4 still needs a decision (they run at defined points in the build).
 
+## Follow-up 4b: the builder (implemented)
+
+Follow-up 4a expanded a recipe and stopped at data. Something still has to make
+the decisions the Arduino builder makes around that command, and that is
+`crates/fbuild-build-engine/src/fqbn_compile.rs`:
+
+- **Which recipe a file needs**, from its extension: `.c` →
+  `recipe.c.o.pattern`, `.cpp`/`.cc`/`.cxx` → `recipe.cpp.o.pattern`, `.S` →
+  `recipe.S.o.pattern`. A `.ino` is refused naming the stage it is missing —
+  Arduino preprocesses a sketch into a `.cpp` (`#include <Arduino.h>` plus
+  prototypes) before a recipe applies, and fbuild does not model that yet. An
+  unknown extension is refused listing the ones that are known.
+- **Which sources a core has**: `cores/<build.core>` walked recursively and
+  sorted (`fbuild fqbn <FQBN> --sources`). A vendor core that keeps a helper in
+  a subdirectory is not silently short a translation unit.
+- **The builder-derived properties**, now that the package tree is in hand:
+  `build.arch` (the package's architecture, uppercased — Arduino's own
+  definition), `build.core.path` (`cores/<build.core>`), `build.variant.path`
+  (`variants/<build.variant>`, only when the board declares one), `build.path`
+  (the object's directory), `source_file`, `object_file`, and `includes`.
+  `includes` is the core directory, the board's variant, the source's own
+  directory, then every `--include`, each written `-I"<path>"` so the recipe
+  grammar's quoting keeps a spaced path as one argument.
+- **The spawn**, through `fbuild_core::subprocess` — the workspace's single
+  funnel — with the object's directory created first. Success is exit 0 **and**
+  a non-empty object: a compiler killed after opening its output can leave a
+  zero-byte object.
+
+`runtime.ide.version` stays the caller's (`--prop runtime.ide.version=10607`).
+It is the Arduino IDE's version, and fbuild is not that IDE; deriving it would
+be inventing a build input. A recipe that names it without it being passed
+fails naming the reference, exactly as in 4a.
+
+Every refusal names what is wrong and where: a source that does not exist, an
+`--include` directory that does not exist, a board with no `build.core`, a
+declared-but-missing variant directory, and a `--prop` that collides with a
+derived value.
+
+### Measured
+
+`fbuild fqbn arduino:avr:uno --compile <core source> --object <obj>
+--prop runtime.ide.version=10607 --run` against the real `arduino:avr@1.8.6`
+package installed from its published index: the recipe is `recipe.c.o.pattern`,
+the compiler is the package's own `avr-gcc` (`7.3.0-atmel3.6.1-arduino7`), the
+include list is core → variant → source directory, and the spawn produces an
+ELF32 object for *Atmel AVR 8-bit microcontroller*. The same run against
+`Seeeduino:mbed@2.9.3` produces an ELF32 ARM object with
+`arm-none-eabi-gcc@7-2017q4`.
+
+### Deliberately not done
+
+- **No linking, no library discovery.** `recipe.ar.pattern` / `recipe.c.combine.pattern`
+  and the `libraries/` scan are the next cells; this one stops at the object.
+- **No sketch preprocessing.** A `.ino` is refused rather than compiled as C++.
+- **No source ordering or build graph.** Units are independent; Arduino's
+  builder decides the order for its own reasons (it has no parallelism to
+  preserve).
+
 ## Open questions, answered for this cell
 
 - *User-facing surface?* `fbuild fqbn <fqbn> [--version V]
@@ -490,8 +551,10 @@ menus at all.
    in the caller-supplied index. Remaining: post-install hook execution and
    index discovery, both deliberately declined above.
 4. Recipe evaluation for categories the native orchestrators do not model
-   (post-link `recipe.objcopy.*`, `recipe.hooks.*`). **The expansion half is
-   delivered** ("Follow-up 4a", above): a recipe becomes an `argv` for the
-   board, with nothing unset invented and nothing executed. Remaining: the
-   builder that feeds `{includes}`/source lists and the decision on executing
-   `recipe.hooks.*`.
+   (post-link `recipe.objcopy.*`, `recipe.hooks.*`). **The expansion half and
+   the builder half are delivered** ("Follow-up 4a" and "Follow-up 4b",
+   above): a recipe becomes an `argv` for the board, the source→recipe mapping,
+   the core source list and the derived builder properties feed it, and one
+   translation unit compiles end to end against the real packages. Remaining:
+   linking (`recipe.ar.pattern`/`recipe.c.combine.pattern`), library discovery,
+   sketch preprocessing, and the decision on executing `recipe.hooks.*`.

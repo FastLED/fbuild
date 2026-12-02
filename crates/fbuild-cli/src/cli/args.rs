@@ -823,6 +823,26 @@ pub enum Commands {
         /// A name the package already defines is refused, never overridden.
         #[arg(long = "prop", value_name = "KEY=VALUE")]
         prop: Vec<String>,
+        /// Plan the compile of one translation unit (`.c`, `.cpp`, `.S`)
+        /// through the package's own `recipe.*.o.pattern`. The builder-derived
+        /// properties (`build.arch`, `build.core.path`, `build.variant.path`,
+        /// `build.path`, `includes`, the file pair) are derived, not guessed;
+        /// `--prop runtime.ide.version=…` supplies what only a build knows.
+        #[arg(long, value_name = "FILE")]
+        compile: Option<String>,
+        /// Object file the compile writes (required with --compile)
+        #[arg(long, value_name = "FILE", requires = "compile")]
+        object: Option<String>,
+        /// Extra include directory for --compile; repeatable
+        #[arg(long = "include", value_name = "DIR")]
+        include: Vec<String>,
+        /// Execute the planned compile instead of only printing it; the exit
+        /// code reports the compiler's verdict
+        #[arg(long, requires = "compile")]
+        run: bool,
+        /// List the package core library's compilable sources
+        #[arg(long)]
+        sources: bool,
     },
     /// Diagnostic: drive the LDF-style library-selection resolver and print
     /// the selected library set. Useful for debugging FastLED/fbuild#202 /
