@@ -247,7 +247,7 @@ Noise discipline: rungs 1–4 are silent (debug-level only). Reaching rung 5 pri
 |---|---|
 | Compiled-in discovery URLs | `https://fastled.github.io/fbuild/mirror/manifest.json`, `https://raw.githubusercontent.com/FastLED/fbuild/main/site/mirror/manifest.json` |
 | Primary `base_url` | `https://artifacts.fbuild.dev` (CNAME → current provider) |
-| Host allowlist | `artifacts.fbuild.dev`, `*.digitaloceanspaces.com`, `*.backblazeb2.com`, `*.s3.amazonaws.com`, `*.r2.cloudflarestorage.com`, `fastled.github.io`, `github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` |
+| Host allowlist | `artifacts.fbuild.dev`, `*.r2.dev`, `*.r2.cloudflarestorage.com`, `*.digitaloceanspaces.com`, `*.backblazeb2.com`, `*.s3.amazonaws.com`, `fastled.github.io`, `github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` |
 | URL construction | `base_url + "/" + key` (`asset.key` / `slices.<chip>.key`); absolute `url`/`urls[]` used only at rungs 4–5 |
 | Per-mirror attempt budget | 1 attempt; 5 s connect, 30 s stall; +3 Range retries above 64 MB |
 | Circuit breaker | 3 consecutive failures → skip for the process and 10 min daemon-wide |

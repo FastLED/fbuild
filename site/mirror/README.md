@@ -27,6 +27,10 @@ ETag, and a bare re-run keeps the version the shards already carry
 (FastLED/fbuild#1825).
 
 ```bash
-uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --credentials <spaces-credentials.json>
+uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --backend r2 --credentials ~/.config/cloudflare/agent.env
+uv run --no-project --with boto3 python ci/sync_artifact_backend.py verify \
+    --src-backend do-spaces --src-credentials ~/.config/do-spaces/credentials.json \
+    --dst-backend r2 --dst-credentials ~/.config/cloudflare/agent.env \
+    --manifest site/mirror/manifest.json
 uvx --from git+https://github.com/zackees/manifest.json manifest-validate site/mirror/manifest.json site/mirror/shards/*.json
 ```
