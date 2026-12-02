@@ -390,6 +390,70 @@ target=Seeeduino:dfu-util@0.10.0-arduino1 state=installed bytes=77184
 - **No index discovery or "latest" tracking.** A version is named or must be
   the only one the index offers, and the index file itself is the caller's.
 
+## Follow-up 4a: recipe expansion (implemented)
+
+Follow-up 4 is "recipe evaluation for categories the native orchestrators do not
+model". Its first half is a mapping, not an execution: turn the `platform.txt`
+template into the command it names. `fqbn_recipe::expand_recipe` does exactly
+that and stops there — `fbuild fqbn <FQBN> --recipe <key> --prop k=v` prints
+`recipe=`/`command=`, and `--json` adds `argv`.
+
+Three rules, each inherited rather than invented:
+
+- **Nothing unset is invented.** The property set is `platform.txt` overlaid
+  with the board's `boards.txt` record, plus whatever the caller passes.
+  Everything the Arduino builder derives itself — `build.arch`,
+  `runtime.ide.version`, `build.core.path`, `build.variant.path`,
+  `source_file`, `object_file`, `includes`, `build.path` — is a caller
+  property when a recipe names it, and an unset one is an error naming the
+  reference. Deriving `build.arch` from a `Platform` would be the second rule
+  for `mcu → Platform` this design already refused to add.
+- **A caller property never overrides the package.** `--prop build.mcu=…` on a
+  board that declares `build.mcu` is refused naming both, because an override
+  that silently wins compiles for a different target than the package
+  describes.
+- **Quoting is `"` and nothing else.** `argv` is split on whitespace outside
+  `"`; a backslash is an ordinary character, since Arduino writes Windows paths
+  inside quotes (`"-IC:\Arduino\libraries"`) and a C-escape rule eats them. An
+  unterminated quote is refused rather than guessed.
+
+**One real defect the measured recipes found:** the pre-existing `{…}` expander
+counted expansion *passes* against one budget and replaced exactly one
+reference per pass, so a template naming more references than
+`MAX_EXPANSION_DEPTH` (8) was reported as a `{…}` cycle. Every short template
+this code had used before (two references) hid it; `recipe.c.o.pattern` names
+thirteen. A pass now expands every reference at its level, so the bound counts
+nesting — which is what a cycle is — and the real AVR recipe expands.
+
+### Measured
+
+Both cores are the published packages, installed from their published indexes
+by follow-up 3 — no `arduino-cli` in the loop.
+
+```text
+arduino:avr@1.8.6        (official package index)  -> recipe.c.o.pattern
+  argv[0] = …/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin/avr-gcc
+  spawn   = exit 0 -> Blink.o, ELF32 "Machine: Atmel AVR 8-bit microcontroller"
+Seeeduino:mbed@2.9.3     (Seeed package index)     -> recipe.c.o.pattern
+  argv[0] = …/tools/arm-none-eabi-gcc/7-2017q4/bin/arm-none-eabi-gcc
+  spawn   = exit 0 -> Blink.o, ELF32 "Machine: ARM"
+```
+
+The Arduino Uno run is also the acceptance control for "not Seeed-specific":
+a second vendor, a second architecture (`avr`), a second tool family
+(`avr-gcc` over `.tar.bz2`), and a `boards.txt` whose `uno` record declares no
+menus at all.
+
+### Deliberately not done
+
+- **Nothing executes.** Expansion is data; the caller decides when to spawn.
+  Both measured runs were spawned by hand, from the printed `argv`.
+- **No recipe ordering, no `{includes}` contents.** Which sources compile, and
+  what the include list holds, is the builder's job — this cell answers only
+  "what command does the package ask for".
+- **No hooks.** `recipe.hooks.*` are executed, not expanded; that half of
+  follow-up 4 still needs a decision (they run at defined points in the build).
+
 ## Open questions, answered for this cell
 
 - *User-facing surface?* `fbuild fqbn <fqbn> [--version V]
@@ -426,4 +490,8 @@ target=Seeeduino:dfu-util@0.10.0-arduino1 state=installed bytes=77184
    in the caller-supplied index. Remaining: post-install hook execution and
    index discovery, both deliberately declined above.
 4. Recipe evaluation for categories the native orchestrators do not model
-   (post-link `recipe.objcopy.*`, `recipe.hooks.*`).
+   (post-link `recipe.objcopy.*`, `recipe.hooks.*`). **The expansion half is
+   delivered** ("Follow-up 4a", above): a recipe becomes an `argv` for the
+   board, with nothing unset invented and nothing executed. Remaining: the
+   builder that feeds `{includes}`/source lists and the decision on executing
+   `recipe.hooks.*`.

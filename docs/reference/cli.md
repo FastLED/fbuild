@@ -374,7 +374,7 @@ not reset, closed or flashed.
 | `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
-| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties. See [`fbuild fqbn`](#fbuild-fqbn) below. |
+| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names. See [`fbuild fqbn`](#fbuild-fqbn) below. |
 | `fbuild libraries [project_dir] [-e <env>]` | Open the daemon-served, read-only Library Manager web page for this project/environment's declared `lib_deps`. See [`fbuild libraries`](#fbuild-libraries) below. |
 | `fbuild clang-tidy` | Run clang-tidy against project sources. |
 | `fbuild iwyu` | Run include-what-you-use analysis. |
@@ -774,9 +774,42 @@ toolchain=arm-none-eabi-gcc@7-2017q4
 compiler=./data/packages/Seeeduino/tools/arm-none-eabi-gcc/7-2017q4/bin/arm-none-eabi-gcc
 ```
 
-This does not compile anything yet: `fbuild build --fqbn` remains the
-follow-up cell, and recipe evaluation (`recipe.objcopy.*`, `recipe.hooks.*`) is
-a separate decision.
+#### Expanding a build recipe
+
+`--recipe <key>` expands one `platform.txt` recipe for the resolved board and
+prints the command it names (`recipe=` and `command=`), without executing it.
+`--prop key=value` (repeatable) supplies the properties only a build knows:
+
+```bash
+fbuild fqbn arduino:avr:uno --recipe recipe.c.o.pattern \
+  --prop build.arch=AVR --prop runtime.ide.version=10607 --prop includes= \
+  --prop source_file=./Blink.c --prop object_file=./Blink.o
+```
+
+```text
+recipe=recipe.c.o.pattern
+command="…/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin/avr-gcc" -c -g -Os -w -std=gnu11 … -mmcu=atmega328p -DF_CPU=16000000L -DARDUINO=10607 -DARDUINO_AVR_UNO -DARDUINO_ARCH_AVR  "./Blink.c" -o "./Blink.o"
+```
+
+Three rules, all stated as refusals rather than guesses:
+
+- **Nothing is invented.** A reference that neither `boards.txt`, `platform.txt`
+  nor `--prop` defines is an error naming it — including the values the Arduino
+  builder derives itself (`build.arch`, `build.core.path`, `source_file`, …).
+- **A `--prop` never overrides the package.** Naming a property `boards.txt` or
+  `platform.txt` already defines is refused, because it would silently compile
+  for a different target.
+- **Quoting is `"` only.** A backslash stays a literal character, so
+  `"-IC:\Arduino\libraries"` survives. `--json` carries the same recipe as
+  `recipe{key, template, command, argv[]}`; `argv` is the split a shell-free
+  spawn needs.
+
+A recipe that cannot expand is reported in-band as `recipe_error=` beside a
+successful resolution, like `orchestrator_error=`/`toolchain_error=`.
+
+This still does not build: nothing runs the command, the contents of
+`{includes}` and the source ordering remain the builder's job, and
+`fbuild build --fqbn` is the remaining cell.
 
 ## Batch And CI Commands
 

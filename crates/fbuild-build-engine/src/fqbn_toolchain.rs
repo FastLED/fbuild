@@ -195,7 +195,11 @@ fn file_name(path: &NormalizedPath) -> String {
 }
 
 /// One `{…}` expansion pass over a `boards.txt` / `platform.txt` pair.
-struct Expansion<'a> {
+///
+/// Shared with [`crate::fqbn_recipe`], which overlays the builder-supplied
+/// properties a recipe names (`source_file`, `object_file`, `includes`, …)
+/// onto the same map instead of growing a second expansion rule.
+pub(crate) struct Expansion<'a> {
     data_dir: &'a Path,
     package: &'a ResolvedFqbn,
     /// `platform.txt` overlaid with the board's own properties — a board may
@@ -209,7 +213,7 @@ struct Expansion<'a> {
 }
 
 impl<'a> Expansion<'a> {
-    fn new(data_dir: &'a Path, package: &'a ResolvedFqbn) -> Self {
+    pub(crate) fn new(data_dir: &'a Path, package: &'a ResolvedFqbn) -> Self {
         let mut props = package.platform_props.clone();
         props.extend(package.board_props.clone());
         Self {
@@ -221,28 +225,81 @@ impl<'a> Expansion<'a> {
         }
     }
 
-    /// Expand every `{…}` in `template` until none is left.
-    fn expand(&mut self, template: &str, key: &str) -> Result<String> {
-        let mut text = template.to_string();
-        for _ in 0..MAX_EXPANSION_DEPTH {
-            let Some(open) = text.find('{') else {
-                return Ok(text);
-            };
-            let Some(close) = text[open..].find('}').map(|offset| open + offset) else {
+    /// Overlay caller-supplied *builder* properties (`source_file`,
+    /// `object_file`, `includes`, `build.path`, …) onto the package's own.
+    ///
+    /// A collision is refused rather than resolved: a builder value that
+    /// shadows a `boards.txt`/`platform.txt` property would silently compile
+    /// for a different target, which is the one failure mode this module
+    /// exists to prevent.
+    pub(crate) fn extend(
+        &mut self,
+        extra: &std::collections::HashMap<String, String>,
+        key: &str,
+    ) -> Result<()> {
+        for (name, value) in extra {
+            if self.props.contains_key(name) {
                 return Err(config_error(format!(
-                    "FQBN `{}`: `{key}` value `{template}` has an unclosed `{{` at byte {open}",
+                    "FQBN `{}`: `{key}` was given `{name}={value}`, but `{name}` is already \
+                     defined by boards.txt/platform.txt; fbuild does not override a package \
+                     property",
                     self.package.fqbn
                 )));
-            };
-            let reference = text[open + 1..close].to_string();
-            let replacement = self.reference(&reference, key, template)?;
-            text.replace_range(open..=close, &replacement);
+            }
+            self.props.insert(name.clone(), value.clone());
+        }
+        Ok(())
+    }
+
+    /// Every tool the expansion touched, in first-reference order.
+    pub(crate) fn tools(&self) -> &[ToolchainTool] {
+        &self.tools
+    }
+
+    /// Expand every `{…}` in `template` until none is left.
+    ///
+    /// One pass expands **every** reference at the current level, so the depth
+    /// bound counts nesting (a value that itself contains a reference), not the
+    /// number of references: an Arduino recipe names a dozen properties in one
+    /// line, and a per-reference budget would refuse a perfectly ordinary
+    /// `recipe.c.o.pattern` as a "cycle".
+    pub(crate) fn expand(&mut self, template: &str, key: &str) -> Result<String> {
+        let mut text = template.to_string();
+        for _ in 0..MAX_EXPANSION_DEPTH {
+            let (expanded, replaced) = self.expand_level(&text, key, template)?;
+            text = expanded;
+            if !replaced {
+                return Ok(text);
+            }
         }
         Err(config_error(format!(
             "FQBN `{}`: `{key}` value `{template}` does not finish expanding after \
              {MAX_EXPANSION_DEPTH} passes (a `{{…}}` cycle in boards.txt/platform.txt)",
             self.package.fqbn
         )))
+    }
+
+    /// One expansion pass: every `{…}` in `text` replaced, values included
+    /// verbatim (a nested reference is left for the next pass).
+    fn expand_level(&mut self, text: &str, key: &str, template: &str) -> Result<(String, bool)> {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        let mut replaced = false;
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}').map(|offset| open + offset) else {
+                return Err(config_error(format!(
+                    "FQBN `{}`: `{key}` value `{template}` has an unclosed `{{` at byte {open}",
+                    self.package.fqbn
+                )));
+            };
+            out.push_str(&rest[..open]);
+            let reference = rest[open + 1..close].to_string();
+            out.push_str(&self.reference(&reference, key, template)?);
+            rest = &rest[close + 1..];
+            replaced = true;
+        }
+        out.push_str(rest);
+        Ok((out, replaced))
     }
 
     fn reference(&mut self, reference: &str, key: &str, template: &str) -> Result<String> {
