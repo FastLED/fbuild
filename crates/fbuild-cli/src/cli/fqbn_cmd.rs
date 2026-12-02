@@ -277,7 +277,7 @@ pub fn run_sources(query: &FqbnQuery<'_>) -> i32 {
 /// A malformed pair is a caller error (exit 1) rather than an in-band report:
 /// a property the caller meant to pass but misspelled would otherwise expand
 /// into a command that silently omits it.
-fn parse_builder_props(
+pub(crate) fn parse_builder_props(
     raw: &[String],
 ) -> Result<std::collections::HashMap<String, String>, String> {
     let mut props = std::collections::HashMap::new();
@@ -568,7 +568,7 @@ fn render_json(
 /// Only without either do the conventional locations apply, first one that
 /// exists winning; when none exists the first is returned so the error names
 /// where fbuild looked.
-fn arduino_data_dir(explicit: Option<&str>) -> Result<NormalizedPath, String> {
+pub(crate) fn arduino_data_dir(explicit: Option<&str>) -> Result<NormalizedPath, String> {
     let requested = explicit
         .filter(|dir| !dir.is_empty())
         .map(str::to_string)

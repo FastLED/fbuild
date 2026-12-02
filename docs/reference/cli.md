@@ -374,7 +374,7 @@ not reset, closed or flashed.
 | `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
-| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--compile <file> --object <file> [--run] [--include <dir>]]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, or compiling one translation unit through the package's own recipe. See [`fbuild fqbn`](#fbuild-fqbn) below. |
+| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--compile <file> --object <file> [--run] [--include <dir>]] [--archive <core.a> --object <obj>...] [--link <name>.elf --object <obj>... [--core-archive <core.a>]] [--run]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, compiling one translation unit, building the core archive, or linking an executable through the package's own recipes. See [`fbuild fqbn`](#fbuild-fqbn) below. |
 | `fbuild libraries [project_dir] [-e <env>]` | Open the daemon-served, read-only Library Manager web page for this project/environment's declared `lib_deps`. See [`fbuild libraries`](#fbuild-libraries) below. |
 | `fbuild clang-tidy` | Run clang-tidy against project sources. |
 | `fbuild iwyu` | Run include-what-you-use analysis. |
@@ -841,8 +841,66 @@ recursive, sorted, one path per line) — the source set a full build feeds to
 the same recipes. A sketch (`.ino`) is refused with the stage it needs: Arduino
 preprocesses a sketch into a `.cpp` (`#include <Arduino.h>` plus prototypes)
 before any `recipe.*.o.pattern` applies, and fbuild does not model that stage
-yet. Linking, library discovery and `fbuild build --fqbn` remain the open
-cells.
+yet.
+#### Archiving the core and linking
+
+Two more steps finish the job, both through the package's own recipes. They are
+separate invocations, in the order the Arduino builder runs them:
+
+```bash
+# the core objects -> core.a (recipe.ar.pattern, one invocation per object)
+fbuild fqbn arduino:avr:uno --archive ./build/core.a \
+  --object ./build/wiring.c.o --object ./build/main.cpp.o \
+  --prop runtime.ide.version=10607 --run
+
+# objects plus that archive -> Blink.elf (recipe.c.combine.pattern)
+fbuild fqbn arduino:avr:uno --link ./build/Blink.elf \
+  --object ./build/Blink.cpp.o --core-archive ./build/core.a \
+  --prop runtime.ide.version=10607 --run
+```
+
+`--archive` prints `archive_file`, `archive_recipe`, one `archive_object.N` and
+one `archive_command.N` per object, then (with `--run`)
+`archive_invocations`, `archive_exit` and `archive_bytes`. `--link` prints
+`link_output`, `link_recipe`, `link_objects`, `link_object.N`,
+`link_archive`, `link_command`, then `link_exit` and `link_bytes`.
+
+The decisions, each a refusal rather than a guess:
+
+- **The archive is rebuilt from exactly these objects.** An existing archive is
+  removed before the first invocation, because `ar rcs` appends: a member left
+  from an earlier build would link code that is no longer in the tree, and the
+  linker would not say a word about it. The link's image is removed for the
+  same reason.
+- **The archive a link consumes is `--core-archive`, never `--archive`.** One
+  flag that sometimes builds and sometimes links against a file would make
+  "rebuild the archive" and "link this archive" indistinguishable, and a link
+  that silently rebuilt its own input would discard the members the archive
+  was built from.
+- **The image must be named with a `.elf` extension.** Both measured cores
+  compose `-o "{build.path}/{build.project_name}.elf"`, so the requested
+  path's stem *is* `build.project_name`; asking for `Blink.bin` is refused by
+  name instead of writing a differently named file.
+- **Derived, not passed:** `build.arch`, `build.core.path`,
+  `build.variant.path`, `build.path`, `build.project_name`, and
+  `archive_file` / `archive_file_path` where the package does not define them
+  itself (the AVR core does: `archive_file_path={build.path}/{archive_file}`).
+  `object_files` is one quoted argument per object, in the order the `--object`
+  flags appear. A `--prop` naming one of these is refused, and the expanded
+  command must name the requested archive and image — a package that would
+  compose a different path is refused instead of trusted.
+- **An empty output is a failure.** A linker that exits 0 without writing an
+  image (or an `ar` that writes no archive) is reported as unsuccessful.
+
+A sketch translation unit must `#include <Arduino.h>` before defining
+`setup()`/`loop()`: that header declares them with C linkage, which is what
+the core's `main.cpp` calls. A hand-written `.cpp` that omits the include
+compiles fine and then fails to link with `undefined reference to 'setup'` —
+one more reason the `.ino` preprocessing stage is the next cell.
+
+Library discovery, sketch preprocessing, `recipe.hooks.*` and
+`fbuild build --fqbn` remain the open cells.
+
 
 ## Batch And CI Commands
 

@@ -1,0 +1,282 @@
+//! Tests for [`super`] (`fbuild fqbn --archive` / `--link`, FastLED/fbuild#1298
+//! follow-up 4c).
+//!
+//! Every case builds a real package tree under a temporary Arduino data dir and
+//! drives [`super::plan_and_run`] — the same function the binary's
+//! `run_steps` calls — then renders through [`super::steps_text`] /
+//! [`super::steps_json`]. Nothing here runs `ar` or a linker.
+
+use std::fs;
+use std::path::Path;
+
+use fbuild_core::path::NormalizedPath;
+use tempfile::TempDir;
+
+use super::{BuildCli, plan_and_run, steps_json, steps_text};
+use crate::cli::fqbn_cmd::FqbnQuery;
+
+const BOARDS: &str = "\
+uno.name=Arduino Uno
+uno.build.mcu=atmega328p
+uno.build.f_cpu=16000000L
+uno.build.board=AVR_UNO
+uno.build.core=arduino
+uno.build.variant=standard
+";
+
+/// The `arduino:avr@1.8.6` recipe lines this cell consumes, verbatim.
+const PLATFORM: &str = "\
+name=Arduino AVR Boards
+version=1.8.6
+compiler.path={runtime.tools.avr-gcc.path}/bin/
+compiler.ar.cmd=avr-ar
+compiler.ar.flags=rcs
+compiler.ar.extra_flags=
+compiler.c.elf.cmd=avr-gcc
+compiler.c.elf.flags=-Os
+compiler.c.elf.extra_flags=
+compiler.c.elf.libs=-lm
+compiler.ldflags=
+build.extra_flags=
+recipe.ar.pattern=\"{compiler.path}{compiler.ar.cmd}\" {compiler.ar.flags} {compiler.ar.extra_flags} \"{archive_file_path}\" \"{object_file}\"
+recipe.c.combine.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" {compiler.c.elf.flags} -mmcu={build.mcu} -DF_CPU={build.f_cpu} -DARDUINO={runtime.ide.version} -DARDUINO_ARCH_{build.arch} {compiler.c.elf.extra_flags} {build.extra_flags} {compiler.ldflags} -o \"{build.path}/{build.project_name}.elf\" {object_files} \"{archive_file_path}\" \"-L{build.path}\" -lm {compiler.c.elf.libs}
+";
+
+struct Fixture {
+    dir: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let fixture = Self {
+            dir: TempDir::new().expect("temp dir"),
+        };
+        fixture.package();
+        fixture.tool("avr-gcc");
+        fixture.tool("avr-ar");
+        fixture.core_file("wiring.c");
+        fixture.variant_file("standard/pins_arduino.h");
+        let build = fixture.build_dir();
+        fs::write(build.join("wiring.c.o").as_path(), "OBJECT\n").expect("object");
+        fs::write(build.join("Blink.cpp.o").as_path(), "OBJECT\n").expect("object");
+        fixture
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn package_root(&self) -> NormalizedPath {
+        NormalizedPath::new(self.path())
+            .join("packages")
+            .join("arduino")
+            .join("hardware")
+            .join("avr")
+            .join("1.8.6")
+    }
+
+    fn package(&self) {
+        let root = self.package_root();
+        fs::create_dir_all(root.as_path()).expect("package dir");
+        fs::write(root.join("boards.txt").as_path(), BOARDS).expect("boards.txt");
+        fs::write(root.join("platform.txt").as_path(), PLATFORM).expect("platform.txt");
+    }
+
+    fn core_file(&self, name: &str) {
+        let path = self.package_root().join("cores").join("arduino").join(name);
+        fs::create_dir_all(path.as_path().parent().expect("parent")).expect("core dir");
+        fs::write(path.as_path(), "int fbuild_fixture_core;\n").expect("core source");
+    }
+
+    fn variant_file(&self, relative: &str) {
+        let path = self.package_root().join("variants").join(relative);
+        fs::create_dir_all(path.as_path().parent().expect("parent")).expect("variant dir");
+        fs::write(path.as_path(), "#pragma once\n").expect("variant header");
+    }
+
+    fn tool(&self, binary: &str) {
+        let bin = NormalizedPath::new(self.path())
+            .join("packages")
+            .join("arduino")
+            .join("tools")
+            .join("avr-gcc")
+            .join("7.3.0-atmel3.6.1-arduino7")
+            .join("bin");
+        fs::create_dir_all(bin.as_path()).expect("tool bin dir");
+        fs::write(bin.join(binary).as_path(), "#!/bin/sh\n").expect("tool binary");
+    }
+
+    fn build_dir(&self) -> NormalizedPath {
+        let dir = NormalizedPath::new(self.path()).join("build");
+        fs::create_dir_all(dir.as_path()).expect("build dir");
+        dir
+    }
+
+    fn query(&self, json: bool) -> FqbnQuery<'_> {
+        let data_dir = Box::leak(self.path().to_string_lossy().into_owned().into_boxed_str());
+        let props: &'static [String] =
+            Box::leak(vec!["runtime.ide.version=10607".to_string()].into_boxed_slice());
+        FqbnQuery {
+            raw: "arduino:avr:uno",
+            version: None,
+            data_dir: Some(data_dir),
+            json,
+            recipe: None,
+            props,
+        }
+    }
+
+    fn objects(&self) -> Vec<String> {
+        let build = self.build_dir();
+        vec![
+            build.join("wiring.c.o").display_slash(),
+            build.join("Blink.cpp.o").display_slash(),
+        ]
+    }
+
+    fn archive(&self) -> String {
+        self.build_dir().join("core.a").display_slash()
+    }
+
+    fn elf(&self) -> String {
+        self.build_dir().join("Blink.elf").display_slash()
+    }
+}
+
+#[test]
+fn the_archive_report_names_one_command_per_object() {
+    let fixture = Fixture::new();
+    let query = fixture.query(false);
+    let objects = fixture.objects();
+    let archive = fixture.archive();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: Some(archive.as_str()),
+            link: None,
+            core_archive: None,
+            run: false,
+        },
+    );
+    let text = steps_text(query.raw, &steps);
+    assert!(text.contains(&format!("archive_file={archive}")), "{text}");
+    assert!(text.contains("archive_recipe=recipe.ar.pattern"), "{text}");
+    assert!(text.contains("archive_objects=2"), "{text}");
+    assert!(
+        text.contains(&format!("archive_object.0={}", objects[0])),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("archive_object.1={}", objects[1])),
+        "{text}"
+    );
+    assert!(text.contains("archive_command.0="), "{text}");
+    assert!(text.contains("archive_command.1="), "{text}");
+    // A plan is data: no exit code is reported until something ran.
+    assert!(!text.contains("archive_exit="), "{text}");
+    assert!(!text.contains("link_output="), "{text}");
+}
+
+#[test]
+fn the_link_step_names_the_core_archive_it_consumes() {
+    let fixture = Fixture::new();
+    let query = fixture.query(false);
+    let objects = fixture.objects();
+    let archive = fixture.archive();
+    let elf = fixture.elf();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: Some(elf.as_str()),
+            core_archive: Some(archive.as_str()),
+            run: false,
+        },
+    );
+    let text = steps_text(query.raw, &steps);
+    assert!(!text.contains("archive_file="), "{text}");
+    assert!(text.contains(&format!("link_output={elf}")), "{text}");
+    assert!(text.contains(&format!("link_archive={archive}")), "{text}");
+    assert!(
+        text.contains("link_recipe=recipe.c.combine.pattern"),
+        "{text}"
+    );
+    assert!(text.contains("link_objects=2"), "{text}");
+    // The command names the requested elf and the archive.
+    let command = text
+        .lines()
+        .find_map(|line| line.strip_prefix("link_command="))
+        .expect("link command");
+    assert!(command.contains(&elf), "{command}");
+    assert!(command.contains(&archive), "{command}");
+    assert!(steps.is_ok());
+}
+
+#[test]
+fn a_plan_failure_is_reported_in_band_with_the_identity() {
+    let fixture = Fixture::new();
+    let query = fixture.query(false);
+    let absent = fixture.build_dir().join("Nope.c.o").display_slash();
+    let objects = vec![absent.clone()];
+    let archive = fixture.archive();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: Some(archive.as_str()),
+            link: None,
+            core_archive: None,
+            run: false,
+        },
+    );
+    let text = steps_text(query.raw, &steps);
+    assert!(text.contains("fqbn=arduino:avr:uno"), "{text}");
+    assert!(text.contains("archive_link_error="), "{text}");
+    assert!(text.contains("Nope.c.o"), "{text}");
+    assert!(steps.is_err());
+}
+
+#[test]
+fn the_json_report_carries_both_steps() {
+    let fixture = Fixture::new();
+    let query = fixture.query(true);
+    let objects = fixture.objects();
+    let archive = fixture.archive();
+    let elf = fixture.elf();
+    let archive_only = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: Some(archive.as_str()),
+            link: None,
+            core_archive: None,
+            run: false,
+        },
+    );
+    let document: serde_json::Value =
+        serde_json::from_str(&steps_json(query.raw, &archive_only)).expect("json");
+    assert_eq!(document["fqbn"], "arduino:avr:uno");
+    assert_eq!(document["archive"]["recipe"], "recipe.ar.pattern");
+    assert_eq!(document["archive"]["objects"].as_array().unwrap().len(), 2);
+    assert!(document["link"].is_null());
+    assert!(document["archive_link_error"].is_null());
+
+    let link_only = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: Some(elf.as_str()),
+            core_archive: Some(archive.as_str()),
+            run: false,
+        },
+    );
+    let document: serde_json::Value =
+        serde_json::from_str(&steps_json(query.raw, &link_only)).expect("json");
+    assert_eq!(document["link"]["recipe"], "recipe.c.combine.pattern");
+    assert_eq!(document["link"]["output"], elf);
+    assert_eq!(document["link"]["archive"], archive);
+    assert!(document["archive"].is_null());
+}
