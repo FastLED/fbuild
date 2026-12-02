@@ -224,7 +224,7 @@ fn collect_sources(dir: &NormalizedPath, found: &mut Vec<NormalizedPath>) -> Res
 /// The board record names its core (`uno.build.core=arduino`); a package whose
 /// directory is missing is refused rather than compiled with an empty include
 /// path, because that failure would surface as a missing header much later.
-fn core_dir(resolved: &ResolvedFqbn) -> Result<NormalizedPath> {
+pub(crate) fn core_dir(resolved: &ResolvedFqbn) -> Result<NormalizedPath> {
     let core = board_prop(resolved, BUILD_CORE)?;
     let dir = resolved.package.root().join(CORES_DIR).join(&core);
     if !dir.as_path().is_dir() {
@@ -242,7 +242,7 @@ fn core_dir(resolved: &ResolvedFqbn) -> Result<NormalizedPath> {
 ///
 /// A declared-but-missing variant directory is an error: a board that expects
 /// `pins_arduino.h` from it would otherwise compile against the wrong one.
-fn variant_dir(resolved: &ResolvedFqbn) -> Result<Option<NormalizedPath>> {
+pub(crate) fn variant_dir(resolved: &ResolvedFqbn) -> Result<Option<NormalizedPath>> {
     let Some(variant) = resolved.board_props.get(BUILD_VARIANT) else {
         return Ok(None);
     };

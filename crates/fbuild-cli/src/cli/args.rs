@@ -830,15 +830,30 @@ pub enum Commands {
         /// `--prop runtime.ide.version=…` supplies what only a build knows.
         #[arg(long, value_name = "FILE")]
         compile: Option<String>,
-        /// Object file the compile writes (required with --compile)
-        #[arg(long, value_name = "FILE", requires = "compile")]
-        object: Option<String>,
+        /// Object file (`--compile` writes it; `--archive`/`--link` consume
+        /// them, one per `--object`)
+        #[arg(long, value_name = "FILE")]
+        object: Vec<String>,
+        /// Rebuild this archive from the --object files through the package's
+        /// `recipe.ar.pattern` (one invocation per object; a stale archive is
+        /// removed first, so no member from an earlier build survives)
+        #[arg(long, value_name = "FILE", conflicts_with = "compile")]
+        archive: Option<String>,
+        /// Link the --object files (plus --core-archive, when one is named)
+        /// into `<name>.elf` through `recipe.c.combine.pattern`
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["compile", "archive"])]
+        link: Option<String>,
+        /// Core archive to link against: the file a previous `--archive` run
+        /// wrote (`core.a`). Named separately from --archive so a link never
+        /// silently rebuilds the archive it is linking.
+        #[arg(long, value_name = "FILE", requires = "link")]
+        core_archive: Option<String>,
         /// Extra include directory for --compile; repeatable
         #[arg(long = "include", value_name = "DIR")]
         include: Vec<String>,
-        /// Execute the planned compile instead of only printing it; the exit
-        /// code reports the compiler's verdict
-        #[arg(long, requires = "compile")]
+        /// Execute the planned step(s) instead of only printing them; the exit
+        /// code reports the compiler's, archiver's or linker's verdict
+        #[arg(long)]
         run: bool,
         /// List the package core library's compilable sources
         #[arg(long)]

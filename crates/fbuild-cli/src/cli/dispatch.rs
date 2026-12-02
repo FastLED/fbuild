@@ -27,6 +27,7 @@ use super::fqbn_cmd::{
     CompileQuery, FqbnInstall, FqbnQuery, run as run_fqbn, run_install as run_fqbn_install,
     run_sources as run_fqbn_sources,
 };
+use super::fqbn_link_cmd::{BuildCli, run_steps as run_fqbn_steps};
 use super::graph_cmd::run_bloat_graph;
 use super::ide::{run_ide, run_ide_select};
 use super::libraries::run_libraries;
@@ -710,6 +711,9 @@ pub async fn async_main() {
             prop,
             compile,
             object,
+            archive,
+            link,
+            core_archive,
             include,
             run,
             sources,
@@ -736,9 +740,41 @@ pub async fn async_main() {
             if sources {
                 std::process::exit(run_fqbn_sources(&query));
             }
+            if archive.is_some() || link.is_some() {
+                if object.is_empty() {
+                    eprintln!(
+                        "fqbn: {} needs at least one --object (the files to archive or link)",
+                        if link.is_some() {
+                            "--link"
+                        } else {
+                            "--archive"
+                        }
+                    );
+                    std::process::exit(2);
+                }
+                let cli = BuildCli {
+                    objects: &object,
+                    archive: archive.as_deref(),
+                    link: link.as_deref(),
+                    core_archive: core_archive.as_deref(),
+                    run,
+                };
+                std::process::exit(run_fqbn_steps(&query, &cli));
+            }
+            if run && compile.is_none() {
+                eprintln!("fqbn: --run needs a step to run (--compile, --archive or --link)");
+                std::process::exit(2);
+            }
+            if compile.is_some() && object.len() > 1 {
+                eprintln!(
+                    "fqbn: --compile takes one --object (got {}); use --archive/--link for many",
+                    object.len()
+                );
+                std::process::exit(2);
+            }
             let plan = compile.as_deref().map(|source| CompileQuery {
                 source,
-                object: object.as_deref().unwrap_or_default(),
+                object: object.first().map(String::as_str).unwrap_or_default(),
                 includes: &include,
                 run,
             });

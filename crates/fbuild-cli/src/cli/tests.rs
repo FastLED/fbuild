@@ -640,3 +640,139 @@ fn help_hides_the_research_opt_in_but_documents_the_opt_out() {
         "the rejected spellings must not appear in --help; got:\n{help}",
     );
 }
+
+// ---------- `fbuild fqbn --archive` / `--link` CLI shape (FastLED/fbuild#1298) ----------
+
+#[test]
+fn fqbn_compile_still_accepts_run_and_one_object() {
+    let cli = Cli::try_parse_from([
+        "fbuild",
+        "fqbn",
+        "arduino:avr:uno",
+        "--compile",
+        "./Blink.cpp",
+        "--object",
+        "./build/Blink.cpp.o",
+        "--run",
+    ])
+    .expect("--compile --run must parse: it is the pre-4c surface");
+    match cli.command {
+        Some(Commands::Fqbn {
+            compile,
+            object,
+            run,
+            archive,
+            link,
+            ..
+        }) => {
+            assert_eq!(compile.as_deref(), Some("./Blink.cpp"));
+            assert_eq!(object, vec!["./build/Blink.cpp.o"]);
+            assert!(run && archive.is_none() && link.is_none());
+        }
+        _ => panic!("expected Commands::Fqbn"),
+    }
+}
+
+#[test]
+fn fqbn_archive_takes_many_objects() {
+    let cli = Cli::try_parse_from([
+        "fbuild",
+        "fqbn",
+        "arduino:avr:uno",
+        "--archive",
+        "./build/core.a",
+        "--object",
+        "./build/wiring.c.o",
+        "--object",
+        "./build/Blink.cpp.o",
+        "--prop",
+        "runtime.ide.version=10607",
+        "--run",
+    ])
+    .expect("parse");
+    match cli.command {
+        Some(Commands::Fqbn {
+            archive,
+            link,
+            object,
+            run,
+            prop,
+            ..
+        }) => {
+            assert_eq!(archive.as_deref(), Some("./build/core.a"));
+            assert!(link.is_none());
+            assert_eq!(object.len(), 2);
+            assert!(run);
+            assert_eq!(prop, vec!["runtime.ide.version=10607"]);
+        }
+        _ => panic!("expected Commands::Fqbn"),
+    }
+}
+
+#[test]
+fn fqbn_link_names_its_core_archive() {
+    let cli = Cli::try_parse_from([
+        "fbuild",
+        "fqbn",
+        "arduino:avr:uno",
+        "--link",
+        "./build/Blink.elf",
+        "--object",
+        "./build/Blink.cpp.o",
+        "--core-archive",
+        "./build/core.a",
+        "--run",
+    ])
+    .expect("parse");
+    match cli.command {
+        Some(Commands::Fqbn {
+            archive,
+            link,
+            core_archive,
+            run,
+            ..
+        }) => {
+            assert!(archive.is_none());
+            assert_eq!(link.as_deref(), Some("./build/Blink.elf"));
+            assert_eq!(core_archive.as_deref(), Some("./build/core.a"));
+            assert!(run);
+        }
+        _ => panic!("expected Commands::Fqbn"),
+    }
+}
+
+#[test]
+fn fqbn_core_archive_needs_a_link_step() {
+    assert!(
+        Cli::try_parse_from([
+            "fbuild",
+            "fqbn",
+            "arduino:avr:uno",
+            "--core-archive",
+            "./build/core.a",
+            "--object",
+            "./build/Blink.cpp.o",
+        ])
+        .is_err(),
+        "a core archive is only meaningful as a link input"
+    );
+}
+
+#[test]
+fn fqbn_archive_conflicts_with_compile() {
+    assert!(
+        Cli::try_parse_from([
+            "fbuild",
+            "fqbn",
+            "arduino:avr:uno",
+            "--compile",
+            "./Blink.cpp",
+            "--archive",
+            "./build/core.a",
+            "--object",
+            "./build/Blink.cpp.o",
+        ])
+        .is_err(),
+        "one invocation is one compile step or one archive/link step"
+    );
+}
