@@ -194,11 +194,14 @@ jobs:
               rm -rf "$src"
             fi
           done
-      # Host Clippy on the stable workspace toolchain lives here rather than
-      # in check-ubuntu.yml's `check` job, which the local gate replays
-      # through bosn; lint never runs under bosn (GATE-016).
+      - name: Server-side attestation notice
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "::warning::UNATTESTED: running server-side soldr lint"
+          echo "### UNATTESTED: running server-side soldr lint" >> "$GITHUB_STEP_SUMMARY"
+      # Host Clippy + fmt + Dylint on the stable/pinned toolchains via `soldr lint`.
       - name: Clippy
-        run: soldr cargo clippy --workspace --all-targets -- -D warnings
+        run: soldr lint rust --host-only --check
       - name: Prepare prebuilt Dylint tools and driver
         timeout-minutes: 10
         run: |

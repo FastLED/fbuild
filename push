@@ -7,14 +7,57 @@
 
 Lint lanes first, `--test` adds the test lanes, then a lease push and the PR
 is opened or reused. Lanes and their commands live in ci-attestations.yml.
+When `soldr` is paired with Forge CI, `./push` enables paired remote soldr
+attestation (`SOLDR_REMOTE_BUILD=1`) unless `--local`, `SOLDR_PUSH_LOCAL=1`,
+`SOLDR_REMOTE_GATE=1`, or `--dry-run` is set.
 """
+
+from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci.prooft_verify import prooft_argv  # noqa: E402  (the repository's one prooft pin)
 
-argv = prooft_argv("--push", *sys.argv[1:])
-os.execvp(argv[0], argv)
+BYPASS_FLAGS = frozenset({"-h", "--help", "--dry-run"})
+
+
+def should_bypass_remote(argv: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "--local" in argv
+        or env.get("SOLDR_PUSH_LOCAL") == "1"
+        or env.get("SOLDR_REMOTE_GATE") == "1"
+        or any(arg in BYPASS_FLAGS for arg in argv)
+    )
+
+
+def soldr_is_paired(env: Mapping[str, str]) -> bool:
+    soldr_home = env.get("SOLDR_HOME", "").strip()
+    if soldr_home:
+        root = Path(soldr_home)
+    else:
+        home = env.get("HOME", "").strip()
+        if not home:
+            return False
+        root = Path(home) / ".soldr"
+    return (root / "forge-ci-registration").is_file() or (
+        root / "forge-ci" / "credential.json"
+    ).is_file()
+
+
+def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if env is None else env
+    forwarded = [arg for arg in raw_argv if arg != "--local"]
+    if not should_bypass_remote(raw_argv, environ) and soldr_is_paired(environ):
+        os.environ.setdefault("SOLDR_REMOTE_BUILD", "1")
+        os.environ.pop("SOLDR_PORCELAIN", None)
+    cmd = prooft_argv("--push", *forwarded)
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__" or True:
+    main()

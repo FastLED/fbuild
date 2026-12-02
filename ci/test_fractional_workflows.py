@@ -216,7 +216,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         dylint = self.load("dylint.yml")["jobs"]["dylint"]
         clippy = [
             step for step in dylint["steps"]
-            if step.get("run", "").strip() == "soldr cargo clippy --workspace --all-targets -- -D warnings"
+            if step.get("run", "").strip() == "soldr lint rust --host-only --check"
         ]
         self.assertEqual(1, len(clippy))
         self.assertNotIn("if", clippy[0])

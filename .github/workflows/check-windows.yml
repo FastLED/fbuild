@@ -90,7 +90,7 @@ jobs:
 
       - name: Clippy
         shell: bash
-        run: soldr cargo clippy --workspace --all-targets -- -D warnings
+        run: soldr lint rust --host-only --check
       - name: Test
         shell: bash
         run: soldr cargo test --workspace
