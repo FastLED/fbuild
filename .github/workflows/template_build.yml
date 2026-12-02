@@ -131,7 +131,7 @@ jobs:
         id: setup-soldr
         if: inputs.fbuild-artifact == ''
         # Canary exact setup-soldr main SHA before v0 promotion.
-        uses: zackees/setup-soldr@v0
+        uses: zackees/setup-soldr@f856ba74fca02cf914c99d69a8e06c5fa6b6ce9c
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
