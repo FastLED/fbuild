@@ -15,7 +15,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const TTL: Duration = Duration::from_secs(5 * 60);
 const LIMIT: usize = 8 * 1024 * 1024;
 const DEFAULT_SOURCES: &[&str] = &[
     "https://fastled.github.io/fbuild/mirror/manifest.json",
@@ -26,6 +26,8 @@ const DEFAULT_SOURCES: &[&str] = &[
 struct Index {
     kind: String,
     schema_version: u32,
+    #[serde(default)]
+    mirrors: Vec<serde_json::Value>,
     tools: BTreeMap<String, Tool>,
 }
 #[derive(Deserialize)]
@@ -170,6 +172,9 @@ impl Reader {
         {
             return None;
         }
+        let index_mirrors = crate::downloader::manifest::effective_mirrors_for(
+            &crate::downloader::manifest::parse_mirror_entries(&index.mirrors),
+        );
         for release in catalog.releases {
             if release.tool != tool
                 || release.version != query.version
@@ -193,6 +198,29 @@ impl Reader {
                     && entry.asset.urls.iter().all(|u| allowed_url(u))
                 {
                     let mut asset = entry.asset;
+                    if !index_mirrors.is_empty() {
+                        let key = asset
+                            .urls
+                            .iter()
+                            .find_map(|u| {
+                                crate::downloader::manifest::extract_bucket_key_from_url(u)
+                            })
+                            .or_else(|| {
+                                asset.urls.first().and_then(|u| {
+                                    reqwest::Url::parse(u).ok().and_then(|p| {
+                                        let trimmed = p.path().trim_start_matches('/');
+                                        trimmed.starts_with("v1/").then(|| trimmed.to_string())
+                                    })
+                                })
+                            });
+                        if let Some(key) = key {
+                            asset.urls = crate::downloader::manifest::expand_mirror_urls(
+                                &index_mirrors,
+                                &key,
+                                &asset.urls,
+                            );
+                        }
+                    }
                     let overrides = std::env::var("FBUILD_DOWNLOAD_MIRRORS").ok();
                     let first = std::env::var("FBUILD_DOWNLOAD_MIRROR_FIRST")
                         .map_or(true, |v| fbuild_core::env_flag::parse(&v) == Some(true));

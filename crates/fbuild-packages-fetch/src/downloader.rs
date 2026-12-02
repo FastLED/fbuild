@@ -975,9 +975,9 @@ mod manifest_tests;
 #[path = "downloader_mirror_tests.rs"]
 mod mirror_tests;
 #[path = "downloader_mirrors.rs"]
-mod mirrors;
-pub(crate) use mirrors::manifest_enabled;
+pub(crate) mod mirrors;
 use mirrors::{download_from_candidates, get_from_candidates, resolve_candidates};
+pub(crate) use mirrors::{download_verified_candidates, manifest_enabled};
 
 #[cfg(test)]
 #[path = "downloader_tests.rs"]

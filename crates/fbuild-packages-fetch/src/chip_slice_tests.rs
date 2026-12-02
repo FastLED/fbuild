@@ -122,6 +122,7 @@ async fn slice_installs_into_its_own_chip_path_and_never_fetches_the_whole_archi
     let mut base = base_with(tmp.path(), &cache_root, &format!("{url}/vendor.tar.zst"));
     base.forced_slice = Some(SliceFetch {
         url: format!("{url}/slice.tar.zst"),
+        fallback_urls: Vec::new(),
         sha256: sha256_hex(&payload),
         size: payload.len() as u64,
     });
@@ -181,6 +182,7 @@ async fn a_slice_is_not_checked_against_the_whole_archive_checksum() {
     assert_eq!(base.checksum.as_deref(), Some(whole_sha.as_str()));
     base.forced_slice = Some(SliceFetch {
         url: format!("{url}/slice.tar.zst"),
+        fallback_urls: Vec::new(),
         sha256: sha256_hex(&payload),
         size: payload.len() as u64,
     });
@@ -234,6 +236,7 @@ async fn corrupt_slice_fails_instead_of_downloading_the_whole_archive() {
     let mut base = base_with(tmp.path(), &cache_root, &format!("{url}/vendor.tar.zst"));
     base.forced_slice = Some(SliceFetch {
         url: format!("{url}/slice.tar.zst"),
+        fallback_urls: Vec::new(),
         sha256: sha256_hex(b"not this payload"),
         size: payload.len() as u64,
     });
@@ -253,6 +256,40 @@ async fn corrupt_slice_fails_instead_of_downloading_the_whole_archive() {
         "a listed-but-broken slice must not silently become a full download"
     );
     assert!(!base.chip_install_path().expect("chip path").exists());
+}
+
+#[tokio::test]
+async fn slice_fails_over_to_fallback_mirror_when_primary_is_corrupt_or_missing() {
+    let payload = tar_zst(&[("bin/xtensa-esp-elf-gcc", b"#!/bin/sh\n")]);
+    let (url, hits) = serve(vec![
+        ("/mirror1-corrupt.tar.zst", vec![b'B'; payload.len()]),
+        ("/mirror2-good.tar.zst", payload.clone()),
+        ("/vendor.tar.zst", vec![b'X'; 4096]),
+    ])
+    .await;
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let cache_root = tmp.path().join("cache");
+    let mut base = base_with(tmp.path(), &cache_root, &format!("{url}/vendor.tar.zst"));
+    base.forced_slice = Some(SliceFetch {
+        url: format!("{url}/mirror1-corrupt.tar.zst"),
+        fallback_urls: vec![format!("{url}/mirror2-good.tar.zst")],
+        sha256: sha256_hex(&payload),
+        size: payload.len() as u64,
+    });
+    let base = base.with_slice_variant(CHIP);
+
+    let installed = base
+        .staged_install(validate_gcc)
+        .await
+        .expect("fallback mirror should serve the valid slice");
+    assert!(installed.as_path().is_dir());
+    assert_eq!(
+        hits.lock().expect("hits").clone(),
+        vec![
+            "/mirror1-corrupt.tar.zst".to_string(),
+            "/mirror2-good.tar.zst".to_string(),
+        ]
+    );
 }
 
 #[tokio::test]

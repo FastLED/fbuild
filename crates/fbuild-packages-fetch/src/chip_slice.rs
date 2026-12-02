@@ -21,7 +21,6 @@
 //!   falls back.
 use std::path::Path;
 
-use fbuild_core::FbuildError;
 use fbuild_core::path::NormalizedPath;
 
 use crate::install_status::{self, InstallPhase, InstallRole};
@@ -193,28 +192,14 @@ impl PackageBase {
             chip,
             slice.size / 1_000_000
         );
-        let body = crate::http::client()
-            .get(&slice.url)
-            .send()
-            .await
-            .map_err(|e| FbuildError::PackageError(e.to_string()))?
-            .error_for_status()
-            .map_err(|e| FbuildError::PackageError(e.to_string()))?
-            .bytes()
-            .await
-            .map_err(|e| FbuildError::PackageError(e.to_string()))?;
-        if body.len() as u64 != slice.size {
-            return Err(FbuildError::PackageError(format!(
-                "slice size mismatch for {}: listed {} bytes, downloaded {}",
-                slice.url,
-                slice.size,
-                body.len()
-            )));
-        }
         // `.tar.zst` so the extractor selects the zstd reader.
-        let target = NormalizedPath::new(dir).join("slice.tar.zst");
-        std::fs::write(&target, &body)?;
-        downloader::verify_checksum(&target, &slice.sha256)?;
-        Ok(target)
+        downloader::download_verified_candidates(
+            &slice.candidate_urls(),
+            "slice.tar.zst",
+            dir,
+            slice.size,
+            &slice.sha256,
+        )
+        .await
     }
 }

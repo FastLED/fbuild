@@ -6,7 +6,9 @@ use fbuild_core::{FbuildError, Result};
 
 use crate::downloader::{
     self,
-    manifest::{EntryLookup, MirrorEntry, SliceEntry},
+    manifest::{
+        EntryLookup, MirrorEntry, SliceEntry, expand_mirror_urls, extract_bucket_key_from_url,
+    },
 };
 
 const LIBS: &str = "framework-arduinoespressif32-libs";
@@ -94,6 +96,7 @@ pub struct FetchRequest<'a> {
 
 struct Selection {
     url: String,
+    fallback_urls: Vec<String>,
     slice: Option<SliceEntry>,
     chip: Option<String>,
     checksum: Option<String>,
@@ -105,10 +108,43 @@ pub(crate) fn chip_name(mcu: &str) -> String {
         .replacen("esp32_", "esp32", 1)
 }
 
+fn expand_slice_urls(
+    slice: &SliceEntry,
+    resolved_url: &str,
+    index_mirrors: &[String],
+) -> Vec<String> {
+    let key = slice
+        .key
+        .clone()
+        .or_else(|| extract_bucket_key_from_url(resolved_url));
+    let Some(key) = key else {
+        return vec![resolved_url.to_string()];
+    };
+    let mut mirrors: Vec<String> = index_mirrors.to_vec();
+    for &tmpl in downloader::mirrors::DEFAULT_MIRRORS {
+        if let Some(base) = tmpl.strip_suffix("/{path}") {
+            if !mirrors.iter().any(|m| m == base) {
+                mirrors.push(base.to_string());
+            }
+        }
+    }
+    expand_mirror_urls(&mirrors, &key, &[resolved_url.to_string()])
+}
+
+#[cfg(test)]
 fn select(
     request: &FetchRequest<'_>,
     entry: Option<&MirrorEntry>,
     base: &str,
+) -> Result<Selection> {
+    select_with_mirrors(request, entry, base, &[])
+}
+
+fn select_with_mirrors(
+    request: &FetchRequest<'_>,
+    entry: Option<&MirrorEntry>,
+    base: &str,
+    index_mirrors: &[String],
 ) -> Result<Selection> {
     if !request.prebuilt_libs.allows_slices() && slice_shard(request.name).is_some() {
         tracing::info!(
@@ -123,13 +159,16 @@ fn select(
     if let (Some(chip), Some(entry)) = (&chip, entry) {
         if !entry.yanked {
             if let Some(slice) = entry.slices.as_ref().and_then(|s| s.get(chip)) {
-                let url = reqwest::Url::parse(base)
+                let resolved = reqwest::Url::parse(base)
                     .and_then(|b| b.join(&slice.url))
                     .map_err(|e| {
                         FbuildError::PackageError(format!("invalid slice base URL: {e}"))
                     })?;
+                let mut candidates = expand_slice_urls(slice, resolved.as_str(), index_mirrors);
+                let primary = candidates.remove(0);
                 return Ok(Selection {
-                    url: url.into(),
+                    url: primary,
+                    fallback_urls: candidates,
                     slice: Some(slice.clone()),
                     checksum: Some(slice.sha256.clone()),
                     chip: Some(chip.clone()),
@@ -138,11 +177,25 @@ fn select(
             tracing::info!("no ESP libs slice for {chip}; using mirrored whole bundle");
         }
     }
+    let whole_url = entry
+        .filter(|e| !e.yanked)
+        .and_then(|e| {
+            let key = e
+                .key
+                .clone()
+                .or_else(|| e.urls.iter().find_map(|u| extract_bucket_key_from_url(u)));
+            if let Some(key) = key.filter(|_| !index_mirrors.is_empty()) {
+                expand_mirror_urls(index_mirrors, &key, &e.urls)
+                    .into_iter()
+                    .next()
+            } else {
+                e.urls.first().cloned()
+            }
+        })
+        .unwrap_or_else(|| request.url.to_string());
     Ok(Selection {
-        url: entry
-            .filter(|e| !e.yanked)
-            .and_then(|e| e.urls.first())
-            .map_or_else(|| request.url.to_string(), Clone::clone),
+        url: whole_url,
+        fallback_urls: Vec::new(),
         slice: None,
         chip: None,
         checksum: entry.filter(|e| !e.yanked).and_then(|e| e.sha256.clone()),
@@ -154,8 +207,23 @@ fn select(
 #[derive(Debug, Clone)]
 pub(crate) struct SliceFetch {
     pub url: String,
+    pub fallback_urls: Vec<String>,
     pub sha256: String,
     pub size: u64,
+}
+
+impl SliceFetch {
+    /// Ordered mirror URLs to try for this slice (primary first, then fallbacks).
+    pub(crate) fn candidate_urls(&self) -> Vec<String> {
+        let mut urls = Vec::with_capacity(1 + self.fallback_urls.len());
+        urls.push(self.url.clone());
+        for url in &self.fallback_urls {
+            if !urls.contains(url) {
+                urls.push(url.clone());
+            }
+        }
+        urls
+    }
 }
 
 /// Look up the published slice for `chip` without downloading it.
@@ -186,15 +254,18 @@ pub(crate) async fn published_slice(
         variant: Some(chip),
         prebuilt_libs: PrebuiltLibsPolicy::Slices,
     };
-    let selection = select(
+    let index_mirrors = manifest.effective_mirrors();
+    let selection = select_with_mirrors(
         &request,
         entry.as_deref(),
         manifest.base_url().unwrap_or(""),
+        &index_mirrors,
     )
     .ok()?;
     let slice = selection.slice?;
     Some(SliceFetch {
         url: selection.url,
+        fallback_urls: selection.fallback_urls,
         sha256: slice.sha256,
         size: slice.size,
     })
@@ -243,10 +314,15 @@ impl FetchRequest<'_> {
             },
             None => None,
         };
-        let selected = select(
+        let index_mirrors = manifest
+            .as_ref()
+            .map(|m| m.effective_mirrors())
+            .unwrap_or_default();
+        let selected = select_with_mirrors(
             self,
             entry.as_deref(),
             manifest.as_ref().and_then(|m| m.base_url()).unwrap_or(""),
+            &index_mirrors,
         )?;
         self.fetch_selected(root, &selected).await
     }
@@ -261,24 +337,22 @@ impl FetchRequest<'_> {
             .parent()
             .ok_or_else(|| FbuildError::PackageError("archive has no parent".into()))?;
         std::fs::create_dir_all(parent)?;
-        // Download in scratch, verify before publishing a cache hit. Direct URL
-        // retries are permitted, whole-bundle fallback after slice failure is not.
+        // Download in scratch, verify before publishing a cache hit. Mirror
+        // failover and retries are permitted; whole-bundle fallback after all
+        // slice mirrors fail is not.
         let scratch = tempfile::tempdir_in(parent)?;
-        let downloaded = if selected.slice.is_some() {
-            let response = crate::http::client()
-                .get(&selected.url)
-                .send()
-                .await
-                .map_err(|e| FbuildError::PackageError(e.to_string()))?
-                .error_for_status()
-                .map_err(|e| FbuildError::PackageError(e.to_string()))?;
-            let file = scratch.path().join("slice.tar.zst");
-            let bytes = response
-                .bytes()
-                .await
-                .map_err(|e| FbuildError::PackageError(e.to_string()))?;
-            std::fs::write(&file, bytes)?;
-            file
+        let downloaded = if let Some(slice) = &selected.slice {
+            let mut candidates = vec![selected.url.clone()];
+            candidates.extend(selected.fallback_urls.iter().cloned());
+            downloader::download_verified_candidates(
+                &candidates,
+                "slice.tar.zst",
+                scratch.path(),
+                slice.size,
+                &slice.sha256,
+            )
+            .await?
+            .into_path_buf()
         } else {
             downloader::download_file(&selected.url, scratch.path()).await?
         };
@@ -552,9 +626,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let selected = Selection {
             url: format!("http://{addr}/slice"),
+            fallback_urls: Vec::new(),
             chip: Some("esp32s3".into()),
             checksum: None,
             slice: Some(SliceEntry {
+                key: None,
                 url: "slice".into(),
                 sha256: format!("{:x}", Sha256::digest(b"ok!")),
                 size: 3,
@@ -586,6 +662,7 @@ mod tests {
         let path = tmp.path().join("slice");
         std::fs::write(&path, b"abc").unwrap();
         let mut slice = SliceEntry {
+            key: None,
             url: "slice".into(),
             sha256: format!("{:x}", Sha256::digest(b"abc")),
             size: 3,
@@ -606,6 +683,55 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("checksum mismatch")
+        );
+    }
+
+    #[tokio::test]
+    async fn slice_selection_expands_index_mirrors_ahead_of_shard_slice_url() {
+        let spaces_slice = "https://fbuild.sfo3.digitaloceanspaces.com/v1/espressif/esp32-arduino-libs/release/3.3.5/esp32s3/esp32-arduino-libs-3.3.5-esp32s3.tar.zst";
+        let r2_base = "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev";
+        let asset = serde_json::json!({
+            "urls": ["https://fbuild.sfo3.digitaloceanspaces.com/v1/espressif/esp32-arduino-libs/release/3.3.5/whole/whole.tar.xz", VENDOR],
+            "sha256": "a".repeat(64),
+            "slices": {
+                "esp32s3": {
+                    "url": spaces_slice,
+                    "size": 100,
+                    "sha256": "b".repeat(64),
+                    "format": "tar.zst"
+                }
+            }
+        });
+        let m = MirrorManifest::parse(
+            &serde_json::to_vec(&serde_json::json!({
+                "kind": "Release",
+                "schema_version": 1,
+                "components": [{"asset": asset}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let entry = match m.entry_lookup(VENDOR, None).await {
+            EntryLookup::Found(e) => e,
+            _ => panic!("missing entry"),
+        };
+        let selected = select_with_mirrors(
+            &request("esp32s3"),
+            Some(&entry),
+            BASE,
+            &[r2_base.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            selected.url,
+            format!(
+                "{r2_base}/v1/espressif/esp32-arduino-libs/release/3.3.5/esp32s3/esp32-arduino-libs-3.3.5-esp32s3.tar.zst"
+            )
+        );
+        assert!(
+            selected.fallback_urls.contains(&spaces_slice.to_string()),
+            "DO Spaces slice URL must remain as fallback: {:?}",
+            selected.fallback_urls
         );
     }
 }
