@@ -414,5 +414,45 @@ class TestStateDbCheck(unittest.TestCase):
         self.assertEqual(self.run_check([KEY, "own/library/tool/2.0/t.tar.gz"]), 1)
 
 
+class TestIndexMirrorsAndSerial(unittest.TestCase):
+    """Index `mirrors[]` and monotonic `serial` survive regeneration (#2239)."""
+
+    def test_mirrors_are_preserved_and_serial_bumps_only_when_content_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "mirror"
+            mirrors = [
+                gen.parse_mirror_spec("r2=https://pub-test.r2.dev@100"),
+                gen.parse_mirror_spec("do-sfo3=https://fbuild.sfo3.digitaloceanspaces.com@50"),
+            ]
+            gen.write_site(
+                out_dir,
+                {KEY: (5, "a" * 64)},
+                {KEY: []},
+                "2026.12.01",
+                mirrors=mirrors,
+            )
+            index = json.loads((out_dir / "manifest.json").read_text())
+            self.assertEqual(index["mirrors"], mirrors)
+            # Seed serial=1, then re-run unchanged: serial must stay 1.
+            index["serial"] = 1
+            (out_dir / "manifest.json").write_text(gen.render(index), encoding="utf-8")
+            gen.write_site(out_dir, {KEY: (5, "a" * 64)}, {KEY: []}, "2026.12.02")
+            after_noop = json.loads((out_dir / "manifest.json").read_text())
+            self.assertEqual(after_noop["mirrors"], mirrors)
+            self.assertEqual(after_noop["serial"], 1)
+
+            # Adding a new object changes the index and bumps serial to 2.
+            key2 = "own/library/tool/1.1/tool-1.1.tar.gz"
+            gen.write_site(
+                out_dir,
+                {KEY: (5, "a" * 64), key2: (7, "b" * 64)},
+                {KEY: [], key2: []},
+                "2026.12.02",
+            )
+            after_add = json.loads((out_dir / "manifest.json").read_text())
+            self.assertEqual(after_add["mirrors"], mirrors)
+            self.assertEqual(after_add["serial"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

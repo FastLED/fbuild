@@ -132,6 +132,16 @@ REFUSED_FILE = STATE_DIR / "registry_refused"
 EXIT_REFUSED = 3
 BUCKET = os.environ.get("FBUILD_MIRROR_BUCKET", "fbuild")
 REGION = os.environ.get("FBUILD_MIRROR_REGION", "sfo3")
+BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "do-spaces").strip().lower()
+ENDPOINT = os.environ.get("FBUILD_MIRROR_ENDPOINT", "").strip()
+USE_ACL = (
+    os.environ.get("FBUILD_MIRROR_NO_ACL", "").strip().lower()
+    not in ("1", "true", "yes")
+    and BACKEND not in ("r2", "cloudflare-r2", "cloudflare")
+)
+CACHE_CONTROL = os.environ.get(
+    "FBUILD_MIRROR_CACHE_CONTROL", "public, max-age=31536000, immutable"
+).strip()
 CONCURRENCY = int(os.environ.get("FBUILD_MIRROR_CONCURRENCY", "3"))
 RECATALOG_SECONDS = int(
     os.environ.get("FBUILD_MIRROR_RECATALOG_SECONDS", str(12 * 3600))
@@ -198,20 +208,82 @@ def db() -> sqlite3.Connection:
     return conn
 
 
+def _resolve_s3_endpoint() -> tuple[str, str]:
+    """Return ``(region, endpoint_url)`` for the configured backend."""
+    if ENDPOINT:
+        region = "auto" if BACKEND in ("r2", "cloudflare-r2", "cloudflare") and REGION == "sfo3" else REGION
+        return region, ENDPOINT
+    if BACKEND in ("r2", "cloudflare-r2", "cloudflare"):
+        account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        if not account_id:
+            raise ValueError(
+                "R2 backend requires FBUILD_MIRROR_ENDPOINT or CLOUDFLARE_ACCOUNT_ID"
+            )
+        return "auto", f"https://{account_id}.r2.cloudflarestorage.com"
+    return REGION, f"https://{REGION}.digitaloceanspaces.com"
+
+
+def _load_s3_credentials(creds_path: Path) -> tuple[str, str]:
+    """Load S3 credentials from a JSON file, a .env file, or environment."""
+    if creds_path.is_file():
+        text = creds_path.read_text(encoding="utf-8")
+        if text.lstrip().startswith("{"):
+            creds = json.loads(text)
+            ak = creds.get("access_key") or creds.get("access_key_id") or creds.get("accessKeyId")
+            sk = creds.get("secret_key") or creds.get("secret_access_key") or creds.get("secretAccessKey")
+            if isinstance(ak, str) and isinstance(sk, str) and ak and sk:
+                return ak, sk
+        else:
+            env_map: dict[str, str] = {}
+            for raw in text.splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                env_map[k.strip()] = v.strip().strip("'\"")
+            for ak_k, sk_k in (
+                ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"),
+                ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+            ):
+                if env_map.get(ak_k) and env_map.get(sk_k):
+                    return env_map[ak_k], env_map[sk_k]
+    for ak_k, sk_k in (
+        ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"),
+        ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+    ):
+        ak = os.environ.get(ak_k, "").strip()
+        sk = os.environ.get(sk_k, "").strip()
+        if ak and sk:
+            return ak, sk
+    raise ValueError(f"no S3 credentials found in {creds_path} or environment")
+
+
 def s3_client() -> Any:
     import boto3
     from botocore.client import Config
 
-    creds = json.loads(CREDS_PATH.read_text())
+    region, endpoint_url = _resolve_s3_endpoint()
+    key_id, secret = _load_s3_credentials(CREDS_PATH)
+    cfg_kwargs: dict[str, Any] = {
+        "signature_version": "s3v4",
+        "retries": {"max_attempts": 5, "mode": "standard"},
+        "max_pool_connections": 32,
+    }
+    try:
+        cfg = Config(
+            **cfg_kwargs,
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        )
+    except TypeError:
+        cfg = Config(**cfg_kwargs)
     return boto3.client(
         "s3",
-        region_name=REGION,
-        endpoint_url=f"https://{REGION}.digitaloceanspaces.com",
-        aws_access_key_id=creds["access_key"],
-        aws_secret_access_key=creds["secret_key"],
-        config=Config(
-            retries={"max_attempts": 5, "mode": "standard"}, max_pool_connections=32
-        ),
+        region_name=region,
+        endpoint_url=endpoint_url,
+        aws_access_key_id=key_id,
+        aws_secret_access_key=secret,
+        config=cfg,
     )
 
 
@@ -719,12 +791,19 @@ async def _verify_and_upload(
     extra = {}
     if size and got != size:
         extra["x-registry-size"] = str(size)
+    extra_args: dict[str, Any] = {}
+    if USE_ACL:
+        extra_args["ACL"] = "public-read"
+    if CACHE_CONTROL:
+        extra_args["CacheControl"] = CACHE_CONTROL
+    if extra:
+        extra_args["Metadata"] = extra
     await asyncio.to_thread(
         s3.upload_file,
         str(dest),
         BUCKET,
         key,
-        ExtraArgs={"ACL": "public-read", **({} if not extra else {"Metadata": extra})},
+        ExtraArgs=extra_args,
     )
     return "done", None, got
 

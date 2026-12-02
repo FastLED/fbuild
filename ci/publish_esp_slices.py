@@ -33,13 +33,18 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
+from typing import Any
 
-import boto3
+try:
+    from ci import artifact_backend as ab
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import artifact_backend as ab
 
 SCHEMA = "https://zackees.github.io/manifest.json/v1/manifest.schema.json"
-BUCKET = "fbuild"
-ENDPOINT = "https://sfo3.digitaloceanspaces.com"
-PUBLIC_BASE = "https://fbuild.sfo3.digitaloceanspaces.com"
+BUCKET = ab.DEFAULT_BUCKET
+ENDPOINT = ab.DO_SPACES_ENDPOINT
+PUBLIC_BASE = ab.R2_PUBLIC_BASE
 KEY_ROOT = "v1/espressif/esp32-arduino-libs/release"
 NAME = "framework-arduinoespressif32-libs"
 SHARD_TOOL = "fbuild-download-mirror/esp-libs"
@@ -101,9 +106,19 @@ def downloaded(source: str, scratch: Path) -> Path:
     return target
 
 
-def upload(s3, path: Path, key: str) -> None:
-    s3.upload_file(str(path), BUCKET, key)
-    s3.put_object_acl(Bucket=BUCKET, Key=key, ACL="public-read")
+def upload(
+    s3: Any,
+    path: Path,
+    key: str,
+    backend: ab.ArtifactBackend | None = None,
+) -> None:
+    resolved = backend or ab.resolve_backend(
+        "do-spaces",
+        bucket=BUCKET,
+        endpoint_url=ENDPOINT,
+        public_base=PUBLIC_BASE,
+    )
+    ab.upload_file(s3, resolved, path, key, verify_size=True)
 
 
 def publish(
@@ -111,20 +126,20 @@ def publish(
     vendor_url: str,
     shard_path: Path,
     index_path: Path,
-    credentials: Path,
+    credentials: Path | None,
     slices_dir: Path | None = None,
+    backend: ab.ArtifactBackend | None = None,
 ) -> dict:
     version = version_of(vendor_url)
     if not version:
         raise ValueError(f"cannot derive a version from {vendor_url}")
-    creds = json.loads(credentials.read_text())
-    s3 = boto3.client(
-        "s3",
-        region_name="sfo3",
-        endpoint_url=ENDPOINT,
-        aws_access_key_id=creds["access_key"],
-        aws_secret_access_key=creds["secret_key"],
+    resolved = backend or ab.resolve_backend(
+        None,
+        bucket=BUCKET,
+        credentials_path=credentials,
     )
+    s3 = ab.make_s3_client(resolved, ab.load_credentials(credentials))
+    public_base = resolved.public_base.rstrip("/")
     # Preserve the vendor file's suffix so the mirrored whole bundle is not
     # mislabelled (ZIP releases are not tar.xz).
     suffix = Path(vendor_url.rsplit("/", 1)[-1]).suffix
@@ -143,7 +158,7 @@ def publish(
             size_bytes = sliced["source"]["size_bytes"]
             for record in sliced["slices"]:
                 key = f"{KEY_ROOT}/{version}/{record['chip']}/{record['name']}"
-                upload(s3, slices_dir / record["name"], key)
+                upload(s3, slices_dir / record["name"], key, backend=resolved)
             archive = downloaded(source or vendor_url, scratch)
         else:
             archive = downloaded(source, scratch)
@@ -152,17 +167,18 @@ def publish(
             size_bytes = archive.stat().st_size
             for record in sliced["slices"]:
                 key = f"{KEY_ROOT}/{version}/{record['chip']}/{record['name']}"
-                upload(s3, scratch / "slices" / record["name"], key)
+                upload(s3, scratch / "slices" / record["name"], key, backend=resolved)
         whole_key = (
             f"{KEY_ROOT}/{version}/whole/{NAME}-{version}.{whole_sha[:16]}{suffix}"
         )
-        upload(s3, archive, whole_key)
-        whole_urls = [f"{PUBLIC_BASE}/{whole_key}", vendor_url]
+        upload(s3, archive, whole_key, backend=resolved)
+        whole_urls = [f"{public_base}/{whole_key}", vendor_url]
     chips = {}
     for record in sliced["slices"]:
         key = f"{KEY_ROOT}/{version}/{record['chip']}/{record['name']}"
         chips[record["chip"]] = {
-            "url": f"{PUBLIC_BASE}/{key}",
+            "key": key,
+            "url": f"{public_base}/{key}",
             "sha256": record["sha256"],
             "size": record["size_bytes"],
             "format": "tar.zst",
@@ -171,6 +187,7 @@ def publish(
         "id": f"{NAME}/{version}",
         "required": False,
         "asset": {
+            "key": whole_key,
             "filename": vendor_url.rsplit("/", 1)[-1],
             "size_bytes": size_bytes,
             "sha256": whole_sha,
@@ -212,7 +229,16 @@ def main() -> None:
     parser.add_argument("--vendor-url", required=True, help="exact URL fbuild resolves")
     parser.add_argument("--shard", type=Path, required=True)
     parser.add_argument("--index", type=Path, required=True)
-    parser.add_argument("--credentials", type=Path, required=True)
+    parser.add_argument(
+        "--backend",
+        default="r2",
+        help="artifact backend preset (r2, do-spaces, or custom)",
+    )
+    parser.add_argument("--bucket", default=None)
+    parser.add_argument("--region", default=None)
+    parser.add_argument("--endpoint", default=None)
+    parser.add_argument("--public-base", default=None)
+    parser.add_argument("--credentials", type=Path, default=None)
     parser.add_argument(
         "--slices-dir",
         type=Path,
@@ -220,6 +246,14 @@ def main() -> None:
         help="reuse an existing slice_esp_libs.py output instead of slicing",
     )
     args = parser.parse_args()
+    backend = ab.resolve_backend(
+        args.backend,
+        bucket=args.bucket,
+        region=args.region,
+        endpoint_url=args.endpoint,
+        public_base=args.public_base,
+        credentials_path=args.credentials,
+    )
     result = publish(
         args.source,
         args.vendor_url,
@@ -227,6 +261,7 @@ def main() -> None:
         args.index,
         args.credentials,
         args.slices_dir,
+        backend=backend,
     )
     print(json.dumps(result, indent=2))
 

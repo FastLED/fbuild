@@ -101,8 +101,28 @@ class FetchOneTest(unittest.TestCase):
         self.assertEqual(len(s3.uploads), 1)
         _, bucket, key, extra, data = s3.uploads[0]
         self.assertEqual((bucket, key, data), (mirror.BUCKET, KEY, body))
-        self.assertEqual(extra, {"ACL": "public-read"})
+        self.assertEqual(
+            extra,
+            {
+                "ACL": "public-read",
+                "CacheControl": mirror.CACHE_CONTROL,
+            },
+        )
         self.assertEqual(leftovers, [], "the temp download must be removed")
+
+    def test_r2_mode_omits_acl_and_keeps_cache_control(self) -> None:
+        body = b"r2 archive bytes"
+        sha = hashlib.sha256(body).hexdigest()
+        prev_acl = mirror.USE_ACL
+        mirror.USE_ACL = False
+        try:
+            result, s3, _ = fetch([FakeResponse(200, body)], sha, len(body))
+        finally:
+            mirror.USE_ACL = prev_acl
+        self.assertEqual(result, ("done", None, len(body)))
+        extra = s3.uploads[0][3]
+        self.assertNotIn("ACL", extra)
+        self.assertEqual(extra["CacheControl"], mirror.CACHE_CONTROL)
 
     def test_size_disagreement_is_recorded_as_metadata(self) -> None:
         body = b"abc"

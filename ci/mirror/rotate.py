@@ -67,8 +67,10 @@ SSH_OPTS = [
     "ConnectTimeout=15",
 ]
 
-BUCKET = "fbuild"
-BUCKET_REGION = "sfo3"
+BUCKET = os.environ.get("FBUILD_MIRROR_BUCKET", "fbuild")
+BUCKET_REGION = os.environ.get("FBUILD_MIRROR_REGION", "sfo3")
+BUCKET_BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "do-spaces").strip().lower()
+BUCKET_ENDPOINT = os.environ.get("FBUILD_MIRROR_ENDPOINT", "").strip()
 STATE_PREFIX = "_state/"
 # Also read by ci/gen_mirror_manifest.py (its STATE_DB_KEY).
 STATE_KEY = STATE_PREFIX + "manifest.db"
@@ -109,14 +111,40 @@ def s3() -> Any:
     import boto3
     from botocore.client import Config
 
-    creds = json.loads(CREDS.read_text())
+    key_id, secret = mirror._load_s3_credentials(CREDS)
+    if BUCKET_ENDPOINT:
+        endpoint_url = BUCKET_ENDPOINT
+        region = "auto" if BUCKET_BACKEND in ("r2", "cloudflare-r2", "cloudflare") and BUCKET_REGION == "sfo3" else BUCKET_REGION
+    elif BUCKET_BACKEND in ("r2", "cloudflare-r2", "cloudflare"):
+        account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        if not account_id:
+            raise ValueError(
+                "R2 backend requires FBUILD_MIRROR_ENDPOINT or CLOUDFLARE_ACCOUNT_ID"
+            )
+        endpoint_url = f"https://{account_id}.r2.cloudflarestorage.com"
+        region = "auto"
+    else:
+        endpoint_url = f"https://{BUCKET_REGION}.digitaloceanspaces.com"
+        region = BUCKET_REGION
+    cfg_kwargs: dict[str, Any] = {
+        "signature_version": "s3v4",
+        "retries": {"max_attempts": 5, "mode": "standard"},
+    }
+    try:
+        cfg = Config(
+            **cfg_kwargs,
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        )
+    except TypeError:
+        cfg = Config(**cfg_kwargs)
     return boto3.client(
         "s3",
-        region_name=BUCKET_REGION,
-        endpoint_url=f"https://{BUCKET_REGION}.digitaloceanspaces.com",
-        aws_access_key_id=creds["access_key"],
-        aws_secret_access_key=creds["secret_key"],
-        config=Config(retries={"max_attempts": 5, "mode": "standard"}),
+        region_name=region,
+        endpoint_url=endpoint_url,
+        aws_access_key_id=key_id,
+        aws_secret_access_key=secret,
+        config=cfg,
     )
 
 
