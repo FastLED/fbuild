@@ -9,6 +9,7 @@ Holds every shared engine module — `pipeline`, `compiler`, `compile_many`,
 `include_farm`,
 `script_runtime`, `flag_overlay`, `build_info`, `build_output`,
 `eh_frame_policy`, `zccache`/`zccache_embedded`, `arduino_props`, `fqbn`,
+`fqbn_install`, `fqbn_recipe`, `fqbn_toolchain`, `fqbn_compile`,
 `compile_backend`, `parallel`, `perf_log`, `package_override`, `resolution`,
 `mcu_config` — plus the `PlatformSupport` / `BuildOrchestrator` trait
 definitions the per-platform crates implement.
