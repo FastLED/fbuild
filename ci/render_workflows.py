@@ -312,7 +312,7 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         "        with:\n"
         f"          ref: {ref}\n"
         "          persist-credentials: false\n"
-        "      - uses: zackees/setup-soldr@v0\n"
+        "      - uses: forge-ci/setup-soldr@v0\n"
         "        with:\n"
         "          s3-bucket: forge-ci-cache\n"
         "          s3-endpoint: sfo3.digitaloceanspaces.com\n"
@@ -446,7 +446,7 @@ def render_reuse_decision() -> str:
         "        continue-on-error: true\n"
         f"        timeout-minutes: {checkout_t}\n"
         "        with:\n"
-        "          repository: zackees/ci.yml\n"
+        "          repository: forge-ci/ci.yml\n"
         f"          ref: {CI_LINT_SHA}\n"
         "          path: .ci-lint\n"
         "          persist-credentials: false\n"
@@ -471,7 +471,7 @@ def render_reuse_decision() -> str:
 # live cache families (FastLED/fbuild#2071), so keep it at CI_LINT_SHA or newer.
 QUEUE_JANITOR_CI_LINT_SHA = CI_LINT_SHA
 QUEUE_JANITOR_NEEDS = (
-    "cancel-superseded", "verify", "linux", "glibc_floor", "prooft", "dylint", "board_plan", "fbuild_bin",
+    "cancel-superseded", "verify", "linux", "glibc_floor", "dylint", "board_plan", "fbuild_bin",
     "pr_boards", "reuse_decision", "test", "full", "selected-coverage", "ci-summary",
 )
 # CI summary needs every ci-minimal job except the janitor (which runs after
@@ -512,71 +512,22 @@ def render_glibc_floor_call() -> str:
     )
 
 
-def render_prooft_job() -> str:
-    """Judge `./push`'s Ci-Attestation trailers (forge-ci/prooft) from the PR base.
-
-    The base is checked out, so ci/prooft_verify.py, its pinned prooft
-    revision and ci-attestations.yml all come from the base: a PR cannot edit
-    what judges it. The merge group uses its recorded base and head.
-    """
-    return (
-        "  prooft:\n"
-        "    name: Prooft attestation plan\n"
-        "    runs-on: ubuntu-latest\n"
-        "    timeout-minutes: 5\n"
-        "    permissions:\n"
-        "      contents: read\n"
-        "      pull-requests: read\n"
-        "    outputs:\n"
-        "      skip_linux: ${{ steps.plan.outputs.skip_linux }}\n"
-        "      skip_policy: ${{ steps.plan.outputs.skip_policy }}\n"
-        "      skip_dylint: ${{ steps.plan.outputs.skip_dylint }}\n"
-        "      skip_gate: ${{ steps.plan.outputs.skip_gate }}\n"
-        "    steps:\n"
-        "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
-        "        with:\n"
-        "          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}\n"
-        "          fetch-depth: 0\n"
-        "          persist-credentials: false\n"
-        "      - uses: astral-sh/setup-uv@v3\n"
-        "      - name: Plan attested skips\n"
-        "        id: plan\n"
-        # A base without the verifier (the PR that introduces it) skips the
-        # step: empty outputs never equal 'true', so Dylint runs.
-        "        if: hashFiles('ci/prooft_verify.py') != ''\n"
-        "        env:\n"
-        "          EVENT_NAME: ${{ github.event_name }}\n"
-        "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}\n"
-        "          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}\n"
-        "          QUEUE_REF: ${{ github.event.merge_group.head_ref }}\n"
-        "          GH_TOKEN: ${{ github.token }}\n"
-        "          PR_TITLE: ${{ github.event.pull_request.title || '' }}\n"
-        "          EXTENDED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-test') || contains(github.event.pull_request.labels.*.name, 'ci-full') }}\n"
-        "          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}\n"
-        "        run: uv run --no-project python -m ci.prooft_verify\n"
-    )
-
-
 def render_dylint_call() -> str:
-    """Dylint inside ci-minimal, so the single `CI summary` gate sees its jobs.
+    """Single consolidated soldr lint pass inside ci-minimal, skippable on valid attestation.
 
-    dylint.yml no longer has its own pull_request/merge_group triggers; PRs and
-    the merge queue run it only through the callers rendered here and in
-    ci-full. `lane` names the call site because ci-full calls dylint.yml a
-    second time inside the same run, and a called workflow's `github` context
-    belongs to the top-level caller -- the group would otherwise collide and
-    the two calls would cancel each other (FastLED/fbuild#1874).
+    dylint.yml has no standalone pull_request/merge_group triggers; PRs and the
+    merge queue run it only through ci-minimal (or ci-full when the `ci-full`
+    label is selected, so it never runs twice on a `ci-full` PR). Client-side
+    attestation is optional: valid `Ci-Attestation:` commit trailers skip
+    `dylint` via `verify`'s `skip_dylint` output; unattested pushes run it once
+    on Dell `actions/pool-select`.
     """
     return (
-        render_prooft_job()
-        + "  dylint:\n"
-        # Skipped only when the base-owned prooft verdict credits every
-        # dylint.yml job; a failed or missing verdict runs Dylint.
-        "    needs: [prooft]\n"
-        "    if: ${{ !cancelled() && !(needs.prooft.result == 'success'"
-        " && needs.prooft.outputs.skip_policy == 'true'"
-        " && needs.prooft.outputs.skip_dylint == 'true'"
-        " && needs.prooft.outputs.skip_gate == 'true') }}\n"
+        "  dylint:\n"
+        "    needs: [verify]\n"
+        "    if: ${{ !cancelled() && !(needs.verify.result == 'success'"
+        " && needs.verify.outputs.skip_dylint == 'true')"
+        " && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full')) }}\n"
         "    uses: ./.github/workflows/dylint.yml\n"
         "    secrets: inherit\n"
         "    with:\n"
@@ -676,7 +627,7 @@ def render_queue_cache_janitor() -> str:
         "          sparse-checkout-cone-mode: false\n"
         "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
         "        with:\n"
-        "          repository: zackees/ci.yml\n"
+        "          repository: forge-ci/ci.yml\n"
         f"          ref: {QUEUE_JANITOR_CI_LINT_SHA}\n"
         "          path: .ci-lint\n"
         "          persist-credentials: false\n"
@@ -690,14 +641,18 @@ def render_queue_cache_janitor() -> str:
 
 
 def render_local_gate_verify() -> str:
-    """Report optional local proof without gating hosted validation (#1698)."""
+    """Verify optional client-side lint attestation and emit per-job skip outputs."""
     return """  verify:
     name: Verify local gate
-    continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
+    outputs:
+      attested: ${{ steps.verify.outputs.attested }}
+      trusted: ${{ steps.verify.outputs.trusted }}
+      skip_dylint: ${{ steps.verify.outputs.skip_dylint }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -705,21 +660,25 @@ def render_local_gate_verify() -> str:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v3
-      - name: Verify source-bound local proof
+      - name: Verify client-optional lint attestation
+        id: verify
         env:
           GATE_EVENT: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
           CI_LINT_SOURCE: git+https://github.com/__CI_LINT_SOURCE__
         run: |
-          if [ "$GATE_EVENT" = "pull_request" ]; then
-            if ! uvx --from "$CI_LINT_SOURCE" ci-lint local-gate verify --repo .; then
-              echo "::warning::Optional local proof could not be verified; hosted CI provides validation."
-            fi
+          if [ "$GATE_EVENT" = "pull_request" ] || [ "$GATE_EVENT" = "merge_group" ]; then
+            git init -q "$RUNNER_TEMP/ci-lint"
+            git -C "$RUNNER_TEMP/ci-lint" fetch --depth 1 https://github.com/forge-ci/ci.yml.git __CI_LINT_SHA__
+            git -C "$RUNNER_TEMP/ci-lint" checkout -q FETCH_HEAD
+            PYTHONPATH="$RUNNER_TEMP/ci-lint" python3 -m ci_lint local-gate verify --repo . --trust --github-output
           else
-            echo "Local proof is advisory; hosted CI provides validation"
+            echo "attested=false" >> "$GITHUB_OUTPUT"
+            echo "trusted=false" >> "$GITHUB_OUTPUT"
+            echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
+            echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
-""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE)
+""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE).replace("__CI_LINT_SHA__", CI_LINT_SHA)
 
 
 def render_ci(boards: list[dict], tier: str, families: dict) -> str:
@@ -879,9 +838,8 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + (render_cancel_superseded() if minimal else "")
         + verify
         + "  linux:\n"
-        + ("    needs: [prooft]\n"
-           "    if: >-\n"
-           "      ${{ !cancelled() && !(needs.prooft.result == 'success' && needs.prooft.outputs.skip_linux == 'true')\n"
+        + ("    if: >-\n"
+           "      ${{ !cancelled()\n"
            "          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full'))) }}\n"
            if minimal else gate + "    needs: verify\n")
         + "    uses: ./.github/workflows/check-ubuntu.yml\n"
@@ -974,12 +932,11 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
            "  selected-coverage:\n"
            "    name: CI selected coverage\n"
            "    if: always()\n"
-           "    needs: [linux, prooft, test, full, pr_boards]\n"
+           "    needs: [linux, test, full, pr_boards]\n"
            "    runs-on: ubuntu-latest\n"
            "    steps:\n"
            "      - env:\n"
            "          LINUX: ${{ needs.linux.result }}\n"
-           "          LINUX_ATTESTED: ${{ needs.prooft.result == 'success' && needs.prooft.outputs.skip_linux == 'true' }}\n"
            "          TEST_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-test') }}\n"
            "          TEST_RESULT: ${{ needs.test.result }}\n"
            "          FULL_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}\n"
@@ -993,9 +950,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
            "          elif [ \"$TEST_SELECTED\" = true ]; then\n"
            "            test \"$TEST_RESULT\" = success\n"
            "          else\n"
-           "            if [ \"$LINUX\" != skipped ] || [ \"$LINUX_ATTESTED\" != true ]; then\n"
-           "              test \"$LINUX\" = success\n"
-           "            fi\n"
+           "            test \"$LINUX\" = success\n"
            "            # Path-selected boards: skipped when the PR touches none.\n"
            "            case \"$PR_BOARDS\" in success|skipped) ;; *) exit 1 ;; esac\n"
            "          fi\n"

@@ -35,7 +35,7 @@ jobs:
       - uses: astral-sh/setup-uv@v3
 
       - name: Setup soldr
-        uses: zackees/setup-soldr@v0
+        uses: forge-ci/setup-soldr@v0
         with:
           cache-key-suffix: esp32s3-size-parity-size-parity
           cache: true

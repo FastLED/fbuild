@@ -33,25 +33,25 @@ class LintEntrypointTests(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch.dict(main.__globals__, {"run": run}):
             return main()
 
-    def test_full_lint_runs_workspace_dylint_after_clippy(self) -> None:
+    def test_full_lint_runs_soldr_lint(self) -> None:
         main = self.module["main"]
         with patch.object(sys, "argv", ["lint"]), patch.dict(main.__globals__, {"run": self.run_command}):
             self.assertEqual(0, main())
-        self.assertEqual([sys.executable, "-m", "ci.run_dylint"], self.commands[-1])
-        self.assertEqual("clippy", self.commands[-2][2])
+        self.assertEqual(["soldr", "lint", "rust", "--host-only", "--check"], self.commands[-1])
 
-    def test_fix_mode_still_runs_dylint(self) -> None:
+    def test_fix_mode_runs_fmt_then_soldr_lint(self) -> None:
         main = self.module["main"]
         with patch.object(sys, "argv", ["lint", "--fix"]), patch.dict(main.__globals__, {"run": self.run_command}):
             self.assertEqual(0, main())
-        self.assertEqual([sys.executable, "-m", "ci.run_dylint"], self.commands[-1])
+        self.assertEqual(["soldr", "cargo", "fmt", "--all"], self.commands[0])
+        self.assertEqual(["soldr", "lint", "rust", "--host-only", "--check"], self.commands[-1])
 
-    def test_single_file_runs_dylint_too(self) -> None:
+    def test_single_file_runs_soldr_lint_for_package(self) -> None:
         main = self.module["main"]
         file_arg = ROOT / "crates" / "fbuild-core" / "src" / "lib.rs"
         with patch.object(sys, "argv", ["lint", str(file_arg)]), patch.dict(main.__globals__, {"run": self.run_command}):
             self.assertEqual(0, main())
-        self.assertEqual([sys.executable, "-m", "ci.run_dylint", "--package", "fbuild-core"], self.commands[-1])
+        self.assertEqual(["soldr", "lint", "rust", "--host-only", "--check", "-p", "fbuild-core"], self.commands[-1])
 
     def test_policy_precheck_failure_blocks_every_rust_step(self) -> None:
         """A failing toolchain-pin or boundary check must stop the run before Rust."""
@@ -60,24 +60,14 @@ class LintEntrypointTests(unittest.TestCase):
         self.assertEqual(1, len(self.commands), self.commands)
         self.assertIn("check_rust_toolchain_pins.py", self.commands[0][-1])
 
-    def test_format_failure_skips_clippy_and_dylint(self) -> None:
-        rc = self.main_with(self.failing_command("fmt", 1), ["lint"])
-        self.assertEqual(1, rc)
-        self.assertFalse(any("clippy" in part for cmd in self.commands for part in cmd), self.commands)
-        self.assertFalse(any("ci.run_dylint" in part for cmd in self.commands for part in cmd), self.commands)
-
-    def test_clippy_failure_skips_dylint_and_is_propagated(self) -> None:
-        """A green summary over a red clippy would let broken code through."""
-        rc = self.main_with(self.failing_command("clippy", 2), ["lint"])
+    def test_soldr_lint_failure_is_propagated(self) -> None:
+        rc = self.main_with(self.failing_command("lint", 2), ["lint"])
         self.assertEqual(2, rc)
-        self.assertFalse(
-            any("ci.run_dylint" in part for cmd in self.commands for part in cmd),
-            self.commands,
-        )
 
-    def test_dylint_failure_is_propagated(self) -> None:
-        rc = self.main_with(self.failing_command("ci.run_dylint", 3), ["lint"])
+    def test_fix_format_failure_skips_soldr_lint(self) -> None:
+        rc = self.main_with(self.failing_command("fmt", 3), ["lint", "--fix"])
         self.assertEqual(3, rc)
+        self.assertEqual(1, len(self.commands), self.commands)
 
     def test_missing_file_fails_before_running_anything(self) -> None:
         rc = self.main_with(self.run_command, ["lint", str(ROOT / "crates" / "gone.rs")])

@@ -35,11 +35,15 @@ jobs:
         run: python3 ci/cancel_superseded.py
   verify:
     name: Verify local gate
-    continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
+    outputs:
+      attested: ${{ steps.verify.outputs.attested }}
+      trusted: ${{ steps.verify.outputs.trusted }}
+      skip_dylint: ${{ steps.verify.outputs.skip_dylint }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -47,65 +51,36 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v3
-      - name: Verify source-bound local proof
+      - name: Verify client-optional lint attestation
+        id: verify
         env:
           GATE_EVENT: ${{ github.event_name }}
-          CI_LINT_SOURCE: git+https://github.com/zackees/ci.yml@635fb1262b59702b9293a145e7201410612104e5
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_LINT_SOURCE: git+https://github.com/forge-ci/ci.yml@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
         run: |
-          if [ "$GATE_EVENT" = "pull_request" ]; then
-            if ! uvx --from "$CI_LINT_SOURCE" ci-lint local-gate verify --repo .; then
-              echo "::warning::Optional local proof could not be verified; hosted CI provides validation."
-            fi
+          if [ "$GATE_EVENT" = "pull_request" ] || [ "$GATE_EVENT" = "merge_group" ]; then
+            git init -q "$RUNNER_TEMP/ci-lint"
+            git -C "$RUNNER_TEMP/ci-lint" fetch --depth 1 https://github.com/forge-ci/ci.yml.git f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+            git -C "$RUNNER_TEMP/ci-lint" checkout -q FETCH_HEAD
+            PYTHONPATH="$RUNNER_TEMP/ci-lint" python3 -m ci_lint local-gate verify --repo . --trust --github-output
           else
-            echo "Local proof is advisory; hosted CI provides validation"
+            echo "attested=false" >> "$GITHUB_OUTPUT"
+            echo "trusted=false" >> "$GITHUB_OUTPUT"
+            echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
+            echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
   linux:
-    needs: [prooft]
     if: >-
-      ${{ !cancelled() && !(needs.prooft.result == 'success' && needs.prooft.outputs.skip_linux == 'true')
+      ${{ !cancelled()
           && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full'))) }}
     uses: ./.github/workflows/check-ubuntu.yml
     secrets: inherit
     with:
       ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       glibc_floor: false
-  prooft:
-    name: Prooft attestation plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      skip_linux: ${{ steps.plan.outputs.skip_linux }}
-      skip_policy: ${{ steps.plan.outputs.skip_policy }}
-      skip_dylint: ${{ steps.plan.outputs.skip_dylint }}
-      skip_gate: ${{ steps.plan.outputs.skip_gate }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v3
-      - name: Plan attested skips
-        id: plan
-        if: hashFiles('ci/prooft_verify.py') != ''
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
-          GH_TOKEN: ${{ github.token }}
-          PR_TITLE: ${{ github.event.pull_request.title || '' }}
-          EXTENDED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-test') || contains(github.event.pull_request.labels.*.name, 'ci-full') }}
-          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-        run: uv run --no-project python -m ci.prooft_verify
   dylint:
-    needs: [prooft]
-    if: ${{ !cancelled() && !(needs.prooft.result == 'success' && needs.prooft.outputs.skip_policy == 'true' && needs.prooft.outputs.skip_dylint == 'true' && needs.prooft.outputs.skip_gate == 'true') }}
+    needs: [verify]
+    if: ${{ !cancelled() && !(needs.verify.result == 'success' && needs.verify.outputs.skip_dylint == 'true') && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full')) }}
     uses: ./.github/workflows/dylint.yml
     secrets: inherit
     with:
@@ -160,7 +135,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: zackees/setup-soldr@v0
+      - uses: forge-ci/setup-soldr@v0
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
@@ -217,8 +192,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         with:
-          repository: zackees/ci.yml
-          ref: 635fb1262b59702b9293a145e7201410612104e5
+          repository: forge-ci/ci.yml
+          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
           path: .ci-lint
           persist-credentials: false
       - uses: astral-sh/setup-uv@v3
@@ -249,12 +224,11 @@ jobs:
   selected-coverage:
     name: CI selected coverage
     if: always()
-    needs: [linux, prooft, test, full, pr_boards]
+    needs: [linux, test, full, pr_boards]
     runs-on: ubuntu-latest
     steps:
       - env:
           LINUX: ${{ needs.linux.result }}
-          LINUX_ATTESTED: ${{ needs.prooft.result == 'success' && needs.prooft.outputs.skip_linux == 'true' }}
           TEST_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-test') }}
           TEST_RESULT: ${{ needs.test.result }}
           FULL_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
@@ -268,16 +242,14 @@ jobs:
           elif [ "$TEST_SELECTED" = true ]; then
             test "$TEST_RESULT" = success
           else
-            if [ "$LINUX" != skipped ] || [ "$LINUX_ATTESTED" != true ]; then
-              test "$LINUX" = success
-            fi
+            test "$LINUX" = success
             # Path-selected boards: skipped when the PR touches none.
             case "$PR_BOARDS" in success|skipped) ;; *) exit 1 ;; esac
           fi
   ci-summary:
     name: CI summary
     if: always()
-    needs: [cancel-superseded, verify, linux, glibc_floor, prooft, dylint, board_plan, fbuild_bin, pr_boards, test, full, selected-coverage]
+    needs: [cancel-superseded, verify, linux, glibc_floor, dylint, board_plan, fbuild_bin, pr_boards, test, full, selected-coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -298,7 +270,7 @@ jobs:
         run: python3 -P ci/gate_jobs.py
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, verify, linux, glibc_floor, prooft, dylint, board_plan, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
+    needs: [cancel-superseded, verify, linux, glibc_floor, dylint, board_plan, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
     if: always() && github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -316,8 +288,8 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          repository: zackees/ci.yml
-          ref: 635fb1262b59702b9293a145e7201410612104e5
+          repository: forge-ci/ci.yml
+          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
           path: .ci-lint
           persist-credentials: false
           sparse-checkout: ci_lint

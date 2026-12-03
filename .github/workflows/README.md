@@ -132,13 +132,13 @@ block fails CI with a copy-paste fix.
 
 ### Bumping soldr
 
-Every setup-soldr step uses the floating `zackees/setup-soldr@v0` reference
+Every setup-soldr step uses the floating `forge-ci/setup-soldr@v0` reference
 and does not pin a soldr binary `version:`; the action installs the latest
 release, so there is nothing to bump here. No call site pins an exact
 setup-soldr commit (the last exact-SHA pins moved to `@v0` in #2123).
 
 To canary an unreleased setup-soldr change against fbuild, open a
-not-for-merge PR that temporarily points one or more `zackees/setup-soldr`
+not-for-merge PR that temporarily points one or more `forge-ci/setup-soldr`
 references at the setup-soldr commit SHA, add the `ci-full` label so the
 full Linux/Windows/macOS matrix runs, and close the PR once the result is
 recorded. Never merge an exact-SHA pin to `main`.

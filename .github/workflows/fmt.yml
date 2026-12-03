@@ -1,5 +1,8 @@
 name: Formatting
 
+# Formatting on PRs and main pushes is covered by the single consolidated
+# `soldr lint` pass in ci-minimal.yml -> dylint.yml (forge-ci/ci.yml#624).
+# This reusable workflow remains available for ci-full.yml and manual dispatch.
 on:
   workflow_dispatch: {}
   workflow_call:
@@ -8,15 +11,7 @@ on:
         type: string
         required: false
         default: ""
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
 
-# Auto-cancel superseded PR runs: pushing again to a feature branch
-# supersedes the in-flight run instead of queueing behind it. Non-PR
-# events key on run_id so each gets its own group -- a shared group keeps
-# only ONE pending run, which would silently drop queued main SHAs.
 concurrency:
   group: fmt.yml-${{ inputs.ref != '' && github.run_id || (github.event_name == 'pull_request' && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -25,11 +20,6 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  # Runner selection (FastLED/fbuild#2214): pool-select reads the forge pool's
-  # tokenless status endpoint and answers FORGE_POOL_LABELS (the self-hosted
-  # Linux x64 Dell pool) when a matching runner is idle, otherwise
-  # ubuntu-latest. Never for a pull request (`allow_pr: false`): fork PRs may
-  # not run on self-hosted hardware and PR lanes stay hosted for now.
   pool:
     name: Select runner
     if: >-
@@ -46,41 +36,14 @@ jobs:
       - name: Select pool or hosted
         id: select
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@a36bc81ad6ada5fb17398e3e7ba38435cc67a951
+        uses: forge-ci/ci.yml/actions/pool-select@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
           fallback: ubuntu-latest
 
-  prooft:
-    name: Prooft formatting plan
-    if: github.event_name == 'pull_request' && inputs.ref == ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      skip_fmt: ${{ steps.plan.outputs.skip_fmt }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v3
-      - name: Plan attested skip
-        id: plan
-        if: hashFiles('ci/prooft_verify.py') != ''
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          EXTENDED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
-          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: uv run --no-project python -m ci.prooft_verify
   fmt:
-    needs: [prooft, pool]
-    if: ${{ !cancelled() && !(needs.prooft.result == 'success' && needs.prooft.outputs.skip_fmt == 'true') }}
+    needs: [pool]
+    if: ${{ !cancelled() }}
     name: Formatting
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 15
@@ -90,18 +53,13 @@ jobs:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
       - name: Setup soldr
         id: setup-soldr
-        uses: zackees/setup-soldr@v0
+        uses: forge-ci/setup-soldr@v0
         with:
           cache-key-suffix: fmt-fmt
           cache: true
           build-cache: true
           target-cache: false
           prebuild-deps: none
-          # Opt out of the implicit `SOLDR_LINKER=fast` injection so cargo /
-          # rust-toolchain.toml stays in charge. Silences the routine
-          # "defaulting SOLDR_LINKER=fast" warning (issue #400 /
-          # setup-soldr#377). `cargo fmt` does not link anything so this
-          # is purely cosmetic, but it removes the annotation.
           linker: platform-default
       # setup-soldr provisions the pinned toolchain with profile=minimal,
       # which omits rustfmt. Without this step, `cargo fmt` silently falls

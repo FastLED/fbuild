@@ -72,20 +72,8 @@ def main() -> int:
             return rc
         crate = detect_crate(file_path)
         if crate:
-            rc = run(
-                [
-                    "soldr", "cargo", "clippy",
-                    "-p", crate, "--all-targets", "--", "-D", "warnings",
-                ]
-            )
-        else:
-            rc = run(
-                [
-                    "soldr", "cargo", "clippy",
-                    "--workspace", "--all-targets", "--", "-D", "warnings",
-                ]
-            )
-        return rc if rc else run_dylint(crate)
+            return run(["soldr", "lint", "rust", "--host-only", "--check", "-p", crate])
+        return run(["soldr", "lint", "rust", "--host-only", "--check"])
 
     # Full workspace mode
     for checker in (
@@ -95,20 +83,7 @@ def main() -> int:
         rc = run([sys.executable, checker])
         if rc != 0:
             return rc
-    rc = run(["soldr", "cargo", "fmt", "--all", "--check"])
-    if rc != 0:
-        print(
-            "Formatting issues found. Run 'uv run --script lint --fix' to auto-fix.",
-            file=sys.stderr,
-        )
-        return 1
-    rc = run(
-        [
-            "soldr", "cargo", "clippy",
-            "--workspace", "--all-targets", "--", "-D", "warnings",
-        ]
-    )
-    return rc if rc else run_dylint()
+    return run(["soldr", "lint", "rust", "--host-only", "--check"])
 
 
 if __name__ == "__main__":
