@@ -7,7 +7,8 @@ use fbuild_core::{FbuildError, Result};
 use crate::downloader::{
     self,
     manifest::{
-        EntryLookup, MirrorEntry, SliceEntry, expand_mirror_urls, extract_bucket_key_from_url,
+        EntryLookup, MirrorEntry, SliceEntry, artifact_mirrors_env_opt_out, encode_key_for_url,
+        expand_mirror_urls, extract_bucket_key_with_mirrors,
     },
 };
 
@@ -113,22 +114,38 @@ fn expand_slice_urls(
     resolved_url: &str,
     index_mirrors: &[String],
 ) -> Vec<String> {
+    if index_mirrors.is_empty() && artifact_mirrors_env_opt_out() {
+        return vec![resolved_url.to_string()];
+    }
     let key = slice
         .key
-        .clone()
-        .or_else(|| extract_bucket_key_from_url(resolved_url));
+        .as_deref()
+        .map(encode_key_for_url)
+        .or_else(|| extract_bucket_key_with_mirrors(resolved_url, index_mirrors));
     let Some(key) = key else {
         return vec![resolved_url.to_string()];
     };
-    let mut mirrors: Vec<String> = index_mirrors.to_vec();
-    for &tmpl in downloader::mirrors::DEFAULT_MIRRORS {
-        if let Some(base) = tmpl.strip_suffix("/{path}") {
-            if !mirrors.iter().any(|m| m == base) {
-                mirrors.push(base.to_string());
-            }
-        }
-    }
+    let mirrors: Vec<String> = if !index_mirrors.is_empty() {
+        index_mirrors.to_vec()
+    } else {
+        downloader::mirrors::DEFAULT_MIRRORS
+            .iter()
+            .filter_map(|tmpl| tmpl.strip_suffix("/{path}").map(str::to_string))
+            .collect()
+    };
     expand_mirror_urls(&mirrors, &key, &[resolved_url.to_string()])
+}
+
+fn resolve_slice_url(base: &str, slice_url: &str) -> Result<String> {
+    if slice_url.contains("://") {
+        return reqwest::Url::parse(slice_url)
+            .map(String::from)
+            .map_err(|e| FbuildError::PackageError(format!("invalid slice URL: {e}")));
+    }
+    reqwest::Url::parse(base)
+        .and_then(|b| b.join(slice_url))
+        .map(String::from)
+        .map_err(|e| FbuildError::PackageError(format!("invalid slice base URL: {e}")))
 }
 
 #[cfg(test)]
@@ -159,12 +176,8 @@ pub(crate) fn select_with_mirrors(
     if let (Some(chip), Some(entry)) = (&chip, entry) {
         if !entry.yanked {
             if let Some(slice) = entry.slices.as_ref().and_then(|s| s.get(chip)) {
-                let resolved = reqwest::Url::parse(base)
-                    .and_then(|b| b.join(&slice.url))
-                    .map_err(|e| {
-                        FbuildError::PackageError(format!("invalid slice base URL: {e}"))
-                    })?;
-                let mut candidates = expand_slice_urls(slice, resolved.as_str(), index_mirrors);
+                let resolved = resolve_slice_url(base, &slice.url)?;
+                let mut candidates = expand_slice_urls(slice, &resolved, index_mirrors);
                 let primary = candidates.remove(0);
                 return Ok(Selection {
                     url: primary,
@@ -177,24 +190,7 @@ pub(crate) fn select_with_mirrors(
             tracing::info!("no ESP libs slice for {chip}; using mirrored whole bundle");
         }
     }
-    let mut whole_candidates = entry
-        .filter(|e| !e.yanked)
-        .map(|e| {
-            let key = e
-                .key
-                .clone()
-                .or_else(|| e.urls.iter().find_map(|u| extract_bucket_key_from_url(u)));
-            match key {
-                Some(key) if !index_mirrors.is_empty() => {
-                    expand_mirror_urls(index_mirrors, &key, &e.urls)
-                }
-                _ => e.urls.clone(),
-            }
-        })
-        .unwrap_or_default();
-    if whole_candidates.is_empty() {
-        whole_candidates.push(request.url.to_string());
-    }
+    let mut whole_candidates = whole_bundle_candidates(request.url, entry, index_mirrors);
     let whole_url = whole_candidates.remove(0);
     Ok(Selection {
         url: whole_url,
@@ -203,6 +199,39 @@ pub(crate) fn select_with_mirrors(
         chip: None,
         checksum: entry.filter(|e| !e.yanked).and_then(|e| e.sha256.clone()),
     })
+}
+
+fn whole_bundle_candidates(
+    request_url: &str,
+    entry: Option<&MirrorEntry>,
+    index_mirrors: &[String],
+) -> Vec<String> {
+    let mut candidates = entry
+        .filter(|e| !e.yanked)
+        .map(|e| {
+            let key = e.key.as_deref().map(encode_key_for_url).or_else(|| {
+                e.urls
+                    .iter()
+                    .find_map(|u| extract_bucket_key_with_mirrors(u, index_mirrors))
+            });
+            match key {
+                Some(key) if !index_mirrors.is_empty() => {
+                    expand_mirror_urls(index_mirrors, &key, &e.urls)
+                }
+                _ => e.urls.clone(),
+            }
+        })
+        .unwrap_or_default();
+    if candidates.is_empty() {
+        candidates.push(request_url.to_string());
+    }
+    if std::env::var(downloader::mirrors::MIRROR_FIRST_ENV).is_ok()
+        && !downloader::mirrors::mirror_first_requested()
+    {
+        candidates.retain(|u| u != request_url);
+        candidates.insert(0, request_url.to_string());
+    }
+    candidates
 }
 
 /// A chip slice the mirror publishes for one artifact, with its integrity
@@ -246,10 +275,24 @@ pub(crate) async fn published_slice(
         return None;
     }
     let manifest = downloader::published_manifest().await?;
-    let entry = match manifest.entry_lookup(url, Some(shard)).await {
+    let canonical = downloader::mirrors::canonical_url(url);
+    let norm_chip = chip_name(chip);
+    let mut entry = match manifest.entry_lookup(&canonical, Some(shard)).await {
         EntryLookup::Found(entry) => Some(entry),
         EntryLookup::NotListed | EntryLookup::Unavailable => None,
     };
+    if let Some(ref e) = entry {
+        let missing_slice =
+            !e.yanked && e.slices.as_ref().and_then(|s| s.get(&norm_chip)).is_none();
+        if missing_slice {
+            if let Some(EntryLookup::Found(fresh)) = manifest
+                .revalidate_slice_miss(&canonical, Some(shard), &norm_chip)
+                .await
+            {
+                entry = Some(fresh);
+            }
+        }
+    }
     let request = FetchRequest {
         name,
         version,
@@ -258,13 +301,8 @@ pub(crate) async fn published_slice(
         prebuilt_libs: PrebuiltLibsPolicy::Slices,
     };
     let index_mirrors = manifest.effective_mirrors();
-    let selection = select_with_mirrors(
-        &request,
-        entry.as_deref(),
-        manifest.base_url().unwrap_or(""),
-        &index_mirrors,
-    )
-    .ok()?;
+    let base = manifest.active_base_url().unwrap_or_default();
+    let selection = select_with_mirrors(&request, entry.as_deref(), &base, &index_mirrors).ok()?;
     let slice = selection.slice?;
     Some(SliceFetch {
         url: selection.url,
@@ -312,26 +350,32 @@ impl FetchRequest<'_> {
         root: &Path,
         manifest: Option<&downloader::MirrorManifest>,
     ) -> Result<NormalizedPath> {
-        let entry = match manifest {
-            Some(m) => match m
-                .entry_lookup(
-                    self.url,
-                    Some(slice_shard(self.name).unwrap_or("@esp-libs")),
-                )
-                .await
-            {
+        let shard = slice_shard(self.name);
+        let canonical = downloader::mirrors::canonical_url(self.url);
+        let mut entry = match manifest {
+            Some(m) => match m.entry_lookup(&canonical, shard).await {
                 EntryLookup::Found(e) => Some(e),
                 EntryLookup::NotListed | EntryLookup::Unavailable => None,
             },
             None => None,
         };
+        if let (Some(m), Some(ref e), Some(variant)) = (manifest, &entry, self.variant) {
+            if self.prebuilt_libs.allows_slices() && shard.is_some() && !e.yanked {
+                let norm_chip = chip_name(variant);
+                if e.slices.as_ref().and_then(|s| s.get(&norm_chip)).is_none() {
+                    if let Some(EntryLookup::Found(fresh)) =
+                        m.revalidate_slice_miss(&canonical, shard, &norm_chip).await
+                    {
+                        entry = Some(fresh);
+                    }
+                }
+            }
+        }
         let index_mirrors = manifest.map(|m| m.effective_mirrors()).unwrap_or_default();
-        let selected = select_with_mirrors(
-            self,
-            entry.as_deref(),
-            manifest.and_then(|m| m.base_url()).unwrap_or(""),
-            &index_mirrors,
-        )?;
+        let base = manifest
+            .and_then(|m| m.active_base_url())
+            .unwrap_or_default();
+        let selected = select_with_mirrors(self, entry.as_deref(), &base, &index_mirrors)?;
         self.fetch_selected(root, &selected).await
     }
 
@@ -345,9 +389,9 @@ impl FetchRequest<'_> {
             .parent()
             .ok_or_else(|| FbuildError::PackageError("archive has no parent".into()))?;
         std::fs::create_dir_all(parent)?;
-        // Download in scratch, verify before publishing a cache hit. Mirror
-        // failover and retries are permitted; whole-bundle fallback after all
-        // slice mirrors fail is not.
+        // Download in scratch, verify once before publishing a cache hit.
+        // Mirror failover and retries are permitted; whole-bundle fallback
+        // after all slice mirrors fail is not.
         let scratch = tempfile::tempdir_in(parent)?;
         let downloaded = if let Some(slice) = &selected.slice {
             let mut candidates = vec![selected.url.clone()];
@@ -364,10 +408,6 @@ impl FetchRequest<'_> {
         } else {
             download_whole_candidates(selected, scratch.path()).await?
         };
-        verify(&downloaded, selected.slice.as_ref())?;
-        if let Some(checksum) = &selected.checksum {
-            downloader::verify_checksum(&downloaded, checksum)?;
-        }
         std::fs::rename(downloaded, &path)?;
         Ok(path)
     }
@@ -377,33 +417,22 @@ async fn download_whole_candidates(
     selected: &Selection,
     scratch: &Path,
 ) -> Result<std::path::PathBuf> {
-    if selected.fallback_urls.is_empty() {
-        return downloader::download_file(&selected.url, scratch).await;
-    }
     let mut candidates = vec![selected.url.clone()];
     candidates.extend(selected.fallback_urls.iter().cloned());
-    let mut last_error: Option<FbuildError> = None;
-    for url in &candidates {
-        match downloader::download_file(url, scratch).await {
-            Ok(file) => {
-                if let Some(expected) = &selected.checksum {
-                    if let Err(err) = downloader::verify_checksum(&file, expected) {
-                        let _ = std::fs::remove_file(&file);
-                        tracing::warn!("rejecting whole mirror {url}: {err}");
-                        last_error = Some(err);
-                        continue;
-                    }
-                }
-                return Ok(file);
-            }
-            Err(err) => {
-                tracing::warn!("whole mirror {url} failed: {err}");
-                last_error = Some(err);
-            }
-        }
-    }
-    Err(last_error
-        .unwrap_or_else(|| FbuildError::PackageError("no whole-bundle candidate succeeded".into())))
+    let filename = selected
+        .url
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("archive.bin");
+    downloader::download_whole_streaming_candidates(
+        &candidates,
+        filename,
+        scratch,
+        selected.checksum.as_deref(),
+    )
+    .await
+    .map(NormalizedPath::into_path_buf)
 }
 
 fn verify(path: &Path, slice: Option<&SliceEntry>) -> Result<()> {

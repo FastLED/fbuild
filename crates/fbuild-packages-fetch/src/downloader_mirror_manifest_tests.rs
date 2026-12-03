@@ -225,8 +225,8 @@ fn committed_toolchain_shard_resolves_the_esp32s3_slice() {
     // document is held to.
     assert_eq!(entry.urls.len(), 2);
     assert!(
-        entry.urls[0].starts_with("https://fbuild.sfo3."),
-        "{:?}",
+        super::manifest::extract_bucket_key_from_url(&entry.urls[0]).is_some(),
+        "urls[0] must point at an allowlisted artifact bucket: {:?}",
         entry.urls
     );
     assert_eq!(entry.urls[1], VENDOR_XTENSA);
@@ -237,8 +237,8 @@ fn committed_toolchain_shard_resolves_the_esp32s3_slice() {
         .expect("esp32s3 slice");
     assert_eq!(slice.format, "tar.zst");
     assert!(
-        slice.url.starts_with("https://fbuild.sfo3."),
-        "{}",
+        super::manifest::extract_bucket_key_from_url(&slice.url).is_some(),
+        "slice.url must point at an allowlisted artifact bucket: {}",
         slice.url
     );
     assert!(slice.size > 0);
@@ -878,7 +878,11 @@ async fn committed_manifest_is_accepted_and_prefers_the_bucket() {
                 .iter()
                 .map(|u| u.as_str().unwrap())
                 .collect();
-            assert!(urls[0].starts_with("https://fbuild.sfo3.digitaloceanspaces.com/"));
+            assert!(
+                super::manifest::extract_bucket_key_from_url(urls[0]).is_some(),
+                "urls[0] must point at an allowlisted artifact bucket: {}",
+                urls[0]
+            );
             // Registry shards pair the bucket copy with the PlatformIO vendor
             // URL. The prebuilt ESP libs shard pairs it with the upstream
             // GitHub release instead, and carries additive per-chip slices.
@@ -912,7 +916,11 @@ async fn published_manifest_resolves_live() {
         .await
         .unwrap_or_else(|| panic!("{source} did not serve a valid manifest"));
         let entry = found(&m, vendor, Some("platformio")).await;
-        assert!(entry.urls[0].starts_with("https://fbuild.sfo3.digitaloceanspaces.com/"));
+        assert!(
+            super::manifest::extract_bucket_key_from_url(&entry.urls[0]).is_some(),
+            "urls[0] must point at an allowlisted artifact bucket: {}",
+            entry.urls[0]
+        );
         assert!(entry.sha256.is_some());
     }
 }
@@ -986,7 +994,8 @@ fn index_mirrors_allowlists_r2_and_drops_bad_entries_without_rejecting_manifest(
             {"id": "bad-query", "base_url": "https://pub-abc.r2.dev?x=1", "weight": 70},
             "not-an-object",
             {"id": "do-sfo3", "base_url": "https://fbuild.sfo3.digitaloceanspaces.com", "weight": 50},
-            {"id": "vanity", "base_url": "https://artifacts.fbuild.dev", "weight": 200}
+            {"id": "drained", "base_url": "https://pub-drained.r2.dev", "weight": 0},
+            {"id": "vanity", "base_url": "https://ARTIFACTS.FBUILD.DEV", "weight": 200}
         ],
         "tools": {}
     });
@@ -997,9 +1006,9 @@ fn index_mirrors_allowlists_r2_and_drops_bad_entries_without_rejecting_manifest(
     assert_eq!(
         bases,
         vec![
+            "https://artifacts.fbuild.dev",
             "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev",
             "https://fbuild.sfo3.digitaloceanspaces.com",
-            "https://artifacts.fbuild.dev",
         ]
     );
 }

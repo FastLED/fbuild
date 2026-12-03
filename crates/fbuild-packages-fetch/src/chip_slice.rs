@@ -193,12 +193,24 @@ impl PackageBase {
             slice.size / 1_000_000
         );
         // `.tar.zst` so the extractor selects the zstd reader.
-        downloader::download_verified_candidates(
+        let name = self.name.clone();
+        let version = self.version.clone();
+        downloader::download_verified_candidates_with_progress(
             &slice.candidate_urls(),
             "slice.tar.zst",
             dir,
             slice.size,
             &slice.sha256,
+            &mut |progress: &downloader::DownloadProgress| {
+                install_status::publish_install_status(install_status::status(
+                    &name,
+                    Some(&version),
+                    InstallPhase::Downloading,
+                    InstallRole::Installer,
+                    progress.format_message(),
+                    None::<String>,
+                ));
+            },
         )
         .await
     }

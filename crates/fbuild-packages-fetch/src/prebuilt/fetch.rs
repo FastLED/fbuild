@@ -157,7 +157,15 @@ impl Fetcher {
         let partial = self.dest.join(format!(".{}.partial", asset.sha256));
         let sidecar = self.dest.join(format!(".{}.partial.json", asset.sha256));
         let mut last_error = String::from("asset names no usable https source");
-        for url in asset.urls.iter().filter(|url| allowed_url(url)) {
+        let breaker = crate::downloader::mirrors::circuit_breaker();
+        let allowed: Vec<&String> = asset.urls.iter().filter(|url| allowed_url(url)).collect();
+        let active: Vec<&String> = allowed
+            .iter()
+            .copied()
+            .filter(|url| !breaker.is_tripped(url))
+            .collect();
+        let candidates = if active.is_empty() { allowed } else { active };
+        for url in candidates {
             for fresh in [false, true] {
                 if fresh {
                     remove(&partial).await;
@@ -169,7 +177,14 @@ impl Fetcher {
                     self.resume_or_start(url, asset, &partial, &sidecar).await
                 };
                 if let Err(error) = attempt {
-                    last_error = format!("{url}: {error}");
+                    let msg = error.to_string();
+                    if !matches!(error, FetchError::Transport { .. })
+                        && !msg.contains("HTTP 404")
+                        && !msg.contains("404 Not Found")
+                    {
+                        breaker.record_failure(url);
+                    }
+                    last_error = format!("{url}: {msg}");
                     continue;
                 }
                 match self.verified(&partial, asset).await {
@@ -179,6 +194,7 @@ impl Fetcher {
                             .await
                             .map_err(|error| self.io(&final_path, error))?;
                         remove(&sidecar).await;
+                        breaker.record_success(url);
                         return Ok(Artifact {
                             path: final_path,
                             url: Some(url.clone()),
@@ -190,6 +206,7 @@ impl Fetcher {
                         // partial; only a clean restart can cure it.
                         remove(&partial).await;
                         remove(&sidecar).await;
+                        breaker.record_failure(url);
                         last_error = format!("{url}: body did not match {}", asset.sha256);
                     }
                 }

@@ -676,6 +676,7 @@ pub(super) const FAST_RETRY_TIMING: RetryTiming = RetryTiming {
         Duration::from_millis(10),
         Duration::from_millis(10),
     ],
+    max_bytes: None,
 };
 
 #[tokio::test]

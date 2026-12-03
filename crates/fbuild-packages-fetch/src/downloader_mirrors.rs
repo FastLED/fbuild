@@ -6,22 +6,24 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Result};
 use sha2::Digest;
 
 use super::manifest::{
-    self, ARTIFACT_MIRRORS_ENV, EntryLookup, MirrorEntry, expand_mirror_urls,
-    extract_bucket_key_from_url, is_loopback_url, parse_artifact_mirrors_env,
+    self, ARTIFACT_MIRRORS_ENV, EntryLookup, MirrorEntry, artifact_mirrors_env_opt_out,
+    encode_key_for_url, expand_mirror_urls, extract_bucket_key_with_mirrors, is_loopback_url,
+    parse_artifact_mirrors_env,
 };
 use super::{
     DownloadProgress, RetryTiming, download_file_with_progress_named, get_with_retry_timed,
-    hex_encode, verify_checksum,
+    hex_encode, sha256_file_streaming_async, verify_checksum,
 };
 
 /// Env var that moves the configured mirrors ahead of the primary URL.
-pub(super) const MIRROR_FIRST_ENV: &str = "FBUILD_DOWNLOAD_MIRROR_FIRST";
+pub(crate) const MIRROR_FIRST_ENV: &str = "FBUILD_DOWNLOAD_MIRROR_FIRST";
 
 /// Env var listing operator-configured mirrors.
 pub(super) const MIRRORS_ENV: &str = "FBUILD_DOWNLOAD_MIRRORS";
@@ -42,46 +44,93 @@ pub(super) const DEFAULT_MIRROR: &str = R2_MIRROR;
 /// no manifest `mirrors[]` entry overrides them.
 pub(crate) const DEFAULT_MIRRORS: &[&str] = &[R2_MIRROR, DO_SPACES_MIRROR];
 
-/// Consecutive failures before a mirror host is skipped for the rest of the
-/// process (Decision 5, FastLED/fbuild#2239).
+/// Consecutive host-level failures before a mirror host is tripped
+/// (Decision 5, FastLED/fbuild#2239).
 pub(super) const CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
 
-/// Per-process mirror host circuit breaker. Never skips primary/vendor URLs.
+/// Cooldown before a tripped mirror host gets a half-open probe request in a
+/// long-lived process such as `fbuild-daemon` (Decision 5: 10 minutes).
+pub(super) const CIRCUIT_BREAKER_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Default)]
+struct HostBreakerState {
+    failures: u32,
+    tripped_until: Option<Instant>,
+}
+
+/// Per-process mirror host circuit breaker with time-bounded cooldown and
+/// half-open probing. Never skips primary/vendor URLs, and never trips on
+/// per-object HTTP 404 or local disk I/O errors.
+#[derive(Debug)]
 pub(crate) struct MirrorCircuitBreaker {
-    failures: Mutex<HashMap<String, u32>>,
+    hosts: Mutex<HashMap<String, HostBreakerState>>,
+    cooldown: Duration,
+}
+
+impl Default for MirrorCircuitBreaker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MirrorCircuitBreaker {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::with_cooldown(CIRCUIT_BREAKER_COOLDOWN)
+    }
+
+    pub(crate) fn with_cooldown(cooldown: Duration) -> Self {
+        Self {
+            hosts: Mutex::new(HashMap::new()),
+            cooldown,
+        }
     }
 
     pub(crate) fn is_tripped(&self, url: &str) -> bool {
         let Some(host) = mirror_host(url) else {
             return false;
         };
-        self.failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&host)
-            .copied()
-            .unwrap_or(0)
-            >= CIRCUIT_BREAKER_THRESHOLD
+        let mut map = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = map.get_mut(&host) else {
+            return false;
+        };
+        let Some(until) = state.tripped_until else {
+            return false;
+        };
+        if Instant::now() < until {
+            return true;
+        }
+        // Cooldown expired: allow a half-open probe request. Keeping
+        // `failures >= threshold` means a failed probe immediately re-trips.
+        state.tripped_until = None;
+        false
     }
 
     pub(crate) fn record_failure(&self, url: &str) {
         let Some(host) = mirror_host(url) else {
             return;
         };
-        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        let count = map.entry(host.clone()).or_insert(0);
-        *count = count.saturating_add(1);
-        if *count == CIRCUIT_BREAKER_THRESHOLD {
-            tracing::warn!(
-                "mirror host {host} failed {CIRCUIT_BREAKER_THRESHOLD} consecutive times; \
-                 skipping it for the rest of this process"
-            );
+        let mut map = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let state = map.entry(host.clone()).or_default();
+        state.failures = state.failures.saturating_add(1);
+        if state.failures >= CIRCUIT_BREAKER_THRESHOLD {
+            let was_tripped = state.tripped_until.is_some();
+            state.tripped_until = Some(Instant::now() + self.cooldown);
+            if !was_tripped {
+                tracing::warn!(
+                    "mirror host {host} failed {} consecutive times; skipping it for {}s",
+                    state.failures,
+                    self.cooldown.as_secs()
+                );
+            }
+        }
+    }
+
+    /// Record a download error only when it reflects a host-level mirror
+    /// failure (connect/TLS/timeout/5xx/corrupt bytes) rather than a missing
+    /// object (HTTP 404) or local disk error.
+    pub(crate) fn record_error(&self, url: &str, error: &FbuildError) {
+        if is_host_failure(error) {
+            self.record_failure(url);
         }
     }
 
@@ -89,11 +138,28 @@ impl MirrorCircuitBreaker {
         let Some(host) = mirror_host(url) else {
             return;
         };
-        self.failures
+        self.hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&host);
     }
+}
+
+/// True when `error` indicates a mirror host/service problem rather than a
+/// single missing object (HTTP 404) or local filesystem error.
+pub(crate) fn is_host_failure(error: &FbuildError) -> bool {
+    if matches!(error, FbuildError::Io(_)) {
+        return false;
+    }
+    let msg = error.to_string();
+    let is_404 = msg.contains("HTTP 404");
+    let is_local_disk = msg.contains("failed to write partial download")
+        || msg.contains("failed to clear partial download")
+        || msg.contains("failed to replace ")
+        || msg.contains("failed to move completed download")
+        || msg.contains("No space left on device")
+        || msg.contains("disk full");
+    !is_404 && !is_local_disk
 }
 
 pub(crate) fn circuit_breaker() -> &'static MirrorCircuitBreaker {
@@ -102,23 +168,25 @@ pub(crate) fn circuit_breaker() -> &'static MirrorCircuitBreaker {
 }
 
 fn mirror_host(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() {
-        return None;
-    }
-    Some(authority.to_ascii_lowercase())
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
 /// Mirror bases from a `FBUILD_DOWNLOAD_MIRRORS` value (comma or whitespace
 /// separated). Each entry is either a base URL, to which the file name is
 /// appended, or a template containing `{filename}` or `{path}`.
 fn parse_mirrors(value: &str) -> Vec<String> {
-    value
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|m| !m.is_empty())
-        .map(str::to_string)
-        .collect()
+    let mut out = Vec::new();
+    for raw in value.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !raw.is_empty() && !out.iter().any(|existing| existing == raw) {
+            out.push(raw.to_string());
+        }
+    }
+    out
 }
 
 /// Where one download may come from and in which order.
@@ -178,12 +246,16 @@ pub(super) async fn resolve_candidates(url: &str) -> Candidates {
             resolve_with_mirrors(url, Some(entry.as_ref()), &index_mirrors)
         }
         EntryLookup::NotListed => resolve_with_mirrors(url, None, &index_mirrors),
-        EntryLookup::Unavailable => resolve_unverified(url),
+        EntryLookup::Unavailable => resolve_unverified_with(url, &index_mirrors),
     }
 }
 
 /// Built-in mirror templates, prefixed with any Index-declared `mirrors[]`.
+/// Returns empty when `FBUILD_ARTIFACT_MIRRORS` is explicitly set to empty.
 fn default_mirror_templates(index_mirrors: &[String]) -> Vec<String> {
+    if index_mirrors.is_empty() && artifact_mirrors_env_opt_out() {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(index_mirrors.len() + DEFAULT_MIRRORS.len());
     for base in index_mirrors {
         let tmpl = format!("{}/{{path}}", base.trim_end_matches('/'));
@@ -203,17 +275,23 @@ fn default_mirror_templates(index_mirrors: &[String]) -> Vec<String> {
 /// Candidates when the manifest indexes this URL's owner but that owner's
 /// shard could not be loaded (FastLED/fbuild#1825 item 4): no SHA-256 from the
 /// manifest guards the bucket's bytes for the object, so the vendor is tried
-/// first and the built-in buckets stay last resorts. A download the caller
-/// verifies anyway is unaffected; an explicit `FBUILD_DOWNLOAD_MIRROR_FIRST`
-/// keeps the operator's order.
+/// first and the configured/built-in buckets stay last resorts.
+#[cfg(test)]
 pub(super) fn resolve_unverified(url: &str) -> Candidates {
+    resolve_unverified_with(url, &[])
+}
+
+pub(super) fn resolve_unverified_with(url: &str, index_mirrors: &[String]) -> Candidates {
     if std::env::var(MIRROR_FIRST_ENV).is_ok() {
-        return resolve_with(url, None);
+        return resolve_with_mirrors(url, None, index_mirrors);
     }
     if mirror_path(url).is_none() {
         return Candidates::new(vec![url.to_string()], false);
     }
-    Candidates::new(candidate_urls(url, &default_mirror_templates(&[])), false)
+    Candidates::new(
+        candidate_urls(url, &default_mirror_templates(index_mirrors)),
+        false,
+    )
 }
 
 /// Candidates for `url`, highest precedence first:
@@ -227,6 +305,7 @@ pub(super) fn resolve_unverified(url: &str) -> Candidates {
 /// 3. Index `mirrors[]` + built-in [`DEFAULT_MIRRORS`] for hosts the bucket
 ///    mirrors, tried first unless `FBUILD_DOWNLOAD_MIRROR_FIRST` says otherwise.
 /// 4. The primary URL alone.
+#[cfg(test)]
 pub(super) fn resolve_with(url: &str, entry: Option<&MirrorEntry>) -> Candidates {
     resolve_with_mirrors(url, entry, &[])
 }
@@ -259,7 +338,7 @@ pub(super) fn resolve_with_mirrors(
 /// download URLs with a literal space in some owner and package names
 /// (`.../download/dmytro korniienko/...`); the manifest, like the request on
 /// the wire, has `%20`.
-pub(super) fn canonical_url(url: &str) -> String {
+pub(crate) fn canonical_url(url: &str) -> String {
     url.replace(' ', "%20")
 }
 
@@ -269,16 +348,21 @@ fn from_manifest(url: &str, entry: &MirrorEntry, index_mirrors: &[String]) -> Ca
     }
     let canonical = canonical_url(url);
     let is_primary = |u: &String| *u == url || *u == canonical;
+    // Prefer explicit raw `entry.key` (percent-encoded for HTTP), then the
+    // exact wire-encoded bucket path already published in `entry.urls`
+    // (preserving `%2520` vs `%20` across all 5,620+ real shards), falling back
+    // to `mirror_path(&canonical)` only when neither is present.
     let bucket_key = entry
         .key
-        .clone()
-        .or_else(|| mirror_path(&canonical))
+        .as_deref()
+        .map(encode_key_for_url)
         .or_else(|| {
             entry
                 .urls
                 .iter()
-                .find_map(|u| extract_bucket_key_from_url(u))
-        });
+                .find_map(|u| extract_bucket_key_with_mirrors(u, index_mirrors))
+        })
+        .or_else(|| mirror_path(&canonical));
     let published_urls = match bucket_key.as_deref() {
         Some(key) if !index_mirrors.is_empty() => {
             expand_mirror_urls(index_mirrors, key, &entry.urls)
@@ -328,7 +412,7 @@ fn check_mirror_digest(bytes: &[u8], expected: &str) -> std::result::Result<(), 
 /// True when `FBUILD_DOWNLOAD_MIRROR_FIRST` is truthy: the mirrors are then
 /// tried before the primary URL. Parsed by [`fbuild_core::env_flag`], the one
 /// canonical truth table for every fbuild flag (FastLED/fbuild#1798).
-pub(super) fn mirror_first_requested() -> bool {
+pub(crate) fn mirror_first_requested() -> bool {
     fbuild_core::env_flag::is_set(MIRROR_FIRST_ENV)
 }
 
@@ -406,31 +490,32 @@ pub(super) fn candidate_urls(url: &str, mirrors: &[String]) -> Vec<String> {
     let path = mirrored.as_deref().unwrap_or(filename);
     let mut urls = vec![url.to_string()];
     for mirror in mirrors {
-        urls.push(
-            if mirror.contains("{path}") || mirror.contains("{filename}") {
-                // Both, so a template naming both never ships a literal
-                // placeholder in the request.
-                mirror
-                    .replace("{path}", path)
-                    .replace("{filename}", filename)
-            } else {
-                format!("{}/{}", mirror.trim_end_matches('/'), filename)
-            },
-        );
+        let candidate = if mirror.contains("{path}") || mirror.contains("{filename}") {
+            // Both, so a template naming both never ships a literal
+            // placeholder in the request.
+            mirror
+                .replace("{path}", path)
+                .replace("{filename}", filename)
+        } else {
+            format!("{}/{}", mirror.trim_end_matches('/'), filename)
+        };
+        if !urls.contains(&candidate) {
+            urls.push(candidate);
+        }
     }
     urls
 }
 
 /// The error to report when every candidate failed: the primary URL's own
-/// failure, plus a note that mirrors were tried.
-fn all_candidates_failed(primary: FbuildError, tried: &[String]) -> FbuildError {
-    if tried.len() <= 1 {
+/// failure, plus a note naming only mirrors that were actually tried.
+fn all_candidates_failed(primary: FbuildError, tried_mirrors: &[String]) -> FbuildError {
+    if tried_mirrors.is_empty() {
         return primary;
     }
     FbuildError::PackageError(format!(
         "{primary}; also tried {} mirror(s): {}",
-        tried.len() - 1,
-        tried[1..].join(", ")
+        tried_mirrors.len(),
+        tried_mirrors.join(", ")
     ))
 }
 
@@ -447,8 +532,28 @@ fn accept_mirror_bytes(candidates: &Candidates, url: &str, bytes: &[u8]) -> bool
     true
 }
 
-/// [`accept_mirror_bytes`] for a file downloaded into `dest_dir`. A rejected
-/// file is deleted with its part file, so neither seeds the next
+async fn verify_mirror_file_digest(path: &Path, expected: &str) -> std::result::Result<(), String> {
+    let actual = sha256_file_streaming_async(path)
+        .await
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "mirror bytes have sha256 {actual}, manifest expects {expected}"
+        ))
+    }
+}
+
+async fn cleanup_rejected_mirror_file(url: &str, reason: &str, dest_dir: &Path, filename: &str) {
+    tracing::warn!("rejecting {url}: {reason}");
+    let _ = tokio::fs::remove_file(dest_dir.join(filename)).await;
+    let _ = tokio::fs::remove_file(dest_dir.join(format!("{filename}.part"))).await;
+}
+
+/// [`accept_mirror_bytes`] for a file downloaded into `dest_dir`, using
+/// streaming SHA-256 so large archives are never buffered whole in RAM.
+/// A rejected file is deleted with its part file, so neither seeds the next
 /// candidate's resume.
 async fn accept_mirror_file(
     candidates: &Candidates,
@@ -456,22 +561,20 @@ async fn accept_mirror_file(
     dest_dir: &Path,
     filename: &str,
 ) -> bool {
-    if candidates.mirror_sha256.is_none() {
-        return accept_mirror_bytes(candidates, url, &[]);
-    }
-    let path = dest_dir.join(filename);
-    let accepted = match tokio::fs::read(&path).await {
-        Ok(bytes) => accept_mirror_bytes(candidates, url, &bytes),
-        Err(error) => {
-            tracing::warn!("rejecting {url}: cannot read {}: {error}", path.display());
+    let accepted = match &candidates.mirror_sha256 {
+        None => Ok(()),
+        Some(expected) => verify_mirror_file_digest(&dest_dir.join(filename), expected).await,
+    };
+    match accepted {
+        Ok(()) => {
+            tracing::warn!("served from mirror {url}");
+            true
+        }
+        Err(reason) => {
+            cleanup_rejected_mirror_file(url, &reason, dest_dir, filename).await;
             false
         }
-    };
-    if !accepted {
-        let _ = tokio::fs::remove_file(&path).await;
-        let _ = tokio::fs::remove_file(dest_dir.join(format!("{filename}.part"))).await;
     }
-    accepted
 }
 
 /// Try each candidate URL in turn with the full retry policy; the first
@@ -493,11 +596,15 @@ pub(super) async fn get_from_candidates_with_breaker(
 ) -> Result<Vec<u8>> {
     let urls = &candidates.urls;
     let mut primary_error = None;
+    let mut tried_mirrors = Vec::new();
     for &index in &candidates.order {
         let url = &urls[index];
         if index != 0 && breaker.is_tripped(url) {
             tracing::debug!("skipping tripped mirror {url}");
             continue;
+        }
+        if index != 0 {
+            tried_mirrors.push(url.clone());
         }
         match get_with_retry_timed(client, url, timing).await {
             Ok(bytes) => {
@@ -515,14 +622,14 @@ pub(super) async fn get_from_candidates_with_breaker(
                 if index == 0 {
                     primary_error = Some(error);
                 } else {
-                    breaker.record_failure(url);
+                    breaker.record_error(url, &error);
                 }
             }
         }
     }
     Err(all_candidates_failed(
         primary_error.expect("the primary URL is always one of the candidates"),
-        urls,
+        &tried_mirrors,
     ))
 }
 
@@ -557,11 +664,15 @@ pub(super) async fn download_from_candidates_with_breaker(
     // Every candidate lands under the primary URL's file name.
     let filename = urls[0].rsplit('/').next().unwrap_or("download").to_string();
     let mut primary_error = None;
+    let mut tried_mirrors = Vec::new();
     for &index in &candidates.order {
         let url = &urls[index];
         if index != 0 && breaker.is_tripped(url) {
             tracing::debug!("skipping tripped mirror {url}");
             continue;
+        }
+        if index != 0 {
+            tried_mirrors.push(url.clone());
         }
         let _ = tokio::fs::remove_file(dest_dir.join(format!("{filename}.part"))).await;
         match download_file_with_progress_named(
@@ -590,21 +701,21 @@ pub(super) async fn download_from_candidates_with_breaker(
                 if index == 0 {
                     primary_error = Some(error);
                 } else {
-                    breaker.record_failure(url);
+                    breaker.record_error(url, &error);
                 }
             }
         }
     }
     Err(all_candidates_failed(
         primary_error.expect("the primary URL is always one of the candidates"),
-        urls,
+        &tried_mirrors,
     ))
 }
 
 /// Stream an integrity-pinned artifact (such as a per-chip slice) across an
-/// ordered list of mirror URLs with retries, disk streaming, exact size +
-/// SHA-256 verification, and per-host circuit-breaker failover
-/// (FastLED/fbuild#2239).
+/// ordered list of mirror URLs with fast mirror failover, streaming size cap,
+/// streaming SHA-256 verification, and per-host circuit-breaker failover
+/// (FastLED/fbuild#2239, #2241).
 pub(crate) async fn download_verified_candidates(
     urls: &[String],
     filename: &str,
@@ -612,21 +723,70 @@ pub(crate) async fn download_verified_candidates(
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<NormalizedPath> {
-    let client = super::http::client();
-    let timing = RetryTiming::from_env();
-    download_verified_candidates_with(
-        client,
+    let mut noop = |_p: &DownloadProgress| {};
+    download_verified_candidates_with_progress(
         urls,
         filename,
         dest_dir,
         expected_size,
         expected_sha256,
+        &mut noop,
+    )
+    .await
+}
+
+/// Like [`download_verified_candidates`], forwarding download progress updates.
+pub(crate) async fn download_verified_candidates_with_progress(
+    urls: &[String],
+    filename: &str,
+    dest_dir: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
+) -> Result<NormalizedPath> {
+    let client = super::http::client();
+    let timing = RetryTiming::from_env();
+    download_streaming_candidates_with(
+        client,
+        urls,
+        filename,
+        dest_dir,
+        Some(expected_size),
+        Some(expected_sha256),
+        on_progress,
         timing,
         circuit_breaker(),
     )
     .await
 }
 
+/// Stream a whole-bundle artifact across pre-resolved mirror + vendor
+/// candidates with optional SHA-256 verification and circuit-breaker failover
+/// (never buffering the response in RAM or re-entering `resolve_candidates`).
+pub(crate) async fn download_whole_streaming_candidates(
+    urls: &[String],
+    filename: &str,
+    dest_dir: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<NormalizedPath> {
+    let client = super::http::client();
+    let timing = RetryTiming::from_env();
+    let mut noop = |_p: &DownloadProgress| {};
+    download_streaming_candidates_with(
+        client,
+        urls,
+        filename,
+        dest_dir,
+        None,
+        expected_sha256,
+        &mut noop,
+        timing,
+        circuit_breaker(),
+    )
+    .await
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_verified_candidates_with(
     client: &reqwest::Client,
@@ -638,21 +798,66 @@ pub(super) async fn download_verified_candidates_with(
     timing: RetryTiming,
     breaker: &MirrorCircuitBreaker,
 ) -> Result<NormalizedPath> {
+    let mut noop = |_p: &DownloadProgress| {};
+    download_streaming_candidates_with(
+        client,
+        urls,
+        filename,
+        dest_dir,
+        Some(expected_size),
+        Some(expected_sha256),
+        &mut noop,
+        timing,
+        breaker,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn download_streaming_candidates_with(
+    client: &reqwest::Client,
+    urls: &[String],
+    filename: &str,
+    dest_dir: &Path,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
+    timing: RetryTiming,
+    breaker: &MirrorCircuitBreaker,
+) -> Result<NormalizedPath> {
     if urls.is_empty() {
         return Err(FbuildError::PackageError(
             "no candidate URLs to download verified artifact".into(),
         ));
     }
+    let active: Vec<&String> = urls.iter().filter(|u| !breaker.is_tripped(u)).collect();
+    // If every mirror is tripped (e.g. brief offline blip), still probe all
+    // candidates rather than bricking downloads with 0 network attempts.
+    let to_try: Vec<&String> = if active.is_empty() {
+        tracing::warn!(
+            "all {} mirror candidate(s) tripped; probing candidates anyway",
+            urls.len()
+        );
+        urls.iter().collect()
+    } else {
+        active
+    };
+
     let target = NormalizedPath::new(dest_dir).join(filename);
     let part = dest_dir.join(format!("{filename}.part"));
-    let mut last_error: Option<FbuildError> = None;
+    let mut errors: Vec<String> = Vec::new();
+    let total = to_try.len();
 
-    for url in urls {
-        if breaker.is_tripped(url) {
-            tracing::debug!("skipping tripped mirror {url}");
-            continue;
+    for (idx, url) in to_try.into_iter().enumerate() {
+        let mut candidate_timing = if idx + 1 < total {
+            timing.fast_failover()
+        } else {
+            timing
+        };
+        if let Some(size) = expected_size {
+            candidate_timing = candidate_timing.with_max_bytes(size);
         }
-        match try_verified_candidate(
+        match try_streaming_candidate(
             client,
             url,
             filename,
@@ -661,7 +866,8 @@ pub(super) async fn download_verified_candidates_with(
             &part,
             expected_size,
             expected_sha256,
-            timing,
+            on_progress,
+            candidate_timing,
         )
         .await
         {
@@ -673,51 +879,53 @@ pub(super) async fn download_verified_candidates_with(
                 let _ = tokio::fs::remove_file(target.as_path()).await;
                 let _ = tokio::fs::remove_file(&part).await;
                 tracing::warn!("mirror {url} failed verification/download: {error}");
-                breaker.record_failure(url);
-                last_error = Some(error);
+                breaker.record_error(url, &error);
+                errors.push(format!("{url}: {error}"));
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| {
-        FbuildError::PackageError(format!(
-            "all {} mirror candidate(s) skipped by circuit breaker: {}",
-            urls.len(),
-            urls.join(", ")
-        ))
-    }))
+    Err(FbuildError::PackageError(format!(
+        "all {} mirror candidate(s) failed: {}",
+        errors.len(),
+        errors.join("; ")
+    )))
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn try_verified_candidate(
+async fn try_streaming_candidate(
     client: &reqwest::Client,
     url: &str,
     filename: &str,
     dest_dir: &Path,
     target: &Path,
     part: &Path,
-    expected_size: u64,
-    expected_sha256: &str,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
     timing: RetryTiming,
 ) -> Result<()> {
     let _ = tokio::fs::remove_file(part).await;
     let _ = tokio::fs::remove_file(target).await;
-    let mut progress = |_p: &DownloadProgress| {};
-    download_file_with_progress_named(client, url, filename, dest_dir, &mut progress, timing)
-        .await?;
-    verify_size_and_digest(target, url, expected_size, expected_sha256)
+    download_file_with_progress_named(client, url, filename, dest_dir, on_progress, timing).await?;
+    verify_optional_size_and_digest(target, url, expected_size, expected_sha256)
 }
 
-fn verify_size_and_digest(
+fn verify_optional_size_and_digest(
     path: &Path,
     url: &str,
-    expected_size: u64,
-    expected_sha256: &str,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
 ) -> Result<()> {
-    let actual_size = std::fs::metadata(path)?.len();
-    if actual_size != expected_size {
-        return Err(FbuildError::PackageError(format!(
-            "slice size mismatch for {url}: listed {expected_size} bytes, downloaded {actual_size}"
-        )));
+    if let Some(expected_size) = expected_size {
+        let actual_size = std::fs::metadata(path)?.len();
+        if actual_size != expected_size {
+            return Err(FbuildError::PackageError(format!(
+                "slice size mismatch for {url}: listed {expected_size} bytes, downloaded {actual_size}"
+            )));
+        }
     }
-    verify_checksum(path, expected_sha256)
+    if let Some(expected_sha256) = expected_sha256 {
+        verify_checksum(path, expected_sha256)?;
+    }
+    Ok(())
 }

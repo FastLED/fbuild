@@ -23,8 +23,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use fbuild_core::path::NormalizedPath;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,10 @@ pub(crate) const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// Minimum age of a cached manifest before a lookup miss forces a one-shot
 /// synchronous conditional refetch (Decision 3).
 const MISS_REVALIDATE_MIN_AGE: Duration = Duration::from_secs(60);
+
+/// Short cooldown before retrying when an initial manifest load failed (`None`)
+/// in a long-lived daemon process, so transient startup outages recover cleanly.
+const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Bodies larger than this are rejected rather than parsed.
 pub(super) const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
@@ -212,9 +216,11 @@ pub(crate) struct MirrorManifest {
     mirrors: Vec<MirrorBackend>,
     source: Option<ShardSource>,
     resolved_base: Option<String>,
-    loaded: Mutex<HashMap<String, Option<Arc<MirrorManifest>>>>,
+    loaded: Mutex<HashMap<String, Arc<MirrorManifest>>>,
     /// Owners already given a one-shot miss-triggered revalidation in this
-    /// process, and the refreshed Index obtained if revalidation succeeded.
+    /// manifest instance, serialized by `revalidate_lock` so concurrent misses
+    /// await the in-flight refresh rather than returning `NotListed` early.
+    revalidate_lock: tokio::sync::Mutex<()>,
     revalidated_owners: Mutex<HashSet<String>>,
     refreshed: Mutex<Option<Arc<MirrorManifest>>>,
 }
@@ -291,32 +297,37 @@ impl MirrorManifest {
 
     /// Monotonic document serial, when published (Decision 3).
     pub(crate) fn serial(&self) -> Option<u64> {
+        if let Some(refreshed) = self.active_refreshed() {
+            return refreshed.serial;
+        }
         self.serial
     }
 
-    /// Validated `mirrors[]` declared on this Index, in published order.
+    /// Validated `mirrors[]` declared on this Index, ordered by priority.
     #[cfg(test)]
     pub(crate) fn mirrors(&self) -> &[MirrorBackend] {
         &self.mirrors
     }
 
-    /// Active artifact mirror base URLs (trailing `/` stripped):
-    /// `FBUILD_ARTIFACT_MIRRORS` when set, else this manifest's `mirrors[]`.
-    pub(crate) fn effective_mirrors(&self) -> Vec<String> {
-        if let Some(refreshed) = self
-            .refreshed
+    fn active_refreshed(&self) -> Option<Arc<MirrorManifest>> {
+        self.refreshed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-        {
+    }
+
+    /// Active artifact mirror base URLs (trailing `/` stripped):
+    /// `FBUILD_ARTIFACT_MIRRORS` when set, else this manifest's `mirrors[]`.
+    pub(crate) fn effective_mirrors(&self) -> Vec<String> {
+        if let Some(refreshed) = self.active_refreshed() {
             return effective_mirrors_for(&refreshed.mirrors);
         }
         effective_mirrors_for(&self.mirrors)
     }
 
     /// The entry for `url`: from this document, else from `owner`'s shard,
-    /// fetched (once per process) on first use. Tells an owner this document
-    /// does not list apart from an owner whose shard it lists but could not load
+    /// fetched on first use. Tells an owner this document does not list apart
+    /// from an owner whose shard it lists but could not load
     /// (FastLED/fbuild#1825 item 4): the second case means the bucket's bytes
     /// for the URL are unverified, which the caller may want to deprioritise.
     ///
@@ -324,15 +335,10 @@ impl MirrorManifest {
     /// forces a one-shot synchronous conditional refetch per owner before
     /// concluding the artifact is absent (Decision 3, FastLED/fbuild#2239).
     pub(crate) async fn entry_lookup(&self, url: &str, owner: Option<&str>) -> EntryLookup {
-        let refreshed = self
-            .refreshed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(refreshed) = refreshed {
-            return refreshed.entry_lookup_direct(url, owner).await;
-        }
-        let initial = self.entry_lookup_direct(url, owner).await;
+        let initial = match self.active_refreshed() {
+            Some(refreshed) => refreshed.entry_lookup_direct(url, owner).await,
+            None => self.entry_lookup_direct(url, owner).await,
+        };
         if !matches!(initial, EntryLookup::NotListed) {
             return initial;
         }
@@ -340,6 +346,19 @@ impl MirrorManifest {
             return refreshed.entry_lookup_direct(url, owner).await;
         }
         initial
+    }
+
+    /// Force a one-shot miss-triggered revalidation for a missing chip slice
+    /// on an already-listed artifact (Decision 3, FastLED/fbuild#2241).
+    pub(crate) async fn revalidate_slice_miss(
+        &self,
+        url: &str,
+        owner: Option<&str>,
+        chip: &str,
+    ) -> Option<EntryLookup> {
+        let token = format!("{}#{chip}", owner.unwrap_or(""));
+        let refreshed = self.revalidate_on_miss(Some(&token)).await?;
+        Some(refreshed.entry_lookup_direct(url, owner).await)
     }
 
     async fn entry_lookup_direct(&self, url: &str, owner: Option<&str>) -> EntryLookup {
@@ -365,28 +384,35 @@ impl MirrorManifest {
     async fn revalidate_on_miss(&self, owner: Option<&str>) -> Option<Arc<MirrorManifest>> {
         let source = self.source.as_ref()?;
         let cache_file = source.cache_file.as_ref()?;
-        if is_fresh(cache_file.as_path(), source.revalidate_min_age) {
-            return None;
-        }
+        let _guard = self.revalidate_lock.lock().await;
         let token = owner.unwrap_or("").to_string();
+        if self
+            .revalidated_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&token)
         {
-            let mut seen = self
-                .revalidated_owners
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !seen.insert(token) {
-                return None;
-            }
+            return self.active_refreshed();
         }
-        let reloaded = load_with_options(
-            &source.client,
-            &source.bases,
-            Some(cache_file.as_path()),
-            Duration::ZERO,
-            source.revalidate_min_age,
-        )
-        .await
-        .map(Arc::new)?;
+        if is_fresh(cache_file.as_path(), source.revalidate_min_age) {
+            return self.active_refreshed();
+        }
+        self.revalidated_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token);
+        let reloaded =
+            load_document_network(&source.client, &source.bases, Some(cache_file.as_path()))
+                .await
+                .map(|manifest| {
+                    Arc::new(manifest.with_source(ShardSource {
+                        client: source.client.clone(),
+                        bases: source.bases.clone(),
+                        cache_dir: source.cache_dir.clone(),
+                        cache_file: source.cache_file.clone(),
+                        revalidate_min_age: source.revalidate_min_age,
+                    }))
+                })?;
         *self.refreshed.lock().unwrap_or_else(|e| e.into_inner()) = Some(reloaded.clone());
         Some(reloaded)
     }
@@ -399,12 +425,34 @@ impl MirrorManifest {
     /// Whether this Index carries the `@names-` shards of the registry
     /// index format (#1829).
     pub(crate) fn lists_names(&self) -> bool {
+        if let Some(refreshed) = self.active_refreshed() {
+            return refreshed
+                .shards
+                .keys()
+                .any(|key| key.starts_with("@names-"));
+        }
         self.shards.keys().any(|key| key.starts_with("@names-"))
     }
 
     /// `owner`'s shard (an Index key, see [`owner_key`]), telling an owner
     /// the Index does not list apart from a shard that could not be loaded.
+    /// Consults any refreshed Index and triggers one-shot miss revalidation
+    /// when `owner` is absent from a stale cached Index.
     pub(crate) async fn owner_shard(&self, owner: &str) -> ShardLookup {
+        let initial = match self.active_refreshed() {
+            Some(refreshed) => refreshed.owner_shard_direct(owner).await,
+            None => self.owner_shard_direct(owner).await,
+        };
+        if !matches!(initial, ShardLookup::NotListed) {
+            return initial;
+        }
+        if let Some(refreshed) = self.revalidate_on_miss(Some(owner)).await {
+            return refreshed.owner_shard_direct(owner).await;
+        }
+        initial
+    }
+
+    async fn owner_shard_direct(&self, owner: &str) -> ShardLookup {
         if !self.shards.contains_key(owner) {
             return ShardLookup::NotListed;
         }
@@ -415,19 +463,19 @@ impl MirrorManifest {
 
     async fn shard(&self, owner: &str) -> Option<Arc<MirrorManifest>> {
         if let Some(hit) = self.loaded_shard(owner) {
-            return hit;
+            return Some(hit);
         }
         let shard_ref = self.shards.get(owner)?;
         let source = self.source.as_ref()?;
-        let shard = load_shard(source, owner, shard_ref).await.map(Arc::new);
+        let shard = load_shard(source, owner, shard_ref).await.map(Arc::new)?;
         self.loaded
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(owner.to_string(), shard.clone());
-        shard
+        Some(shard)
     }
 
-    fn loaded_shard(&self, owner: &str) -> Option<Option<Arc<MirrorManifest>>> {
+    fn loaded_shard(&self, owner: &str) -> Option<Arc<MirrorManifest>> {
         self.loaded
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -435,10 +483,25 @@ impl MirrorManifest {
             .cloned()
     }
 
+    #[cfg(test)]
     pub(crate) fn base_url(&self) -> Option<&str> {
         self.resolved_base
             .as_deref()
             .or_else(|| self.source.as_ref()?.bases.first().map(String::as_str))
+    }
+
+    /// Base URL of the active (possibly revalidated) manifest.
+    pub(crate) fn active_base_url(&self) -> Option<String> {
+        if let Some(refreshed) = self.active_refreshed() {
+            return refreshed.active_base_url_direct();
+        }
+        self.active_base_url_direct()
+    }
+
+    fn active_base_url_direct(&self) -> Option<String> {
+        self.resolved_base
+            .clone()
+            .or_else(|| self.source.as_ref()?.bases.first().cloned())
     }
 
     fn with_source(mut self, source: ShardSource) -> Self {
@@ -707,15 +770,29 @@ async fn fetch_shard(
 }
 
 /// A plain relative object key or relative URL path that cannot climb out of
-/// its root directory.
-fn is_safe_relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains(['\\', '?', '#', ':'])
-        && !path.chars().any(|c| c.is_whitespace() || c.is_control())
-        && path
-            .split('/')
-            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+/// its root directory. Allows benign consecutive dots inside filenames (e.g.
+/// `foo..bar.tar.zst`) while rejecting `.` / `..` segments in raw or
+/// percent-encoded form (`%2e%2e`, `%2f`, `%5c`).
+pub(crate) fn is_safe_relative_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains(['\\', '?', '#', ':'])
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    path.split('/').all(is_safe_path_segment)
+}
+
+fn is_safe_path_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return false;
+    }
+    let decoded = decode_component(seg);
+    decoded != "."
+        && decoded != ".."
+        && !decoded.contains(['/', '\\'])
+        && !decoded.chars().any(|c| c.is_control())
 }
 
 fn validate_asset(id: Option<String>, asset: AssetDoc) -> Result<MirrorEntry, String> {
@@ -778,16 +855,9 @@ fn validate_slices(slices: &HashMap<String, SliceEntry>) -> Result<(), String> {
     Ok(())
 }
 
-/// Lowercased hostname of `rest` (the URL after `scheme://`), with port and
-/// IPv6 brackets stripped.
-fn host_of(rest: &str) -> String {
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if authority.starts_with('[') {
-        authority.split(']').next().map(|h| &h[1..]).unwrap_or("")
-    } else {
-        authority.rsplit_once(':').map_or(authority, |(h, _)| h)
-    };
-    host.to_ascii_lowercase()
+/// True when `host` (lowercased, brackets stripped) is a loopback host.
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
 /// True when `host` is on the compiled-in mirror host allowlist (Decision 5).
@@ -800,30 +870,67 @@ fn is_allowlisted_mirror_host(host: &str) -> bool {
         .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len())
 }
 
-/// True when `base_url` is a valid `mirrors[]` / `FBUILD_ARTIFACT_MIRRORS`
-/// entry: HTTPS (or loopback HTTP for tests), no query/fragment/credentials,
-/// and host on the allowlist (Decision 5, FastLED/fbuild#2239).
-pub(crate) fn is_allowed_mirror_base(base_url: &str) -> bool {
-    let (rest, loopback) = if let Some(rest) = base_url.strip_prefix("https://") {
-        (rest, false)
-    } else if let Some(rest) = base_url.strip_prefix("http://").filter(|r| is_loopback(r)) {
-        (rest, true)
-    } else {
-        return false;
-    };
-    if rest.contains(['?', '#', '@']) || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
+/// Validate and canonicalize a `mirrors[]` / `FBUILD_ARTIFACT_MIRRORS` base URL
+/// via `reqwest::Url` (WHATWG parser). Rejects backslashes (preventing
+/// `https://attacker.example\.r2.dev` allowlist bypass), credentials, query,
+/// fragment, whitespace/control chars, non-default ports on non-loopback hosts,
+/// and `..` path segments. Returns the canonicalized URL with trailing `/`
+/// stripped (scheme and host lowercased).
+pub(crate) fn canonicalize_mirror_base(base_url: &str) -> Option<String> {
+    if base_url.contains('\\')
+        || base_url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
     }
-    let host = host_of(rest);
-    if host.is_empty() {
-        return false;
+    let rest = base_url
+        .strip_prefix("https://")
+        .or_else(|| base_url.strip_prefix("http://"))?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return None;
     }
-    loopback || is_allowlisted_mirror_host(&host)
+    if let Some((_, raw_path)) = rest.split_once('/') {
+        let trimmed_raw = raw_path.trim_end_matches('/');
+        if !trimmed_raw.is_empty() && !is_safe_relative_path(trimmed_raw) {
+            return None;
+        }
+    }
+    let parsed = reqwest::Url::parse(base_url).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let loopback = is_loopback_host(&host);
+    match parsed.scheme() {
+        "https" => {
+            if !loopback {
+                if !is_allowlisted_mirror_host(&host) {
+                    return None;
+                }
+                if parsed.port().is_some_and(|p| p != 443) {
+                    return None;
+                }
+            }
+        }
+        "http" if loopback => {}
+        _ => return None,
+    }
+    let raw_path = parsed.path().trim_matches('/');
+    if !raw_path.is_empty() && !is_safe_relative_path(raw_path) {
+        return None;
+    }
+    Some(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 /// Parse `mirrors[]` from raw JSON entries. Unlike asset entries, one malformed
 /// or disallowed mirror entry is dropped with a warning while the remaining
-/// entries stay usable (Decision 5).
+/// entries stay usable (Decision 5). Entries with `weight == 0` are drained
+/// (omitted), and remaining entries are stably sorted by descending `weight`.
 pub(crate) fn parse_mirror_entries(raw: &[serde_json::Value]) -> Vec<MirrorBackend> {
     let mut out = Vec::new();
     for entry in raw {
@@ -835,32 +942,43 @@ pub(crate) fn parse_mirror_entries(raw: &[serde_json::Value]) -> Vec<MirrorBacke
             tracing::warn!("dropping mirrors[] entry without string base_url");
             continue;
         };
-        let trimmed = base_url.trim_end_matches('/');
-        if !is_allowed_mirror_base(trimmed) {
+        let Some(canonical) = canonicalize_mirror_base(base_url) else {
             tracing::warn!("dropping disallowed mirror base_url {base_url:?}");
+            continue;
+        };
+        let weight = obj
+            .get("weight")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|w| u32::try_from(w).ok())
+            .unwrap_or(100);
+        if weight == 0 {
             continue;
         }
         let id = obj
             .get("id")
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
-            .unwrap_or(trimmed)
+            .unwrap_or(&canonical)
             .to_string();
-        let weight = obj
-            .get("weight")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|w| u32::try_from(w).ok())
-            .unwrap_or(100);
-        if out.iter().any(|m: &MirrorBackend| m.base_url == trimmed) {
+        if out.iter().any(|m: &MirrorBackend| m.base_url == canonical) {
             continue;
         }
         out.push(MirrorBackend {
             id,
-            base_url: trimmed.to_string(),
+            base_url: canonical,
             weight,
         });
     }
+    out.sort_by_key(|b| std::cmp::Reverse(b.weight));
     out
+}
+
+/// True when `FBUILD_ARTIFACT_MIRRORS` is explicitly set to an empty/whitespace
+/// value (opting out of Index-driven and default artifact mirror expansion).
+pub(crate) fn artifact_mirrors_env_opt_out() -> bool {
+    std::env::var(ARTIFACT_MIRRORS_ENV)
+        .ok()
+        .is_some_and(|v| parse_artifact_mirrors_env(&v).is_empty())
 }
 
 /// Effective artifact mirror base URLs: `FBUILD_ARTIFACT_MIRRORS` when set
@@ -876,43 +994,102 @@ pub(crate) fn effective_mirrors_for(declared: &[MirrorBackend]) -> Vec<String> {
 pub(crate) fn parse_artifact_mirrors_env(value: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in value.split(|c: char| c == ',' || c.is_whitespace()) {
-        let trimmed = raw.trim_end_matches('/');
+        let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if !is_allowed_mirror_base(trimmed) {
+        let Some(canonical) = canonicalize_mirror_base(trimmed) else {
             tracing::warn!("ignoring disallowed {ARTIFACT_MIRRORS_ENV} entry {raw:?}");
             continue;
-        }
-        if !out.iter().any(|existing| existing == trimmed) {
-            out.push(trimmed.to_string());
+        };
+        if !out.iter().any(|existing| existing == &canonical) {
+            out.push(canonical);
         }
     }
     out
 }
 
-/// Extract a provider-agnostic object key from a URL hosted on a known artifact
-/// storage mirror (e.g. `https://fbuild.sfo3.digitaloceanspaces.com/<key>` or
-/// `https://pub-....r2.dev/<key>`). Returns `None` for vendor origin URLs.
+/// Percent-encode a raw S3/R2 object key into an HTTP URL path segment sequence,
+/// matching Python's `urllib.parse.quote(key, safe="/-_.~")` (notably encoding
+/// literal `%` to `%25` and spaces to `%20`).
+pub(crate) fn encode_key_for_url(key: &str) -> String {
+    let clean = key.trim_start_matches('/');
+    clean
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Extract a provider-agnostic wire-encoded object key from a URL hosted on a
+/// known artifact storage mirror (e.g. `https://fbuild.sfo3.digitaloceanspaces.com/<key>`,
+/// `https://pub-....r2.dev/<key>`, or Backblaze B2 `https://f003.backblazeb2.com/file/<bucket>/<key>`).
+/// Returns `None` for vendor origin URLs or unsafe paths.
 pub(crate) fn extract_bucket_key_from_url(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    if rest.contains(['?', '#']) {
+    extract_bucket_key_with_mirrors(url, &[])
+}
+
+/// Like [`extract_bucket_key_from_url`], also stripping any matching prefix from
+/// `mirrors` first (handles path-style bucket URLs such as `/file/<bucket>/...`
+/// or loopback test mirrors).
+pub(crate) fn extract_bucket_key_with_mirrors(url: &str, mirrors: &[String]) -> Option<String> {
+    if url.contains('\\') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    let (authority, path) = rest.split_once('/')?;
-    if path.is_empty() || authority.contains('@') {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    if rest.is_empty() || rest.starts_with('/') {
         return None;
     }
-    let host = host_of(rest);
+    let (_, raw_path) = rest.split_once('/')?;
+    if raw_path.is_empty() || !is_safe_relative_path(raw_path) {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let canonical_url = parsed.as_str();
+    for base in mirrors {
+        let prefix = format!("{}/", base.trim_end_matches('/'));
+        if let Some(rest) = canonical_url.strip_prefix(&prefix) {
+            let trimmed = rest.trim_start_matches('/');
+            return is_safe_relative_path(trimmed).then(|| trimmed.to_string());
+        }
+    }
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
     let is_bucket_host = host == "artifacts.fbuild.dev"
         || ALLOWED_MIRROR_HOST_SUFFIXES
             .iter()
             .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len());
-    is_bucket_host.then(|| path.trim_start_matches('/').to_string())
+    if !is_bucket_host {
+        return None;
+    }
+    let mut path = parsed.path().trim_start_matches('/');
+    if host.ends_with(".backblazeb2.com") {
+        if let Some(after_file) = path.strip_prefix("file/") {
+            if let Some((_, rest)) = after_file.split_once('/') {
+                path = rest.trim_start_matches('/');
+            }
+        }
+    }
+    is_safe_relative_path(path).then(|| path.to_string())
 }
 
-/// Expand `key` across `mirrors` ahead of `existing`, preserving order and
-/// deduplicating identical URLs.
+/// Expand wire-encoded `key` across `mirrors` ahead of `existing`, preserving
+/// order and deduplicating identical URLs.
 pub(crate) fn expand_mirror_urls(
     mirrors: &[String],
     key: &str,
@@ -920,7 +1097,7 @@ pub(crate) fn expand_mirror_urls(
 ) -> Vec<String> {
     let clean_key = key.trim_start_matches('/');
     let mut out = Vec::with_capacity(mirrors.len() + existing.len());
-    if !clean_key.is_empty() {
+    if !clean_key.is_empty() && is_safe_relative_path(clean_key) {
         for base in mirrors {
             let url = format!("{}/{}", base.trim_end_matches('/'), clean_key);
             if !out.contains(&url) {
@@ -939,35 +1116,44 @@ pub(crate) fn expand_mirror_urls(
 /// Production URLs are HTTPS; plain HTTP is allowed only to the loopback
 /// host so tests can serve a manifest locally.
 pub(super) fn is_allowed_url(url: &str) -> bool {
+    if url.contains('\\') || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
     let Some(rest) = url
         .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://").filter(|r| is_loopback(r)))
+        .or_else(|| url.strip_prefix("http://"))
     else {
         return false;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !host.is_empty()
-        && !host.contains('@')
-        && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// True when the authority of `rest` (a URL with its scheme removed) is a
-/// loopback host.
-fn is_loopback(rest: &str) -> bool {
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if authority.starts_with('[') {
-        authority.split(']').next().map(|h| &h[1..]).unwrap_or("")
-    } else {
-        authority.rsplit_once(':').map_or(authority, |(h, _)| h)
+    if rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
     };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => is_loopback_host(&host.to_ascii_lowercase()),
+        _ => false,
+    }
 }
 
 /// True when `url` points at the loopback host. Such downloads never consult
 /// the manifest.
 pub(super) fn is_loopback_url(url: &str) -> bool {
-    url.split_once("://")
-        .is_some_and(|(_, rest)| is_loopback(rest))
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| is_loopback_host(&h.to_ascii_lowercase()))
+        })
+        .unwrap_or(false)
 }
 
 /// Manifest sources: `FBUILD_MIRROR_MANIFEST_URL` when set (empty disables),
@@ -1008,28 +1194,106 @@ pub(crate) fn manifest_ttl() -> Duration {
         .unwrap_or(CACHE_TTL)
 }
 
-/// The process-wide manifest, loaded on first use.
+/// In-memory TTL-aware manifest cache for long-lived processes such as
+/// `fbuild-daemon` (FastLED/fbuild#2241). Re-fetches when `ttl` elapses (or
+/// after `negative_ttl` when the prior fetch returned `None`), serialized by
+/// a single-flight mutex so concurrent requests do not stampede.
+pub(crate) struct ProcessManifestCache {
+    state: tokio::sync::RwLock<Option<CachedManifestEntry>>,
+    refresh_lock: tokio::sync::Mutex<()>,
+}
+
+struct CachedManifestEntry {
+    manifest: Option<Arc<MirrorManifest>>,
+    sources: Vec<String>,
+    fetched_at: Instant,
+}
+
+impl ProcessManifestCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: tokio::sync::RwLock::new(None),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub(crate) async fn get_or_refresh(
+        &self,
+        client: &reqwest::Client,
+        sources: &[String],
+        cache: Option<&Path>,
+        ttl: Duration,
+        negative_ttl: Duration,
+    ) -> Option<Arc<MirrorManifest>> {
+        if sources.is_empty() {
+            return None;
+        }
+        if let Some(hit) = self.read_fresh(sources, ttl, negative_ttl).await {
+            return hit;
+        }
+        let _guard = self.refresh_lock.lock().await;
+        if let Some(hit) = self.read_fresh(sources, ttl, negative_ttl).await {
+            return hit;
+        }
+        let loaded = load_with(client, sources, cache, ttl).await.map(Arc::new);
+        let mut guard = self.state.write().await;
+        *guard = Some(CachedManifestEntry {
+            manifest: loaded.clone(),
+            sources: sources.to_vec(),
+            fetched_at: Instant::now(),
+        });
+        loaded
+    }
+
+    async fn read_fresh(
+        &self,
+        sources: &[String],
+        ttl: Duration,
+        negative_ttl: Duration,
+    ) -> Option<Option<Arc<MirrorManifest>>> {
+        let guard = self.state.read().await;
+        let entry = guard.as_ref()?;
+        if entry.sources != sources {
+            return None;
+        }
+        let window = if entry.manifest.is_some() {
+            ttl
+        } else {
+            negative_ttl.min(ttl)
+        };
+        if !window.is_zero() && entry.fetched_at.elapsed() < window {
+            return Some(entry.manifest.clone());
+        }
+        None
+    }
+}
+
+/// The process-wide manifest, refreshed automatically when `manifest_ttl()`
+/// elapses so long-lived `fbuild-daemon` instances pick up live `mirrors[]`
+/// backend switchovers without restart.
 pub(crate) async fn current() -> Option<Arc<MirrorManifest>> {
-    // Unit tests must not reach the network; they drive [`load_with`].
+    // Unit tests must not reach the network; they drive [`load_with`] or
+    // [`ProcessManifestCache`].
     if cfg!(test) {
         return None;
     }
-    static MANIFEST: tokio::sync::OnceCell<Option<Arc<MirrorManifest>>> =
-        tokio::sync::OnceCell::const_new();
-    MANIFEST
-        .get_or_init(|| async {
-            let sources = manifest_urls();
-            if sources.is_empty() {
-                return None;
-            }
-            let cache = cache_path(&fbuild_paths::get_cache_root(), &sources);
-            let client = super::http::client_with_timeout(FETCH_TIMEOUT);
-            load_with(&client, &sources, Some(cache.as_path()), manifest_ttl())
-                .await
-                .map(Arc::new)
-        })
+    static CACHE: OnceLock<ProcessManifestCache> = OnceLock::new();
+    let sources = manifest_urls();
+    if sources.is_empty() {
+        return None;
+    }
+    let cache = cache_path(&fbuild_paths::get_cache_root(), &sources);
+    let client = super::http::client_with_timeout(FETCH_TIMEOUT);
+    CACHE
+        .get_or_init(ProcessManifestCache::new)
+        .get_or_refresh(
+            &client,
+            &sources,
+            Some(cache.as_path()),
+            manifest_ttl(),
+            NEGATIVE_CACHE_TTL,
+        )
         .await
-        .clone()
 }
 
 /// Walk the fallback ladder: fresh cache, each source (with conditional GET),
@@ -1131,6 +1395,20 @@ async fn load_document(
             }
         }
     }
+    if let Some(fresh) = load_document_network(client, sources, cache).await {
+        return Some(fresh);
+    }
+    cache.and_then(|c| read_cache_from(c, sources))
+}
+
+/// Attempt conditional network fetch across `sources`, returning `Some` only
+/// when a source responded with a valid `200 OK` or `304 Not Modified` (never
+/// silently falling back to a stale cache without network confirmation).
+async fn load_document_network(
+    client: &reqwest::Client,
+    sources: &[String],
+    cache: Option<&Path>,
+) -> Option<MirrorManifest> {
     let cached_manifest = cache.and_then(|c| read_cache_from(c, sources));
     let prev_meta = cache.map(read_meta).unwrap_or_default();
     let cached_serial = prev_meta
@@ -1138,7 +1416,12 @@ async fn load_document(
         .or_else(|| cached_manifest.as_ref().and_then(MirrorManifest::serial));
 
     for source in sources {
-        let cond_meta = cached_manifest.as_ref().map(|_| &prev_meta);
+        // Only send ETag / Last-Modified back to the same source URL that issued
+        // them; cross-source validators can trigger false 304s on fallback mirrors.
+        let cond_meta = cached_manifest
+            .as_ref()
+            .filter(|_| prev_meta.source_url.as_deref() == Some(source.as_str()))
+            .map(|_| &prev_meta);
         match fetch_conditional(client, source, cond_meta, cached_serial).await {
             Ok(ConditionalFetch::Fresh {
                 bytes,
@@ -1148,17 +1431,18 @@ async fn load_document(
             }) => {
                 manifest.resolved_base = Some(source.clone());
                 if let Some(cache) = cache {
-                    write_cache(cache, &bytes);
-                    write_cache(&cache.with_extension("source-url"), source.as_bytes());
-                    write_meta(
-                        cache,
-                        &CacheMeta {
-                            etag,
-                            last_modified,
-                            serial: manifest.serial,
-                            source_url: Some(source.clone()),
-                        },
-                    );
+                    if write_cache(cache, &bytes) {
+                        write_cache(&cache.with_extension("source-url"), source.as_bytes());
+                        write_meta(
+                            cache,
+                            &CacheMeta {
+                                etag,
+                                last_modified,
+                                serial: manifest.serial.or(cached_serial),
+                                source_url: Some(source.clone()),
+                            },
+                        );
+                    }
                 }
                 return Some(*manifest);
             }
@@ -1169,9 +1453,7 @@ async fn load_document(
                 if let Some(mut manifest) = cached_manifest {
                     manifest.resolved_base = Some(source.clone());
                     if let Some(cache) = cache {
-                        if let Ok(bytes) = std::fs::read(cache) {
-                            write_cache(cache, &bytes);
-                        }
+                        touch_cache_mtime(cache);
                         write_meta(
                             cache,
                             &CacheMeta {
@@ -1184,11 +1466,18 @@ async fn load_document(
                     }
                     return Some(manifest);
                 }
+                tracing::warn!("mirror manifest {source}: HTTP 304 without a cached document");
             }
             Err(error) => tracing::warn!("mirror manifest {source}: {error}"),
         }
     }
-    cached_manifest
+    None
+}
+
+fn touch_cache_mtime(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
 }
 
 async fn fetch_conditional(
@@ -1228,9 +1517,15 @@ async fn fetch_conditional(
         }
     }
     let manifest = MirrorManifest::parse(&body)?;
-    if let (Some(prev), Some(next)) = (min_serial, manifest.serial) {
-        if next < prev {
-            return Err(format!("manifest serial rolled back from {prev} to {next}"));
+    if let Some(prev) = min_serial {
+        match manifest.serial {
+            Some(next) if next < prev => {
+                return Err(format!("manifest serial rolled back from {prev} to {next}"));
+            }
+            None => {
+                return Err(format!("manifest omitted serial (cached serial is {prev})"));
+            }
+            Some(_) => {}
         }
     }
     Ok(ConditionalFetch::Fresh {
@@ -1301,21 +1596,25 @@ fn read_cache(path: &Path) -> Option<MirrorManifest> {
 }
 
 /// Write through a sibling temp file so a concurrent reader never sees a
-/// torn document. Failure only costs the cache.
-fn write_cache(path: &Path, bytes: &[u8]) {
+/// torn document. Returns `true` if the cache file was updated.
+fn write_cache(path: &Path, bytes: &[u8]) -> bool {
     let Some(dir) = path.parent() else {
-        return;
+        return false;
     };
     let result = std::fs::create_dir_all(dir).and_then(|()| {
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         std::io::Write::write_all(&mut temp, bytes)?;
         temp.persist(path).map(drop).map_err(|e| e.error)
     });
-    if let Err(error) = result {
-        tracing::warn!(
-            "could not cache mirror manifest at {}: {error}",
-            path.display()
-        );
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                "could not cache mirror manifest at {}: {error}",
+                path.display()
+            );
+            false
+        }
     }
 }
 
