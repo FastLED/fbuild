@@ -805,8 +805,7 @@ async fn circuit_breaker_ignores_404_recovers_after_cooldown_and_never_bricks_sl
     // Even when every mirror is tripped, verified candidate download still probes!
     let payload = b"slice-ok".to_vec();
     let sha = sha256_hex(&payload);
-    let backend =
-        start_backend(HashMap::from([("s.tar.zst".to_string(), payload.clone())])).await;
+    let backend = start_backend(HashMap::from([("s.tar.zst".to_string(), payload.clone())])).await;
     let tripped = MirrorCircuitBreaker::with_cooldown(Duration::from_secs(600));
     let slice_url = format!("{}/s.tar.zst", backend.base_url);
     for _ in 0..3 {
