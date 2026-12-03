@@ -146,35 +146,41 @@ class FractionalWorkflowTests(unittest.TestCase):
     def test_pr_verifier_is_advisory_without_gating_dispatch(self):
         config = tomllib.loads((render_workflows.WORKFLOWS_DIR.parents[1] / "local-gate.toml").read_text())
         self.assertEqual("shadow", config["gate"]["mode"])
-        steps = self.load("ci-minimal.yml")["jobs"]["verify"]["steps"]
+        verify_job = self.load("ci-minimal.yml")["jobs"]["verify"]
+        self.assertEqual("${{ steps.verify.outputs.skip_dylint }}", verify_job["outputs"]["skip_dylint"])
+        steps = verify_job["steps"]
         verifier = next(step for step in steps if "local-gate verify" in step.get("run", ""))
         self.assertNotIn("if", verifier)
         contract = tomllib.loads((render_workflows.REPO / "ci.toml").read_text())
         self.assertEqual("git+https://github.com/" + contract["linter"], verifier["env"]["CI_LINT_SOURCE"])
         self.assertEqual("${{ github.event_name }}", verifier["env"]["GATE_EVENT"])
-        # Run the generated shell decision itself. A refused attestation must
-        # report a warning on a PR; dispatch does not require one.
-        script = "uvx() { return 7; }\n" + verifier["run"]
-        for event, expected in (("pull_request", 0), ("workflow_dispatch", 0)):
-            with self.subTest(event=event), tempfile.TemporaryFile() as stream:
-                result = subprocess.run(
-                    ["bash", "-e", "-c", script],
-                    env={**os.environ, "GATE_EVENT": event, "CI_LINT_SOURCE": verifier["env"]["CI_LINT_SOURCE"]},
-                    stdout=stream, stderr=stream,
-                )
-                self.assertEqual(expected, result.returncode)
+        self.assertIn("--trust --github-output", verifier["run"])
+        # Non-PR / non-merge_group events emit skip_dylint=false without failing.
+        with tempfile.NamedTemporaryFile() as out, tempfile.TemporaryFile() as stream:
+            result = subprocess.run(
+                ["bash", "-e", "-c", verifier["run"]],
+                env={
+                    **os.environ,
+                    "GATE_EVENT": "workflow_dispatch",
+                    "CI_LINT_SOURCE": verifier["env"]["CI_LINT_SOURCE"],
+                    "GITHUB_OUTPUT": out.name,
+                },
+                stdout=stream, stderr=stream,
+            )
+            self.assertEqual(0, result.returncode)
+            self.assertIn("skip_dylint=false", out.read().decode())
 
     def test_ubuntu_build_cache_writers_receive_final_job_status(self):
         jobs = self.load("check-ubuntu.yml")["jobs"]
         for job_id in ("check", "python-facade-tests"):
-            steps = [step for step in jobs[job_id]["steps"] if "zackees/setup-soldr@" in step.get("uses", "")]
+            steps = [step for step in jobs[job_id]["steps"] if "forge-ci/setup-soldr@" in step.get("uses", "")]
             self.assertEqual(1, len(steps))
             self.assertEqual("${{ job.status }}", steps[0]["with"].get("job-status"))
             self.assertEqual(
                 "${{ job.status == 'failure' && steps.tests.outputs.assertion_failure_only == 'true' }}",
                 steps[0]["with"].get("save-on-failure"),
             )
-        setup = next(step for step in jobs["check"]["steps"] if "zackees/setup-soldr@" in step.get("uses", ""))
+        setup = next(step for step in jobs["check"]["steps"] if "forge-ci/setup-soldr@" in step.get("uses", ""))
         self.assertEqual("check-ubuntu-py312-v1", setup["with"]["cache-key-suffix"])
 
     def test_every_ubuntu_cargo_test_step_runs_through_the_daemon_retry_wrapper(self):
@@ -206,21 +212,23 @@ class FractionalWorkflowTests(unittest.TestCase):
     def test_local_gate_keeps_required_ubuntu_commands_and_shadow_verification(self):
         minimal = self.load("ci-minimal.yml")["jobs"]
         verifier = minimal["verify"]
-        self.assertTrue(verifier.get("continue-on-error"))
         self.assertTrue(any("local-gate verify" in step.get("run", "") for step in verifier["steps"]))
         for job_id in ("linux", "board_plan", "test", "full", "reuse_decision"):
             self.assertNotIn("verify", minimal[job_id].get("needs", []))
         jobs = self.load("check-ubuntu.yml")["jobs"]
-        # Host Clippy is required in dylint.yml's `dylint` job: `check` is
-        # replayed through bosn, and lint never runs under bosn (GATE-016).
+        # Consolidated Rust lint (fmt + Clippy + Dylint) lives in dylint.yml
+        # via `soldr lint`; check-ubuntu.yml and check-windows.yml run tests only.
         dylint = self.load("dylint.yml")["jobs"]["dylint"]
-        clippy = [
+        soldr_lint = [
             step for step in dylint["steps"]
-            if step.get("run", "").strip() == "soldr cargo clippy --workspace --all-targets -- -D warnings"
+            if "soldr lint rust" in step.get("run", "")
         ]
-        self.assertEqual(1, len(clippy))
-        self.assertNotIn("if", clippy[0])
+        self.assertEqual(1, len(soldr_lint))
+        self.assertNotIn("if", soldr_lint[0])
         self.assertFalse(any("clippy" in step.get("run", "") for step in jobs["check"]["steps"]))
+        windows_steps = self.load("check-windows.yml")["jobs"]["check"]["steps"]
+        self.assertFalse(any("clippy" in step.get("run", "") for step in windows_steps))
+        self.assertFalse(any("soldr lint" in step.get("run", "") for step in windows_steps))
         for job_id, command in (
             ("check", "soldr cargo test --workspace"),
             ("python-facade-tests", "soldr cargo test -p fbuild-python --test python_facades -- --ignored"),
@@ -270,29 +278,23 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("lane", dylint[True]["workflow_call"]["inputs"])
         self.assertIn("inputs.lane", dylint["concurrency"]["group"])
 
-    def test_dylint_call_is_skipped_only_on_a_prooft_credit(self):
-        """`./push` stamps Ci-Attestation trailers; ci-minimal's `prooft` job
-        judges them from the PR base and the Dylint call is skipped only when
-        every dylint.yml job it would run is credited. A failed or missing
-        verdict must run Dylint, never skip it."""
+    def test_dylint_call_is_skipped_only_on_a_verified_attestation(self):
+        """`./push` stamps optional Ci-Attestation trailers; ci-minimal's `verify`
+        job judges them from the PR base via ci-lint and skips `dylint` only when
+        `skip_dylint == 'true'`. Tests (`linux`) always run in CI (GATE-019)."""
         minimal = self.load("ci-minimal.yml")["jobs"]
-        prooft = minimal["prooft"]
-        self.assertEqual(["uv run --no-project python -m ci.prooft_verify"], [s["run"] for s in prooft["steps"] if "run" in s])
-        plan = next(s for s in prooft["steps"] if s.get("id") == "plan")
-        self.assertEqual("hashFiles('ci/prooft_verify.py') != ''", plan["if"], "a base without the verifier must not fail the job")
-        checkout = prooft["steps"][0]
-        self.assertIn("pull_request.base.sha", checkout["with"]["ref"])
-        for job in ("policy", "dylint", "gate"):
-            self.assertIn(f"skip_{job}", prooft["outputs"])
+        verify = minimal["verify"]
+        self.assertIn("skip_dylint", verify["outputs"])
         dylint = minimal["dylint"]
-        self.assertEqual(["prooft"], dylint["needs"])
+        self.assertEqual(["verify"], dylint["needs"])
         condition = dylint["if"]
         self.assertIn("!cancelled()", condition)
-        self.assertIn("needs.prooft.result == 'success'", condition)
-        for job in ("policy", "dylint", "gate"):
-            self.assertIn(f"needs.prooft.outputs.skip_{job} == 'true'", condition)
-        self.assertIn("prooft", minimal["ci-summary"]["needs"])
-        self.assertIn("prooft", minimal["queue-cache-janitor"]["needs"])
+        self.assertIn("needs.verify.result == 'success'", condition)
+        self.assertIn("needs.verify.outputs.skip_dylint == 'true'", condition)
+        self.assertIn("ci-full", condition)
+        self.assertNotIn("skip_linux", minimal["linux"]["if"])
+        self.assertIn("verify", minimal["ci-summary"]["needs"])
+        self.assertIn("verify", minimal["queue-cache-janitor"]["needs"])
 
     def load(self, name):
         # PyYAML treats `on` as a YAML 1.1 boolean; inspect its True key.
@@ -336,26 +338,14 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertNotIn("push", dylint[True])
         self.assertNotIn("merge_group", dylint[True])
         self.assertNotIn("pull_request", dylint[True])
-        self.assertEqual("Dylint", dylint["jobs"]["gate"]["name"])
-        self.assertEqual("always()", dylint["jobs"]["gate"]["if"])
-        self.assertNotIn("if", dylint["jobs"]["policy"])
         dylint_janitor = dylint["jobs"]["queue-cache-janitor"]
         self.assertEqual(set(dylint["jobs"]) - {"queue-cache-janitor"}, set(dylint_janitor["needs"]))
         self.assertEqual("always() && github.event_name == 'merge_group' && github.workflow == 'Dylint'", dylint_janitor["if"])
         setup = next(
             step for step in dylint["jobs"]["dylint"]["steps"]
-            if step.get("uses", "").startswith("zackees/setup-soldr@")
+            if step.get("uses", "").startswith("forge-ci/setup-soldr@")
         )
         self.assertEqual("dylint-unified-v2", setup["with"]["cache-key-suffix"])
-        self.assertEqual("Dylint policy", dylint["jobs"]["policy"]["name"])
-        # FastLED/fbuild#2214: this lane is routed through the forge pool
-        # selector. The required Dylint check must still never be CONDITIONALLY
-        # skippable -- GitHub skips a dependent job when a `needs:` entry is
-        # skipped -- so the guard is an EXACT pin, not an absence check: the
-        # only permitted condition is the unconditional `!cancelled()`, and the
-        # runner reads the selector's output only after the selector SUCCEEDED
-        # (a skipped job's outputs arrive unevaluated) with a literal hosted
-        # fallback.
         lint_job = dylint["jobs"]["dylint"]
         self.assertEqual("${{ !cancelled() }}", lint_job["if"])
         self.assertEqual("pool", lint_job["needs"])
@@ -371,61 +361,25 @@ class FractionalWorkflowTests(unittest.TestCase):
         lint_run = next(
             step["run"]
             for step in lint_job["steps"]
-            if step.get("name") == "Run dylint over workspace"
+            if step.get("name") == "Soldr lint"
         )
-        for triple in (
-            "x86_64-unknown-linux-gnu",
-            "x86_64-pc-windows-msvc",
-            "x86_64-apple-darwin",
-        ):
-            self.assertIn(triple, lint_run)
-        self.assertIn("inputs.ref != ''", next(step for step in lint_job["steps"] if step.get("name") == "Run dylint over workspace")["env"]["FULL_TARGETS"])
-        # Soldr provisions the cross-target rust-std itself (zackees/soldr#3426);
-        # the temporary explicit `rustup target add` bridge must stay gone (#1527).
+        self.assertIn("soldr lint rust --host-only --check", lint_run)
+        self.assertIn("soldr lint rust --check --cross-dylint", lint_run)
         self.assertNotIn(
             "rustup target add",
             "\n".join(step.get("run", "") for step in lint_job["steps"]),
         )
-        setup = next(step for step in lint_job["steps"] if step.get("uses", "").startswith("zackees/setup-soldr@"))
-        # The nightly target tree is what makes Dylint slow: a different
-        # compiler from the stable build, so its check artifacts were never
-        # persisted. setup-soldr's output cache (commit-free key since
-        # setup-soldr#540) saves target/dylint/{libraries,target}/<nightly>-<host>;
-        # it supersedes the bespoke short-path library cache and its symlink.
         self.assertIs(setup["with"]["dylint-output-cache"], True)
-        # soldr < 0.9.52 rebuilt every lint library per cross target (the
-        # cross-target library dir was not linked to the shared host build).
-        # setup-soldr@v0 defaults to 0.9.52 since its promotion to a2c1d423
-        # (which also keys this output cache by soldr version, setup-soldr#678),
-        # so the floating tag is used as-is: no RUST-013 version pin.
-        self.assertEqual("zackees/setup-soldr@v0", setup["uses"])
+        self.assertEqual("forge-ci/setup-soldr@v0", setup["uses"])
         self.assertNotIn("version", setup["with"])
-        names ={step.get("name") for step in lint_job["steps"]}
+        names = {step.get("name") for step in lint_job["steps"]}
         for retired in ("Restore compiled Dylint libraries", "Reuse cached Dylint library tree", "Save compiled Dylint libraries"):
             self.assertNotIn(retired, names)
-        ui_tests = next(step for step in lint_job["steps"] if step.get("name") == "Test Dylint libraries")
+        ui_tests = next(step for step in lint_job["steps"] if step.get("name") == "Check and test Dylint libraries when changed")
         self.assertIn("git diff --quiet FETCH_HEAD HEAD -- dylints", ui_tests["run"])
-        gate = dylint["jobs"]["gate"]
-        self.assertEqual("Dylint", gate["name"])
-        self.assertEqual({"policy", "dylint"}, set(gate["needs"]))
-        self.assertIn("always()", gate["if"])
-        self.assertIn("needs.dylint.result", gate["steps"][0]["env"]["FULL_DYLINT"])
-        gate_script = gate["steps"][0]["run"]
-        for policy_result, dylint_result, expected in (
-            ("success", "success", 0),
-            ("failure", "success", 1),
-            ("success", "failure", 1),
-            ("success", "skipped", 1),
-        ):
-            with self.subTest(policy=policy_result, dylint=dylint_result):
-                result = subprocess.run(
-                    ["bash", "-e", "-c", gate_script],
-                    env={**os.environ, "POLICY": policy_result, "FULL_DYLINT": dylint_result},
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(expected, result.returncode)
+        fmt_workflow = self.load("fmt.yml")
+        self.assertNotIn("pull_request", fmt_workflow[True])
+        self.assertNotIn("push", fmt_workflow[True])
         for job, workflow in (
             ("acceptance", "acceptance-205.yml"),
             ("bench", "bench-205.yml"),
@@ -501,7 +455,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             {
                 "cancel-superseded", "verify", "linux", "glibc_floor", "board_plan", "fbuild_bin",
                 "pr_boards", "reuse_decision", "test", "full", "selected-coverage",
-                "queue-cache-janitor", "prooft", "dylint", "ci-summary",
+                "queue-cache-janitor", "dylint", "ci-summary",
             },
             set(minimal["jobs"]),
         )
@@ -600,10 +554,10 @@ class FractionalWorkflowTests(unittest.TestCase):
     def test_selected_coverage_requires_every_requested_tier(self):
         minimal = self.load("ci-minimal.yml")
         job = minimal["jobs"]["selected-coverage"]
-        self.assertEqual({"linux", "prooft", "test", "full", "pr_boards"}, set(job["needs"]))
+        self.assertEqual({"linux", "test", "full", "pr_boards"}, set(job["needs"]))
         self.assertIn("always()", job["if"])
         script = job["steps"][0]["run"]
-        base = {**os.environ, "LINUX": "success", "LINUX_ATTESTED": "false", "TEST_SELECTED": "false", "TEST_RESULT": "skipped", "FULL_SELECTED": "false", "FULL_RESULT": "skipped", "FULL_COVERAGE": "", "PR_BOARDS": "skipped"}
+        base = {**os.environ, "LINUX": "success", "TEST_SELECTED": "false", "TEST_RESULT": "skipped", "FULL_SELECTED": "false", "FULL_RESULT": "skipped", "FULL_COVERAGE": "", "PR_BOARDS": "skipped"}
         cases = [
             ({}, 0),
             ({"TEST_SELECTED": "true", "TEST_RESULT": "skipped"}, 1),
@@ -614,8 +568,6 @@ class FractionalWorkflowTests(unittest.TestCase):
             ({"TEST_SELECTED": "true", "TEST_RESULT": "skipped", "FULL_SELECTED": "true", "FULL_RESULT": "success", "FULL_COVERAGE": "true", "LINUX": "skipped"}, 0),
             ({"LINUX": "failure"}, 1),
             ({"LINUX": "skipped"}, 1),
-            ({"LINUX": "skipped", "LINUX_ATTESTED": "true"}, 0),
-            ({"LINUX": "failure", "LINUX_ATTESTED": "true"}, 1),
             ({"PR_BOARDS": "success"}, 0),
             ({"PR_BOARDS": "failure"}, 1),
             ({"PR_BOARDS": "cancelled"}, 1),

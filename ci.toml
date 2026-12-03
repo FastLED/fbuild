@@ -14,7 +14,7 @@
 # (shadow mode), and declaring both is a GATE-001 violation.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "zackees/ci.yml@635fb1262b59702b9293a145e7201410612104e5"   # the pin ci-minimal.yml's verify job checks out
+linter  = "forge-ci/ci.yml@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7"   # the pin ci-minimal.yml's verify job checks out
 
 # -- Platforms -----------------------------------------------------------------
 # Exactly Cargo.toml's [workspace.metadata.soldr].targets (CT-006). The
@@ -131,7 +131,7 @@ cache  = "machine"
 
 # -- Allowlists ----------------------------------------------------------------
 [allow]
-actions           = ["actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/cache", "actions/setup-python", "actions/attest-build-provenance", "actions/upload-pages-artifact", "actions/deploy-pages", "actions/configure-pages", "actions/create-github-app-token", "actions/add-to-project", "astral-sh/setup-uv", "zackees/setup-soldr", "arduino/setup-arduino-cli", "pypa/gh-action-pypi-publish", "FastLED/fbuild", "azure/login", "forge-ci/ci.yml"]
+actions           = ["actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/cache", "actions/setup-python", "actions/attest-build-provenance", "actions/upload-pages-artifact", "actions/deploy-pages", "actions/configure-pages", "actions/create-github-app-token", "actions/add-to-project", "astral-sh/setup-uv", "forge-ci/setup-soldr", "arduino/setup-arduino-cli", "pypa/gh-action-pypi-publish", "FastLED/fbuild", "azure/login", "forge-ci/ci.yml"]
 tools             = ["soldr", "uv", "python", "python3", "git", "gh", "bosn"]
 # Azure Artifact Signing (Authenticode) for the Windows release lanes: azure/login is OIDC
 # (no client secret); these are org-level coordinates, not credentials
@@ -148,8 +148,8 @@ cache-actions     = { only-in = ".github/actions/setup" }
 "ci-test.yml"                    = ["workflow_call", "workflow_dispatch"]
 "ci-workflow-drift.yml"          = ["workflow_dispatch", "push:main", "pull_request"]
 "crate-gate.yml"                 = ["push:main", "pull_request", "workflow_dispatch", "workflow_call"]
-"dylint.yml"                     = ["workflow_dispatch", "workflow_call", "pull_request", "push:main", "merge_group"]
-"fmt.yml"                        = ["workflow_dispatch", "workflow_call", "push:main", "pull_request"]
+"dylint.yml"                     = ["workflow_dispatch", "workflow_call"]
+"fmt.yml"                        = ["workflow_dispatch", "workflow_call"]
 "lint-subprocess.yml"            = ["workflow_dispatch", "push:main", "pull_request"]
 "loc-gate.yml"                   = ["push:main", "pull_request", "workflow_dispatch"]
 "validate-boards.yml"            = ["workflow_dispatch", "workflow_call", "push:main", "pull_request"]

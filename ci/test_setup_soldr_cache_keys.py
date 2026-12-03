@@ -67,7 +67,7 @@ def setup_soldr_calls():
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job_id, job in (doc.get("jobs") or {}).items():
             for step in job.get("steps") or []:
-                if "zackees/setup-soldr@" not in str(step.get("uses", "")):
+                if "/setup-soldr@" not in str(step.get("uses", "")):
                     continue
                 with_ = step.get("with") or {}
                 if not saves(with_):

@@ -41,7 +41,7 @@ TYPECHECK_DEPENDENCIES = (
     "pytest",
     "pyyaml",
     "zstandard",
-    f"ci-lint @ git+https://github.com/zackees/ci.yml@{CI_LINT_SHA}",
+    f"ci-lint @ git+https://github.com/forge-ci/ci.yml@{CI_LINT_SHA}",
 )
 # Runs inside the uv environment: hands basedpyright that environment's own
 # interpreter, so the dependencies above resolve.

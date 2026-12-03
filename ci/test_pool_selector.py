@@ -31,7 +31,7 @@ WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
 # The pinned action check-ubuntu.yml already proves; one SHA for the repo.
 SELECTOR_SHA = (
-    "forge-ci/ci.yml/actions/pool-select@a36bc81ad6ada5fb17398e3e7ba38435cc67a951"
+    "forge-ci/ci.yml/actions/pool-select@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7"
 )
 
 # workflow -> jobs that must consume the selector.
@@ -49,11 +49,10 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "validate-boards.yml": ("validate-boards",),
 }
 
-# Selectors that predate this conversion. check-ubuntu.yml's `pool` job already
-# offers the pool to same-repository pull requests: the required Check lane has
-# run there since it landed, and taking it off the pool is a merge-queue policy
-# decision, not a routing change. New selectors follow #2214's `allow_pr: false`.
-PRE_EXISTING = frozenset({"check-ubuntu.yml"})
+# Selectors that offer the Dell pool to trusted same-repository pull requests
+# (never fork PRs): check-ubuntu.yml (tests) and dylint.yml (unattested
+# consolidated soldr lint pass, forge-ci/ci.yml#624).
+PRE_EXISTING = frozenset({"check-ubuntu.yml", "dylint.yml"})
 
 # (workflow, job) -> why it still runs on a hosted runner. Stage 2 of #2214.
 DEFERRED: dict[tuple[str, str], str] = {
@@ -80,7 +79,6 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-full.yml", "coverage"): "rendered aggregator, seconds long",
     ("ci-minimal.yml", "cancel-superseded"): "rendered aggregator, seconds long",
     ("ci-minimal.yml", "verify"): "rendered; router change is stage 2",
-    ("ci-minimal.yml", "prooft"): "rendered attestation plan, minutes",
     ("ci-minimal.yml", "board_plan"): "rendered path selector, seconds",
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
@@ -90,10 +88,7 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-test.yml", "verify"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "fbuild_bin"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "coverage"): "PR-only tier aggregator",
-    ("dylint.yml", "policy"): "static policy files, under a minute",
-    ("dylint.yml", "gate"): "aggregator over policy+dylint, seconds",
     ("dylint.yml", "queue-cache-janitor"): "merge_group-only janitor, seconds",
-    ("fmt.yml", "prooft"): "PR-only attestation plan",
     (
         "esp32s3-size-parity.yml",
         "size-parity",

@@ -4,7 +4,7 @@
 run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.local_gate"]
 verify = "ci-minimal.yml:verify"
 # cancel-superseded (GEN-022, ci.yml#409) runs only on merge_group, first, with no `needs:`.
-verify-exempt = ["cancel-superseded", "prooft"]
+verify-exempt = ["cancel-superseded"]
 mode = "shadow"
 
 [gate.lanes.linux-minimal]
@@ -68,3 +68,11 @@ tools = ["soldr", "uv"]
 [gate.lanes.lint]
 run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.local_gate", "--lane", "lint"]
 tools = ["soldr", "uv"]
+
+[gate.lanes.rust]
+run = ["soldr", "lint", "--check"]
+tools = ["soldr"]
+
+[gate.lanes.py-static]
+run = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "ci.local_gate", "--lane", "py-static"]
+tools = ["uv"]

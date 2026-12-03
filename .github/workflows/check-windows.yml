@@ -39,7 +39,7 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Setup soldr
         id: setup-soldr
-        uses: zackees/setup-soldr@v0
+        uses: forge-ci/setup-soldr@v0
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
@@ -88,9 +88,8 @@ jobs:
         run: |
           soldr cargo test -p fbuild-build --test it samd_acceptance:: -- --ignored --nocapture
 
-      - name: Clippy
-        shell: bash
-        run: soldr cargo clippy --workspace --all-targets -- -D warnings
+      # Rust lint (fmt + Clippy + Dylint) runs in the single consolidated
+      # `soldr lint` attestation pass (dylint.yml); Windows runs tests only.
       - name: Test
         shell: bash
         run: soldr cargo test --workspace
