@@ -1058,3 +1058,43 @@ class BackupRetentionTest(unittest.TestCase):
         for extra in (["--since", "2026-10-01"], ["--package", "a/b/c"]):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 update.parse_args(["--prune-backups", "2", *extra])
+
+
+class R2BackendMirrorOpsTests(unittest.TestCase):
+    """#2241: rotate.py systemd unit + mirror.py Cloudflare agent.env support."""
+
+    def test_render_service_unit_forwards_r2_backend_env(self) -> None:
+        unit = rotate.render_service_unit(
+            "PlatformIO/6.2.0 (fbuild-mirror)",
+            bucket="fbuild",
+            region="sfo3",
+            backend="r2",
+            endpoint="https://acct123.r2.cloudflarestorage.com",
+            creds_remote="/etc/fbuild-mirror/creds.env",
+            account_id="acct123",
+            no_acl="1",
+            cache_control="public, max-age=31536000, immutable",
+        )
+        self.assertIn("Environment=FBUILD_ARTIFACT_BACKEND=r2", unit)
+        self.assertIn("Environment=FBUILD_MIRROR_REGION=auto", unit)
+        self.assertIn('Environment="FBUILD_MIRROR_ENDPOINT=https://acct123.r2.cloudflarestorage.com"', unit)
+        self.assertIn("Environment=CLOUDFLARE_ACCOUNT_ID=acct123", unit)
+        self.assertIn("Environment=FBUILD_MIRROR_CREDS=/etc/fbuild-mirror/creds.env", unit)
+
+    def test_mirror_loads_cloudflare_agent_env_and_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            creds = Path(tmp) / "agent.env"
+            creds.write_text(
+                "export CLOUDFLARE_ACCOUNT_ID=acct999 # prod\n"
+                "CLOUDFLARE_TOKEN_ID=tid-abc\n"
+                "CLOUDFLARE_API_TOKEN=secret-tok\n",
+                encoding="utf-8",
+            )
+            region, endpoint = mirror._resolve_s3_endpoint(
+                creds_path=creds, backend="r2", region="sfo3", endpoint=""
+            )
+            self.assertEqual(region, "auto")
+            self.assertEqual(endpoint, "https://acct999.r2.cloudflarestorage.com")
+            ak, sk = mirror._load_s3_credentials(creds, backend="r2")
+            self.assertEqual(ak, "tid-abc")
+            self.assertEqual(sk, hashlib.sha256(b"secret-tok").hexdigest())

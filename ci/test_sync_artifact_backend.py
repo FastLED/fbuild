@@ -80,7 +80,7 @@ class SyncArtifactBackendTests(unittest.TestCase):
         )
         self.assertEqual(
             puts_by_key["_state/manifest.db"]["CacheControl"],
-            ab.MUTABLE_CACHE_CONTROL,
+            ab.NO_STORE_CACHE_CONTROL,
         )
 
     def test_slurper_source_endpoint_uses_virtual_hosted_host_for_do_spaces(self) -> None:
@@ -142,6 +142,51 @@ class SyncArtifactBackendTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_raw_key_from_bucket_url_unquotes_percent25_without_double_encoding(self) -> None:
+        url = (
+            "https://fbuild.sfo3.digitaloceanspaces.com/"
+            "gpstartechnologies/library/GPStar%2520Audio/1.0.0/a.tar.gz"
+        )
+        raw_key = sync._raw_key_from_bucket_url(url)
+        self.assertEqual(raw_key, "gpstartechnologies/library/GPStar%20Audio/1.0.0/a.tar.gz")
+
+    def test_slurper_source_endpoint_uses_bucket_and_region_not_cdn_public_base(self) -> None:
+        spaces = ab.resolve_backend(
+            "do-spaces",
+            bucket="fbuild",
+            region="sfo3",
+            public_base="https://artifacts.fbuild.dev",
+            env={},
+        )
+        self.assertEqual(
+            sync.slurper_source_endpoint(spaces),
+            "https://fbuild.sfo3.digitaloceanspaces.com",
+        )
+
+    def test_update_manifest_mirrors_rejects_disallowed_hosts_and_preserves_extra_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "$schema": "https://zackees.github.io/manifest.json/v1/manifest.schema.json",
+                        "kind": "Index",
+                        "schema_version": 1,
+                        "custom_note": "keep-me",
+                        "tools": {},
+                    }
+                )
+            )
+            with self.assertRaises(ValueError):
+                sync.update_manifest_mirrors(
+                    manifest, [{"id": "bad", "base_url": "https://evil.example", "weight": 100}]
+                )
+            sync.update_manifest_mirrors(
+                manifest, [{"id": "r2", "base_url": ab.R2_PUBLIC_BASE, "weight": 100}]
+            )
+            doc = json.loads(manifest.read_text())
+            self.assertEqual(doc["custom_note"], "keep-me")
 
 
 if __name__ == "__main__":

@@ -108,43 +108,11 @@ def run(cmd: list[str], *, check: bool = True, input_bytes: bytes | None = None)
 
 
 def s3() -> Any:
-    import boto3
-    from botocore.client import Config
-
-    key_id, secret = mirror._load_s3_credentials(CREDS)
-    if BUCKET_ENDPOINT:
-        endpoint_url = BUCKET_ENDPOINT
-        region = "auto" if BUCKET_BACKEND in ("r2", "cloudflare-r2", "cloudflare") and BUCKET_REGION == "sfo3" else BUCKET_REGION
-    elif BUCKET_BACKEND in ("r2", "cloudflare-r2", "cloudflare"):
-        account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-        if not account_id:
-            raise ValueError(
-                "R2 backend requires FBUILD_MIRROR_ENDPOINT or CLOUDFLARE_ACCOUNT_ID"
-            )
-        endpoint_url = f"https://{account_id}.r2.cloudflarestorage.com"
-        region = "auto"
-    else:
-        endpoint_url = f"https://{BUCKET_REGION}.digitaloceanspaces.com"
-        region = BUCKET_REGION
-    cfg_kwargs: dict[str, Any] = {
-        "signature_version": "s3v4",
-        "retries": {"max_attempts": 5, "mode": "standard"},
-    }
-    try:
-        cfg = Config(
-            **cfg_kwargs,
-            request_checksum_calculation="when_required",
-            response_checksum_validation="when_required",
-        )
-    except TypeError:
-        cfg = Config(**cfg_kwargs)
-    return boto3.client(
-        "s3",
-        region_name=region,
-        endpoint_url=endpoint_url,
-        aws_access_key_id=key_id,
-        aws_secret_access_key=secret,
-        config=cfg,
+    return mirror.s3_client(
+        creds_path=CREDS,
+        backend=BUCKET_BACKEND,
+        region=BUCKET_REGION,
+        endpoint=BUCKET_ENDPOINT,
     )
 
 
@@ -365,6 +333,7 @@ def put_bucket_manifest(path: Path, read: BucketCopy | None) -> None:
             Key=STATE_KEY,
             Body=path.read_bytes(),
             ContentType="binary/octet-stream",
+            CacheControl="no-store",
             **condition,
         )
     except ClientError as exc:
@@ -382,13 +351,26 @@ def put_bucket_manifest(path: Path, read: BucketCopy | None) -> None:
 
 def backup_bucket_manifest(read: BucketCopy) -> str:
     """Server-side copy of the state DB, only if it is still the copy `read`."""
+    from botocore.exceptions import ClientError
+
     key = f"{STATE_KEY}.bak-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
-    s3().copy_object(
-        Bucket=BUCKET,
-        Key=key,
-        CopySource={"Bucket": BUCKET, "Key": STATE_KEY},
-        CopySourceIfMatch=read.etag,
-    )
+    try:
+        s3().copy_object(
+            Bucket=BUCKET,
+            Key=key,
+            CopySource={"Bucket": BUCKET, "Key": STATE_KEY},
+            CopySourceIfMatch=read.etag,
+        )
+    except ClientError as exc:
+        if _error_code(exc) in (
+            "PreconditionFailed",
+            "412",
+            "ConditionalRequestConflict",
+        ):
+            raise ManifestConflict(
+                f"the bucket's {STATE_KEY} changed before backup ({read.etag})"
+            ) from exc
+        raise
     return key
 
 
@@ -407,9 +389,10 @@ class Backup:
 def list_backups() -> list[Backup]:
     """Every state DB backup in the bucket, oldest first (read-only)."""
     found: list[Backup] = []
+    client = s3()
     kwargs: dict[str, Any] = {"Bucket": BUCKET, "Prefix": BACKUP_PREFIX}
     while True:
-        page = s3().list_objects_v2(**kwargs)
+        page = client.list_objects_v2(**kwargs)
         for obj in page.get("Contents", []):
             found.append(
                 Backup(obj["Key"], int(obj["Size"]), obj["LastModified"].timestamp())
@@ -436,10 +419,13 @@ def plan_backup_prune(backups: list[Backup], keep: int) -> list[Backup]:
 
 
 def delete_backups(doomed: list[Backup]) -> None:
+    if not doomed:
+        return
+    client = s3()
     for backup in doomed:
         if not backup.key.startswith(BACKUP_PREFIX):
             raise ValueError(f"{backup.key} is not a state DB backup")
-        s3().delete_object(Bucket=BUCKET, Key=backup.key)
+        client.delete_object(Bucket=BUCKET, Key=backup.key)
         log(f"deleted {backup.key}")
 
 
@@ -534,36 +520,113 @@ def b64_payload(data: bytes, dest: str) -> str:
     return f"printf '%s' '{encoded}' | base64 -d > {dest}\n"
 
 
+def _validate_unit_value(name: str, value: str) -> str:
+    if any(ch in value for ch in ('"', "\n", "\r", "\\", "'")):
+        raise ValueError(f"unsafe character in systemd unit env {name}")
+    return value
+
+
+def render_service_unit(
+    user_agent: str,
+    *,
+    bucket: str | None = None,
+    region: str | None = None,
+    backend: str | None = None,
+    endpoint: str | None = None,
+    creds_remote: str = "/etc/fbuild-mirror/creds",
+    account_id: str | None = None,
+    no_acl: str | None = None,
+    cache_control: str | None = None,
+) -> str:
+    """Render `/etc/systemd/system/fbuild-mirror.service` forwarding backend config."""
+    eff_bucket = _validate_unit_value("FBUILD_MIRROR_BUCKET", bucket or BUCKET)
+    eff_backend = _validate_unit_value(
+        "FBUILD_ARTIFACT_BACKEND", (backend or BUCKET_BACKEND).strip().lower()
+    )
+    raw_region = region if region is not None else BUCKET_REGION
+    eff_region = _validate_unit_value(
+        "FBUILD_MIRROR_REGION",
+        "auto" if mirror._is_r2_backend(eff_backend) and raw_region == "sfo3" else raw_region,
+    )
+    eff_endpoint = (endpoint if endpoint is not None else BUCKET_ENDPOINT).strip()
+    eff_creds_remote = _validate_unit_value("FBUILD_MIRROR_CREDS", creds_remote)
+    env_lines = [
+        "Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        "Environment=FBUILD_MIRROR_STATE=/var/lib/fbuild-mirror",
+        f"Environment=FBUILD_MIRROR_CREDS={eff_creds_remote}",
+        f"Environment=FBUILD_ARTIFACT_BACKEND={eff_backend}",
+        f"Environment=FBUILD_MIRROR_BUCKET={eff_bucket}",
+        f"Environment=FBUILD_MIRROR_REGION={eff_region}",
+    ]
+    if eff_endpoint:
+        env_lines.append(
+            f'Environment="FBUILD_MIRROR_ENDPOINT={_validate_unit_value("FBUILD_MIRROR_ENDPOINT", eff_endpoint)}"'
+        )
+    eff_account = (
+        account_id
+        if account_id is not None
+        else os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    )
+    if eff_account:
+        env_lines.append(
+            f"Environment=CLOUDFLARE_ACCOUNT_ID={_validate_unit_value('CLOUDFLARE_ACCOUNT_ID', eff_account)}"
+        )
+    eff_no_acl = (
+        no_acl
+        if no_acl is not None
+        else os.environ.get("FBUILD_MIRROR_NO_ACL", "").strip()
+    )
+    if eff_no_acl:
+        env_lines.append(
+            f"Environment=FBUILD_MIRROR_NO_ACL={_validate_unit_value('FBUILD_MIRROR_NO_ACL', eff_no_acl)}"
+        )
+    eff_cc = (
+        cache_control
+        if cache_control is not None
+        else os.environ.get("FBUILD_MIRROR_CACHE_CONTROL", "").strip()
+    )
+    if eff_cc:
+        env_lines.append(
+            f'Environment="FBUILD_MIRROR_CACHE_CONTROL={_validate_unit_value("FBUILD_MIRROR_CACHE_CONTROL", eff_cc)}"'
+        )
+    env_lines.extend(
+        [
+            "Environment=FBUILD_MIRROR_CONCURRENCY=6",
+            "Environment=UV_HTTP_TIMEOUT=120",
+            f'Environment="{mirror.UA_ENV}={user_agent}"',
+        ]
+    )
+    env_block = "\n".join(env_lines)
+    return (
+        "[Unit]\n"
+        f"Description=fbuild open-source package mirror (PlatformIO registry -> {eff_backend} bucket {eff_bucket})\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"{env_block}\n"
+        "ExecStart=/root/.local/bin/uv run --quiet /opt/fbuild-mirror/mirror.py run\n"
+        "Restart=always\n"
+        "RestartSec=15\n"
+        f"# mirror.py exits {mirror.EXIT_REFUSED} when the registry refuses the client; restarting\n"
+        "# cannot fix that, and rotate.py stops on the marker file instead.\n"
+        f"RestartPreventExitStatus={mirror.EXIT_REFUSED}\n"
+        "StandardOutput=append:/var/log/fbuild-mirror.log\n"
+        "StandardError=append:/var/log/fbuild-mirror.log\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+
+
 def provision(ip: str, source: Path | None, user_agent: str) -> None:
     setup = b64_payload(SCRIPT.read_bytes(), "/tmp/mirror.py")
-    creds = b64_payload(CREDS.read_bytes(), "/etc/fbuild-mirror/spaces.json")
-    unit = """[Unit]
-Description=fbuild open-source package mirror (PlatformIO registry -> Spaces bucket fbuild)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
-Environment=FBUILD_MIRROR_STATE=/var/lib/fbuild-mirror
-Environment=FBUILD_MIRROR_CREDS=/etc/fbuild-mirror/spaces.json
-Environment=FBUILD_MIRROR_BUCKET=fbuild
-Environment=FBUILD_MIRROR_REGION=sfo3
-Environment=FBUILD_MIRROR_CONCURRENCY=6
-Environment=UV_HTTP_TIMEOUT=120
-Environment="{ua_env}={user_agent}"
-ExecStart=/root/.local/bin/uv run --quiet /opt/fbuild-mirror/mirror.py run
-Restart=always
-RestartSec=15
-# mirror.py exits {refused} when the registry refuses the client; restarting
-# cannot fix that, and rotate.py stops on the marker file instead.
-RestartPreventExitStatus={refused}
-StandardOutput=append:/var/log/fbuild-mirror.log
-StandardError=append:/var/log/fbuild-mirror.log
-
-[Install]
-WantedBy=multi-user.target
-""".format(ua_env=mirror.UA_ENV, user_agent=user_agent, refused=mirror.EXIT_REFUSED)
+    creds_remote = (
+        "/etc/fbuild-mirror/creds.env"
+        if CREDS.suffix == ".env"
+        else "/etc/fbuild-mirror/spaces.json"
+    )
+    creds = b64_payload(CREDS.read_bytes(), creds_remote)
+    unit = render_service_unit(user_agent, creds_remote=creds_remote)
     payload = (
         "set -euo pipefail\n"
         "export DEBIAN_FRONTEND=noninteractive\n"
@@ -571,7 +634,7 @@ WantedBy=multi-user.target
         "install -d -m 700 /etc/fbuild-mirror\n"
         + setup
         + creds
-        + "chmod 600 /etc/fbuild-mirror/spaces.json\n"
+        + f"chmod 600 {creds_remote}\n"
         "chmod 644 /tmp/mirror.py\n"
         "mv /tmp/mirror.py /opt/fbuild-mirror/mirror.py\n"
         "rm -f /var/lib/fbuild-mirror/quota_until\n"

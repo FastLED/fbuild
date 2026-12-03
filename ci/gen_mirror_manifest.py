@@ -182,10 +182,11 @@ def etag_value(raw: object) -> str | None:
     return raw.strip('"') or None
 
 
-def list_bucket(s3, bucket_name: str = BUCKET_NAME) -> dict[str, ListedObject]:
+def list_bucket(s3, bucket_name: str | None = None) -> dict[str, ListedObject]:
     """``key -> (size, etag)`` for every registry object in the bucket."""
+    target_bucket = bucket_name or BUCKET_NAME
     objects: dict[str, ListedObject] = {}
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket_name):
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=target_bucket):
         for obj in page.get("Contents", []):
             if is_registry_key(obj["Key"]):
                 objects[obj["Key"]] = ListedObject(
@@ -195,14 +196,15 @@ def list_bucket(s3, bucket_name: str = BUCKET_NAME) -> dict[str, ListedObject]:
 
 
 def load_systems(
-    s3, state_db: Path | None, bucket_name: str = BUCKET_NAME
+    s3, state_db: Path | None, bucket_name: str | None = None
 ) -> dict[str, list[str]]:
     """``key -> systems`` from the mirror's state database; ``[]`` means any
     host. Read from ``state_db`` or downloaded from the bucket."""
+    target_bucket = bucket_name or BUCKET_NAME
     with tempfile.TemporaryDirectory() as tmp:
         if state_db is None:
             state_db = Path(tmp) / "manifest.db"
-            s3.download_file(bucket_name, STATE_DB_KEY, str(state_db))
+            s3.download_file(target_bucket, STATE_DB_KEY, str(state_db))
         db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
         try:
             rows = db.execute(
@@ -338,16 +340,40 @@ def load_state(path: Path | None) -> dict[str, RecordedObject]:
     return done
 
 
-def hash_object(key: str, size: int) -> str:
-    request = urllib.request.Request(
-        bucket_url(key), headers={"User-Agent": USER_AGENT}
-    )
+def hash_object(
+    key: str,
+    size: int,
+    *,
+    s3=None,
+    bucket_name: str | None = None,
+) -> str:
+    """Hash ``key`` via authenticated S3 ``get_object`` when available, avoiding
+    stale immutable CDN cache hits and public ``r2.dev`` rate limits."""
     digest = hashlib.sha256()
     seen = 0
-    with urllib.request.urlopen(request, timeout=600) as resp:
-        while chunk := resp.read(1 << 20):
-            digest.update(chunk)
-            seen += len(chunk)
+    if s3 is not None:
+        resp = s3.get_object(Bucket=bucket_name or BUCKET_NAME, Key=key)
+        body = resp["Body"]
+        try:
+            if hasattr(body, "iter_chunks"):
+                for chunk in body.iter_chunks(chunk_size=1 << 20):
+                    digest.update(chunk)
+                    seen += len(chunk)
+            else:
+                while chunk := body.read(1 << 20):
+                    digest.update(chunk)
+                    seen += len(chunk)
+        finally:
+            if hasattr(body, "close"):
+                body.close()
+    else:
+        request = urllib.request.Request(
+            bucket_url(key), headers={"User-Agent": USER_AGENT}
+        )
+        with urllib.request.urlopen(request, timeout=600) as resp:
+            while chunk := resp.read(1 << 20):
+                digest.update(chunk)
+                seen += len(chunk)
     if seen != size:
         raise RuntimeError(f"{key}: read {seen} bytes, listing said {size}")
     return digest.hexdigest()
@@ -380,6 +406,9 @@ def hash_missing(
     known: dict[str, RecordedObject],
     workers: int,
     state: Path | None,
+    *,
+    s3=None,
+    bucket_name: str | None = None,
 ) -> dict[str, RecordedObject]:
     """Download and hash every object that is new, resized or replaced."""
     known = {**known, **load_state(state)}
@@ -394,7 +423,9 @@ def hash_missing(
     result = {k: v for k, v in known.items() if k in objects and k not in todo}
     log = state.open("a", encoding="utf-8") if state else None
     try:
-        failures = _hash_all(todo, result, workers, log, total)
+        failures = _hash_all(
+            todo, result, workers, log, total, s3=s3, bucket_name=bucket_name
+        )
     finally:
         if log:
             log.close()
@@ -411,6 +442,9 @@ def _hash_all(
     workers: int,
     log,
     total: int,
+    *,
+    s3=None,
+    bucket_name: str | None = None,
 ) -> list[str]:
     """Fill ``result`` from the pool; returns one line per failed object."""
     done_bytes = 0
@@ -418,7 +452,9 @@ def _hash_all(
     failures: list[str] = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
-            pool.submit(hash_object, k, listed.size): (k, listed)
+            pool.submit(
+                hash_object, k, listed.size, s3=s3, bucket_name=bucket_name
+            ): (k, listed)
             for k, listed in todo.items()
         }
         for n, future in enumerate(as_completed(futures), 1):
@@ -520,29 +556,18 @@ def existing_index_metadata(out_dir: Path) -> tuple[list[dict] | None, int | Non
         return None, None
     doc = json.loads(index.read_text(encoding="utf-8"))
     mirrors = doc.get("mirrors") if isinstance(doc.get("mirrors"), list) else None
-    serial = doc.get("serial") if isinstance(doc.get("serial"), int) else None
+    raw_serial = doc.get("serial")
+    serial = (
+        raw_serial
+        if isinstance(raw_serial, int) and not isinstance(raw_serial, bool)
+        else None
+    )
     return mirrors, serial
 
 
 def parse_mirror_spec(spec: str) -> dict[str, object]:
-    """Parse ``id=https://base[@weight]`` into an Index ``mirrors[]`` entry."""
-    if "=" not in spec:
-        raise ValueError(f"mirror spec {spec!r} must be id=https://base[@weight]")
-    mirror_id, rest = spec.split("=", 1)
-    mirror_id = mirror_id.strip()
-    if not mirror_id:
-        raise ValueError(f"mirror spec {spec!r} has an empty id")
-    weight = 100
-    base = rest.strip()
-    if "@" in base:
-        candidate_base, weight_str = base.rsplit("@", 1)
-        if weight_str.isdigit():
-            base = candidate_base.strip()
-            weight = int(weight_str)
-    base = base.rstrip("/")
-    if not base.startswith("https://"):
-        raise ValueError(f"mirror {mirror_id!r} base_url must start with https://")
-    return {"id": mirror_id, "base_url": base, "weight": weight}
+    """Parse ``id=https://base[@weight]`` and validate against the Rust allowlist."""
+    return ab.parse_mirror_spec(spec)
 
 
 def build_documents(
@@ -637,9 +662,19 @@ def write_site(
     foreign = foreign_entries(out_dir)
     verify_foreign(out_dir, foreign)
     prev_mirrors, prev_serial = existing_index_metadata(out_dir)
-    active_mirrors = mirrors if mirrors is not None else prev_mirrors
-    prev_index = (out_dir / "manifest.json").read_text(encoding="utf-8") if (out_dir / "manifest.json").exists() else None
-    next_serial = prev_serial
+    active_mirrors = (
+        ab.validate_mirrors(mirrors) if mirrors is not None else prev_mirrors
+    )
+    prev_index = (
+        (out_dir / "manifest.json").read_text(encoding="utf-8")
+        if (out_dir / "manifest.json").exists()
+        else None
+    )
+    initial_serial = (
+        prev_serial
+        if prev_serial is not None
+        else (1 if active_mirrors else None)
+    )
     docs = build_documents(
         hashed,
         systems,
@@ -647,23 +682,25 @@ def write_site(
         foreign,
         committed_shards(out_dir),
         mirrors=active_mirrors,
-        serial=next_serial,
+        serial=initial_serial,
     )
     if (
-        prev_serial is not None
-        and prev_index is not None
+        prev_index is not None
         and json.loads(docs["manifest.json"]) != json.loads(prev_index)
     ):
-        next_serial = prev_serial + 1
-        docs = build_documents(
-            hashed,
-            systems,
-            version,
-            foreign,
-            committed_shards(out_dir),
-            mirrors=active_mirrors,
-            serial=next_serial,
-        )
+        index_obj = json.loads(docs["manifest.json"])
+        if prev_serial is not None or active_mirrors:
+            next_serial = ab.next_manifest_serial(prev_serial)
+            rebuilt_index: dict[str, object] = {
+                "$schema": index_obj["$schema"],
+                "kind": index_obj["kind"],
+                "schema_version": index_obj["schema_version"],
+                "serial": next_serial,
+            }
+            if index_obj.get("mirrors"):
+                rebuilt_index["mirrors"] = index_obj["mirrors"]
+            rebuilt_index["tools"] = index_obj["tools"]
+            docs["manifest.json"] = render(rebuilt_index)
     shards_dir = out_dir / "shards"
     shards_dir.mkdir(parents=True, exist_ok=True)
     keep = {out_dir / rel for rel in docs} | foreign_paths(out_dir, foreign)
@@ -688,13 +725,21 @@ def state_db_drift(
     return sorted(set(objects) - recorded), sorted(recorded - set(objects))
 
 
-def check(s3, args: argparse.Namespace, objects: dict[str, ListedObject]) -> int:
+def check(
+    s3,
+    args: argparse.Namespace,
+    objects: dict[str, ListedObject],
+    *,
+    bucket_name: str | None = None,
+) -> int:
     """``--check``: committed shards and the state DB both match the bucket."""
     state = args.checkpoint or default_state_path(args.out_dir)
     known = {**load_existing(args.out_dir), **load_state(state)}
     stale = stale_keys(objects, known)
     gone = sorted(set(known) - set(objects))
-    unrecorded, orphaned = state_db_drift(objects, load_systems(s3, args.state_db))
+    unrecorded, orphaned = state_db_drift(
+        objects, load_systems(s3, args.state_db, bucket_name)
+    )
     status = 0
     if stale or gone:
         print(
@@ -727,6 +772,11 @@ def main() -> int:
     parser.add_argument("--region", default=None, help="override S3 region")
     parser.add_argument("--endpoint", default=None, help="override S3 endpoint URL")
     parser.add_argument("--public-base", default=None, help="override public HTTPS base URL")
+    parser.add_argument(
+        "--shard-public-base",
+        default=None,
+        help="override URL prefix written into shard urls[0] (defaults to existing committed prefix to avoid rewriting all shards on backend switch)",
+    )
     parser.add_argument(
         "--mirror",
         action="append",
@@ -768,17 +818,27 @@ def main() -> int:
     )
     BUCKET_NAME = backend.bucket
     REGION = backend.region
-    BUCKET = backend.public_base.rstrip("/") + "/"
+    # Keep existing committed shard URL prefix when switching S3 backends so
+    # an incremental run against R2 does not rewrite all ~14,000 shards
+    # (Decision 5 uses manifest.json mirrors[] for single-file switchover).
+    if args.shard_public_base:
+        BUCKET = args.shard_public_base.rstrip("/") + "/"
+    elif args.public_base:
+        BUCKET = backend.public_base.rstrip("/") + "/"
+    elif not (args.out_dir / "shards").is_dir():
+        BUCKET = backend.public_base.rstrip("/") + "/"
     mirrors = [parse_mirror_spec(spec) for spec in args.mirror] if args.mirror else None
 
     s3 = s3_client(args.credentials, backend=backend)
     objects = list_bucket(s3, backend.bucket)
     if args.check:
-        return check(s3, args, objects)
+        return check(s3, args, objects, bucket_name=backend.bucket)
     state = args.checkpoint or default_state_path(args.out_dir)
     known = {**load_existing(args.out_dir), **load_state(state)}
 
-    recorded = hash_missing(objects, known, args.workers, state)
+    recorded = hash_missing(
+        objects, known, args.workers, state, s3=s3, bucket_name=backend.bucket
+    )
     hashed = {key: (seen.size, seen.sha256) for key, seen in recorded.items()}
     missing = set(objects) - set(hashed)
     version = args.version or today_version()

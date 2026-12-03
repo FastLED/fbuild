@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import re
 import subprocess
@@ -185,6 +186,8 @@ def build_component(
     entry: dict,
     slices: dict[str, dict],
     whole_url: str,
+    *,
+    whole_key_path: str | None = None,
 ) -> dict:
     """One shard component: the mirrored asset plus its per-chip slices.
 
@@ -199,16 +202,19 @@ def build_component(
     if not whole_url:
         raise ValueError("the whole archive must be mirrored before it is listed")
     urls = [whole_url, entry["url"]]
+    asset: dict[str, Any] = {
+        "filename": Path(str(entry["url"])).name,
+        "size_bytes": entry["size"],
+        "sha256": entry["sha256"],
+        "urls": urls,
+        "slices": slices,
+    }
+    if whole_key_path:
+        asset["key"] = whole_key_path
     return {
         "id": f"{toolchain}/{version}/{host}",
         "required": False,
-        "asset": {
-            "filename": Path(str(entry["url"])).name,
-            "size_bytes": entry["size"],
-            "sha256": entry["sha256"],
-            "urls": urls,
-            "slices": slices,
-        },
+        "asset": asset,
     }
 
 
@@ -264,8 +270,8 @@ def register(shard_path: Path, index_path: Path, component: dict) -> dict:
     index = json.loads(index_path.read_text())
     if index.get("kind") != "Index":
         raise ValueError(f"{index_path} is not an Index document")
-    shard_path.write_text(text)
-    index["tools"][OWNER] = {
+    shard_path.write_text(text, encoding="utf-8")
+    new_entry = {
         "descriptor": {
             "url": f"shards/{shard_path.name}",
             "sha256": sha256_hex(payload),
@@ -273,7 +279,12 @@ def register(shard_path: Path, index_path: Path, component: dict) -> dict:
         },
         "kind_hint": "data",
     }
-    index_path.write_text(json.dumps(index, indent=1) + "\n")
+    if index.get("tools", {}).get(OWNER) != new_entry:
+        index["serial"] = ab.next_manifest_serial(index.get("serial"))
+    index["tools"][OWNER] = new_entry
+    index_path.write_text(
+        json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     return {
         "shard": str(shard_path),
         "sha256": sha256_hex(payload),
@@ -333,13 +344,13 @@ def upload(
         public_base=PUBLIC_BASE,
     )
     extra = ab.build_upload_extra_args(resolved)
-    try:
-        if extra:
-            s3.upload_file(str(path), resolved.bucket, key, ExtraArgs=extra)
-        else:
-            s3.upload_file(str(path), resolved.bucket, key)
-    except TypeError:
-        # Backward compatibility for minimal test doubles with 3-arg upload_file.
+    sig = inspect.signature(s3.upload_file)
+    accepts_extra = "ExtraArgs" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if extra and accepts_extra:
+        s3.upload_file(str(path), resolved.bucket, key, ExtraArgs=extra)
+    else:
         s3.upload_file(str(path), resolved.bucket, key)
     if resolved.acl and hasattr(s3, "put_object_acl"):
         s3.put_object_acl(Bucket=resolved.bucket, Key=key, ACL=resolved.acl)
@@ -364,7 +375,9 @@ def client(
         public_base=PUBLIC_BASE,
         credentials_path=credentials,
     )
-    return ab.make_s3_client(resolved, ab.load_credentials(credentials))
+    return ab.make_s3_client(
+        resolved, ab.load_credentials(credentials, backend_name=resolved.name)
+    )
 
 
 def slice_tree(tree: Path, chips: tuple[str, ...], out_dir: Path, level: int) -> dict:
@@ -422,10 +435,19 @@ def publish(
         raise ValueError(
             "--archive is required: the whole bundle must be mirrored first"
         )
+    whole_obj_key = whole_key(version, host, Path(str(entry["url"])).name, toolchain)
     whole_url = _mirror_whole(
         s3, archive, entry, version, host, toolchain, backend=backend
     )
-    component = build_component(toolchain, version, host, entry, published, whole_url)
+    component = build_component(
+        toolchain,
+        version,
+        host,
+        entry,
+        published,
+        whole_url,
+        whole_key_path=whole_obj_key,
+    )
     registered = register(shard_path, index_path, component)
     return {
         "component": component["id"],

@@ -5,15 +5,15 @@
 # ///
 """fbuild open-source package mirror.
 
-Mirrors every file in the PlatformIO registry catalog into the public
-DigitalOcean Spaces bucket `fbuild` (sfo3), preserving the registry download
-path as the object key:
+Mirrors every file in the PlatformIO registry catalog into an S3-compatible
+public artifact bucket (`fbuild`, Cloudflare R2 primary or DigitalOcean Spaces),
+preserving the registry download path as the object key:
 
     https://dl.registry.platformio.org/download/platformio/tool/framework-arduino-avr/5.4.0/framework-arduino-avr-5.4.0.tar.gz
-    -> fbuild:sfo3/ platformio/tool/framework-arduino-avr/5.4.0/framework-arduino-avr-5.4.0.tar.gz
+    -> fbuild/platformio/tool/framework-arduino-avr/5.4.0/framework-arduino-avr-5.4.0.tar.gz
 
-Public reads work anonymously (`fbuild.sfo3.digitaloceanspaces.com`), so an
-fbuild client can use it as a download mirror without credentials.
+Public reads work anonymously (via the configured backend's public domain), so
+an fbuild client can use it as a download mirror without credentials.
 
 Subcommands
 -----------
@@ -45,6 +45,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -208,67 +209,175 @@ def db() -> sqlite3.Connection:
     return conn
 
 
-def _resolve_s3_endpoint() -> tuple[str, str]:
+def _is_r2_backend(backend: str | None = None) -> bool:
+    name = (backend if backend is not None else BACKEND).strip().lower()
+    return name in ("r2", "cloudflare-r2", "cloudflare")
+
+
+def _effective_use_acl() -> bool:
+    if os.environ.get("FBUILD_MIRROR_NO_ACL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return False
+    return not _is_r2_backend() and USE_ACL
+
+
+def _parse_env_text(text: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = re.sub(r"^export\s+", "", raw.strip())
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, raw_v = line.split("=", 1)
+        k = k.strip()
+        v = raw_v.strip()
+        if not k or k.startswith("#"):
+            continue
+        if v and v[0] in ("'", '"'):
+            end = v.find(v[0], 1)
+            v = v[1:end] if end != -1 else v
+        else:
+            v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
+        values[k] = v
+    return values
+
+
+def _creds_env_map(creds_path: Path | None) -> dict[str, str]:
+    if creds_path is None or not creds_path.is_file():
+        return {}
+    text = creds_path.read_text(encoding="utf-8")
+    if text.lstrip().startswith("{"):
+        return {}
+    return _parse_env_text(text)
+
+
+def _cloudflare_token_id(api_token: str) -> str:
+    import urllib.request
+
+    req = urllib.request.Request(
+        "https://api.cloudflare.com/client/v4/user/tokens/verify",
+        headers={
+            "Authorization": f"Bearer {api_token}",
+            "User-Agent": "fbuild-mirror/1",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if payload.get("success") is not True:
+        raise ValueError("Cloudflare /user/tokens/verify returned success=false")
+    token_id = (payload.get("result") or {}).get("id")
+    if not isinstance(token_id, str) or not token_id:
+        raise ValueError("Cloudflare /user/tokens/verify did not return a token id")
+    return token_id
+
+
+def _resolve_s3_endpoint(
+    *,
+    creds_path: Path | None = None,
+    backend: str | None = None,
+    region: str | None = None,
+    endpoint: str | None = None,
+) -> tuple[str, str]:
     """Return ``(region, endpoint_url)`` for the configured backend."""
-    if ENDPOINT:
-        region = "auto" if BACKEND in ("r2", "cloudflare-r2", "cloudflare") and REGION == "sfo3" else REGION
-        return region, ENDPOINT
-    if BACKEND in ("r2", "cloudflare-r2", "cloudflare"):
-        account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    active_backend = (backend if backend is not None else BACKEND).strip().lower()
+    active_region = region if region is not None else REGION
+    active_endpoint = (endpoint if endpoint is not None else ENDPOINT).strip()
+    file_env = _creds_env_map(creds_path if creds_path is not None else CREDS_PATH)
+    if active_endpoint:
+        eff_region = (
+            "auto"
+            if _is_r2_backend(active_backend) and active_region == "sfo3"
+            else active_region
+        )
+        return eff_region, active_endpoint
+    if _is_r2_backend(active_backend):
+        r2_ep = (
+            file_env.get("R2_ENDPOINT") or os.environ.get("R2_ENDPOINT") or ""
+        ).strip()
+        if r2_ep:
+            return "auto", r2_ep
+        account_id = (
+            file_env.get("CLOUDFLARE_ACCOUNT_ID")
+            or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+            or ""
+        ).strip()
         if not account_id:
             raise ValueError(
-                "R2 backend requires FBUILD_MIRROR_ENDPOINT or CLOUDFLARE_ACCOUNT_ID"
+                "R2 backend requires FBUILD_MIRROR_ENDPOINT, R2_ENDPOINT, or CLOUDFLARE_ACCOUNT_ID"
             )
         return "auto", f"https://{account_id}.r2.cloudflarestorage.com"
-    return REGION, f"https://{REGION}.digitaloceanspaces.com"
+    return active_region, f"https://{active_region}.digitaloceanspaces.com"
 
 
-def _load_s3_credentials(creds_path: Path) -> tuple[str, str]:
-    """Load S3 credentials from a JSON file, a .env file, or environment."""
-    if creds_path.is_file():
-        text = creds_path.read_text(encoding="utf-8")
-        if text.lstrip().startswith("{"):
-            creds = json.loads(text)
-            ak = creds.get("access_key") or creds.get("access_key_id") or creds.get("accessKeyId")
-            sk = creds.get("secret_key") or creds.get("secret_access_key") or creds.get("secretAccessKey")
-            if isinstance(ak, str) and isinstance(sk, str) and ak and sk:
-                return ak, sk
-        else:
-            env_map: dict[str, str] = {}
-            for raw in text.splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                env_map[k.strip()] = v.strip().strip("'\"")
-            for ak_k, sk_k in (
-                ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"),
-                ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
-            ):
-                if env_map.get(ak_k) and env_map.get(sk_k):
-                    return env_map[ak_k], env_map[sk_k]
+def _creds_from_kv(
+    mapping: Mapping[str, Any], *, allow_cf: bool
+) -> tuple[str, str] | None:
     for ak_k, sk_k in (
+        ("access_key", "secret_key"),
+        ("access_key_id", "secret_access_key"),
+        ("accessKeyId", "secretAccessKey"),
         ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"),
         ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
     ):
-        ak = os.environ.get(ak_k, "").strip()
-        sk = os.environ.get(sk_k, "").strip()
-        if ak and sk:
-            return ak, sk
+        ak, sk = mapping.get(ak_k), mapping.get(sk_k)
+        if isinstance(ak, str) and ak.strip() and isinstance(sk, str) and sk.strip():
+            return ak.strip(), sk.strip()
+    if allow_cf:
+        tok = mapping.get("CLOUDFLARE_API_TOKEN")
+        if isinstance(tok, str) and tok.strip():
+            raw_tid = mapping.get("CLOUDFLARE_TOKEN_ID")
+            tid = (
+                raw_tid.strip()
+                if isinstance(raw_tid, str) and raw_tid.strip()
+                else _cloudflare_token_id(tok.strip())
+            )
+            return tid, hashlib.sha256(tok.strip().encode("utf-8")).hexdigest()
+    return None
+
+
+def _load_s3_credentials(
+    creds_path: Path, *, backend: str | None = None
+) -> tuple[str, str]:
+    """Load S3 credentials from a JSON file, a .env file (including Cloudflare agent.env), or env."""
+    allow_cf = _is_r2_backend(backend)
+    if creds_path.is_file():
+        text = creds_path.read_text(encoding="utf-8")
+        mapping: Mapping[str, Any] = (
+            json.loads(text) if text.lstrip().startswith("{") else _parse_env_text(text)
+        )
+        found = _creds_from_kv(mapping, allow_cf=allow_cf)
+        if found is not None:
+            return found
+    found = _creds_from_kv(os.environ, allow_cf=allow_cf)
+    if found is not None:
+        return found
     raise ValueError(f"no S3 credentials found in {creds_path} or environment")
 
 
-def s3_client() -> Any:
+def s3_client(
+    *,
+    creds_path: Path | None = None,
+    backend: str | None = None,
+    region: str | None = None,
+    endpoint: str | None = None,
+) -> Any:
     import boto3
     from botocore.client import Config
 
-    region, endpoint_url = _resolve_s3_endpoint()
-    key_id, secret = _load_s3_credentials(CREDS_PATH)
+    target_creds = creds_path if creds_path is not None else CREDS_PATH
+    resolved_region, endpoint_url = _resolve_s3_endpoint(
+        creds_path=target_creds, backend=backend, region=region, endpoint=endpoint
+    )
+    key_id, secret = _load_s3_credentials(target_creds, backend=backend)
     cfg_kwargs: dict[str, Any] = {
         "signature_version": "s3v4",
         "retries": {"max_attempts": 5, "mode": "standard"},
         "max_pool_connections": 32,
     }
+    if _is_r2_backend(backend):
+        cfg_kwargs["s3"] = {"addressing_style": "path"}
     try:
         cfg = Config(
             **cfg_kwargs,
@@ -279,7 +388,7 @@ def s3_client() -> Any:
         cfg = Config(**cfg_kwargs)
     return boto3.client(
         "s3",
-        region_name=region,
+        region_name=resolved_region,
         endpoint_url=endpoint_url,
         aws_access_key_id=key_id,
         aws_secret_access_key=secret,
@@ -792,7 +901,7 @@ async def _verify_and_upload(
     if size and got != size:
         extra["x-registry-size"] = str(size)
     extra_args: dict[str, Any] = {}
-    if USE_ACL:
+    if _effective_use_acl():
         extra_args["ACL"] = "public-read"
     if CACHE_CONTROL:
         extra_args["CacheControl"] = CACHE_CONTROL
@@ -939,7 +1048,8 @@ def status() -> int:
     rows = conn.execute(
         "select state, count(*), coalesce(sum(size),0) from files group by state"
     ).fetchall()
-    print(f"bucket={BUCKET} region={REGION} db={DB_PATH}")
+    effective_region = "auto" if _is_r2_backend() and REGION == "sfo3" else REGION
+    print(f"backend={BACKEND} bucket={BUCKET} region={effective_region} db={DB_PATH}")
     for state, count, size in rows:
         print(f"  {state:8} {count:8d} files  {size / 1e9:9.2f} GB")
     tot = conn.execute("select count(*), coalesce(sum(size),0) from files").fetchone()

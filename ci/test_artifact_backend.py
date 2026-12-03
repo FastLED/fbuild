@@ -125,6 +125,75 @@ class ArtifactBackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ab.resolve_backend("r2", env={})
 
+    def test_parse_env_file_handles_inline_comments_tabs_and_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "test.env"
+            env_file.write_text(
+                "export\tCLOUDFLARE_ACCOUNT_ID=acct123 # prod\n"
+                'R2_BUCKET="my-bucket" # comment\n'
+                "export # ignored=1\n"
+                "R2_REGION='auto'\n",
+                encoding="utf-8",
+            )
+            parsed = ab.parse_env_file(env_file)
+            self.assertEqual(
+                parsed,
+                {
+                    "CLOUDFLARE_ACCOUNT_ID": "acct123",
+                    "R2_BUCKET": "my-bucket",
+                    "R2_REGION": "auto",
+                },
+            )
+
+    def test_credentials_path_overrides_env_and_missing_file_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "nope.env"
+            with self.assertRaises(FileNotFoundError):
+                ab.resolve_backend("r2", credentials_path=missing, env={})
+            creds = Path(tmp) / "r2.env"
+            creds.write_text("CLOUDFLARE_ACCOUNT_ID=from-file\nR2_BUCKET=bkt-file\n")
+            backend = ab.resolve_backend(
+                "r2",
+                credentials_path=creds,
+                env={
+                    "CLOUDFLARE_ACCOUNT_ID": "from-env",
+                    "FBUILD_MIRROR_REGION": "sfo3",
+                },
+            )
+            self.assertEqual(backend.endpoint_url, "https://from-file.r2.cloudflarestorage.com")
+            self.assertEqual(backend.bucket, "bkt-file")
+            self.assertEqual(backend.region, "auto")
+
+    def test_mirror_allowlist_and_state_cache_control(self) -> None:
+        self.assertEqual(
+            ab.cache_control_for_key("_state/manifest.db", ab.IMMUTABLE_CACHE_CONTROL),
+            ab.NO_STORE_CACHE_CONTROL,
+        )
+        self.assertEqual(
+            ab.canonicalize_mirror_base("https://ARTIFACTS.FBUILD.DEV/"),
+            "https://artifacts.fbuild.dev",
+        )
+        for bad in (
+            "https://evil.example",
+            "https://attacker.example\\.r2.dev",
+            "https://pub-a.r2.dev:8443",
+            "http://pub-a.r2.dev",
+        ):
+            with self.assertRaises(ValueError):
+                ab.canonicalize_mirror_base(bad)
+        with self.assertRaises(ValueError):
+            ab.validate_mirrors(
+                [
+                    {"id": "a", "base_url": ab.R2_PUBLIC_BASE, "weight": 100},
+                    {"id": "a", "base_url": ab.DO_SPACES_PUBLIC_BASE, "weight": 50},
+                ]
+            )
+        r2 = ab.resolve_backend("r2", env={"CLOUDFLARE_ACCOUNT_ID": "acct"})
+        self.assertEqual(
+            r2.object_url("owner/library/GPStar%20Audio/1.0/a.tar.gz"),
+            f"{ab.R2_PUBLIC_BASE}/owner/library/GPStar%2520Audio/1.0/a.tar.gz",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
