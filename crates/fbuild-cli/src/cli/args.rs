@@ -791,10 +791,10 @@ pub enum Commands {
     /// platform properties (FastLED/fbuild#1298).
     ///
     /// Consumes only packages an Arduino tool already installed at
-    /// `<data_dir>/packages/<vendor>/hardware/<architecture>/<version>/`;
-    /// nothing is downloaded. Compiling from an FQBN is not wired yet — this
-    /// is the resolver's CLI surface, and the printed properties are what that
-    /// wiring will consume.
+    /// `<data_dir>/packages/<vendor>/hardware/<architecture>/<version>/`
+    /// (or installed here with `--install --package-index`); resolution itself
+    /// downloads nothing. `--compile`/`--archive`/`--link` run the package's
+    /// own recipes for one unit, and `--run` is what spawns anything.
     Fqbn {
         /// FQBN, e.g. `arduino:avr:uno` or `Demo:dummy:demo:cpu=fast`
         fqbn: String,
@@ -823,8 +823,12 @@ pub enum Commands {
         /// A name the package already defines is refused, never overridden.
         #[arg(long = "prop", value_name = "KEY=VALUE")]
         prop: Vec<String>,
-        /// Plan the compile of one translation unit (`.c`, `.cpp`, `.S`)
-        /// through the package's own `recipe.*.o.pattern`. The builder-derived
+        /// Plan the compile of one translation unit (`.c`, `.cpp`, `.S`), or of
+        /// an Arduino sketch (`.ino`), through the package's own
+        /// `recipe.*.o.pattern`. A `.ino` is preprocessed first — its tabs are
+        /// concatenated with `#include <Arduino.h>` and the auto-generated
+        /// prototype block into `build.path/sketch/<name>.ino.cpp`, exactly as
+        /// the Arduino builder does. The builder-derived
         /// properties (`build.arch`, `build.core.path`, `build.variant.path`,
         /// `build.path`, `includes`, the file pair) are derived, not guessed;
         /// `--prop runtime.ide.version=…` supplies what only a build knows.
