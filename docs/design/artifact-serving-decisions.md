@@ -250,9 +250,10 @@ Noise discipline: rungs 1–4 are silent (debug-level only). Reaching rung 5 pri
 | Host allowlist | `artifacts.fbuild.dev`, `*.r2.dev`, `*.r2.cloudflarestorage.com`, `*.digitaloceanspaces.com`, `*.backblazeb2.com`, `*.s3.amazonaws.com`, `fastled.github.io`, `github.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` |
 | URL construction | `base_url + "/" + key` (`asset.key` / `slices.<chip>.key`); absolute `url`/`urls[]` used only at rungs 4–5 |
 | Per-mirror attempt budget | 1 attempt; 5 s connect, 30 s stall; +3 Range retries above 64 MB |
-| Circuit breaker | 3 consecutive failures → skip for the process and 10 min daemon-wide |
+| Circuit breaker | 3 consecutive host-level failures (excluding HTTP 404 and local disk I/O errors) → skip for 10 min daemon-wide with half-open probe on expiry; if all mirrors trip, still probe rather than bricking downloads |
 | Ladder | cache → `mirrors[]` → built-in base → absolute slice URL → whole bundle → source build |
-| Env overrides | `FBUILD_ARTIFACT_MIRRORS` (comma-separated `base_url` list, replaces `mirrors[]`; still allowlist-checked) |
+| Env overrides | `FBUILD_ARTIFACT_MIRRORS` (comma-separated `base_url` list, replaces `mirrors[]`, empty disables expansion; still allowlist-checked) |
+| Schema note | Top-level `serial` and `mirrors[]` on `Index` (and `Asset.key`/`Asset.slices`) are fbuild extensions beyond upstream `manifest.schema.json` v1's `additionalProperties: false` until upstreamed; `_state/manifest.db*` on R2 `r2.dev` holds public package inventory only and is uploaded with `Cache-Control: no-store`. |
 
 ---
 
