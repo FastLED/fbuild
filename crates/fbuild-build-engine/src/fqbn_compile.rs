@@ -8,9 +8,11 @@
 //! - **Which recipe** a source file needs, from its extension — Arduino names
 //!   one recipe per language (`recipe.c.o.pattern`, `recipe.cpp.o.pattern`,
 //!   `recipe.S.o.pattern`), and there is no recipe for a sketch (`.ino`): the
-//!   builder's preprocessing stage (`#include <Arduino.h>` plus prototypes)
-//!   runs before one exists, so a `.ino` is refused naming that stage instead
-//!   of being compiled as C++.
+//!   builder preprocesses a sketch into one `.cpp` (`#include <Arduino.h>`
+//!   plus prototypes) and compiles that. [`plan_unit`] runs that stage through
+//!   its single owner, [`crate::source_scanner::SourceScanner`], so a sketch
+//!   built from an FQBN and one built by PlatformIO cannot disagree about tab
+//!   order or prototypes.
 //! - **Which sources** a package's core library has (`cores/<build.core>`,
 //!   recursively, sorted), so a caller can see the source list before compiling
 //!   it.
@@ -34,6 +36,7 @@ use fbuild_core::{FbuildError, Result};
 
 use crate::fqbn::ResolvedFqbn;
 use crate::fqbn_recipe::{BuildRecipe, expand_recipe};
+use crate::source_scanner::SourceScanner;
 
 fn config_error(message: impl Into<String>) -> FbuildError {
     FbuildError::ConfigError(message.into())
@@ -47,6 +50,9 @@ const VARIANTS_DIR: &str = "variants";
 const BUILD_CORE: &str = "build.core";
 /// The board property naming the variant directory.
 const BUILD_VARIANT: &str = "build.variant";
+/// Directory under `build.path` where the builder keeps the generated sketch
+/// translation unit: `build.path/sketch/<name>.ino.cpp`.
+const SKETCH_BUILD_SUBDIR: &str = "sketch";
 
 /// `platform.txt` recipe for a C translation unit.
 pub const RECIPE_C: &str = "recipe.c.o.pattern";
@@ -138,9 +144,10 @@ pub fn recipe_key_for_source(source: &Path) -> Result<&'static str> {
         .unwrap_or_default();
     if extension == "ino" {
         return Err(config_error(format!(
-            "`{}` is an Arduino sketch: it must be preprocessed into a `.cpp` \
-             (`#include <Arduino.h>` plus prototypes) before a `recipe.*.o.pattern` applies, \
-             and fbuild does not model that stage yet",
+            "`{}` is an Arduino sketch, not a translation unit: it must be preprocessed into \
+             a `.cpp` (`#include <Arduino.h>` plus prototypes) before a `recipe.*.o.pattern` \
+             applies — [`plan_unit`] performs that stage, [`recipe_key_for_source`] only maps \
+             an existing unit",
             source.display()
         )));
     }
@@ -173,6 +180,15 @@ fn known_extensions() -> Vec<String> {
         .chain(ASM_EXTENSIONS)
         .map(|extension| format!(".{extension}"))
         .collect()
+}
+
+/// Whether `source` is an Arduino sketch (`.ino`).
+///
+/// A sketch has no compile recipe of its own; [`plan_unit`] preprocesses it into
+/// the single `.cpp` a `recipe.cpp.o.pattern` can compile.
+#[must_use]
+pub fn is_sketch_source(source: &Path) -> bool {
+    source.extension().and_then(std::ffi::OsStr::to_str) == Some("ino")
 }
 
 /// Every compilable source in the package's core library, sorted.
@@ -270,6 +286,9 @@ fn board_prop(resolved: &ResolvedFqbn, name: &str) -> Result<String> {
 
 /// Plan one compile: derive the builder properties, expand the recipe, and keep
 /// the include list so the caller can print why an argument is there.
+///
+/// A `.ino` source is preprocessed first ([`plan_sketch_unit`]); everything else
+/// is compiled as it stands.
 pub fn plan_unit(
     data_dir: &Path,
     resolved: &ResolvedFqbn,
@@ -293,6 +312,9 @@ pub fn plan_unit(
             object.display_slash()
         )));
     }
+    if is_sketch_source(request.source) {
+        return plan_sketch_unit(data_dir, resolved, request);
+    }
     let key = recipe_key_for_source(request.source)?;
     let include_dirs = include_dirs(resolved, &source, request.extra_includes)?;
     let props = builder_props(
@@ -306,6 +328,114 @@ pub fn plan_unit(
     Ok(CompileUnit {
         recipe,
         source,
+        object,
+        include_dirs,
+    })
+}
+
+/// Plan the compile of an Arduino sketch.
+///
+/// A sketch is not a translation unit: the builder concatenates the sketch
+/// directory's `.ino` tabs (primary tab first), prepends `#include <Arduino.h>`
+/// when the core provides it plus the auto-generated prototype block, and
+/// compiles the result with `recipe.cpp.o.pattern`. Those rules live in
+/// [`SourceScanner`] — the same code that preprocesses a PlatformIO sketch —
+/// and are reused here instead of re-derived, so both build paths cannot drift
+/// apart about tab order, hoisted includes or prototypes.
+///
+/// Planning a sketch **writes** `build.path/sketch/<name>.ino.cpp`, exactly as
+/// the Arduino builder does; the rest of the plan is data, as for any unit.
+/// The generated file's directory is **not** the sketch directory, so the
+/// sketch directory is kept in the include list: a quoted `#include "foo.h"`
+/// from a tab must still resolve next to that tab (Arduino copies the sketch's
+/// headers into `build.path/sketch`; naming the sketch directory reaches the
+/// same files without copying them).
+fn plan_sketch_unit(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    request: &UnitRequest<'_>,
+) -> Result<CompileUnit> {
+    let sketch_dir = NormalizedPath::new(request.source.parent().ok_or_else(|| {
+        config_error(format!(
+            "FQBN `{}`: sketch {} has no parent directory to preprocess",
+            resolved.fqbn,
+            request.source.display()
+        ))
+    })?);
+    let object = NormalizedPath::new(request.object);
+    let build_path = object
+        .as_path()
+        .parent()
+        .map(NormalizedPath::new)
+        .ok_or_else(|| {
+            config_error(format!(
+                "FQBN `{}`: object {} has no parent directory, so there is no `build.path` \
+                 for the generated sketch",
+                resolved.fqbn,
+                object.display_slash()
+            ))
+        })?;
+    let generated_dir = build_path.join(SKETCH_BUILD_SUBDIR);
+
+    let core = core_dir(resolved)?;
+    let variant = variant_dir(resolved)?;
+    let mut include_roots: Vec<&Path> = vec![core.as_path()];
+    if let Some(variant) = variant.as_ref() {
+        include_roots.push(variant.as_path());
+    }
+
+    // The scanner owns `.ino` discovery, tab order and prototype generation; it
+    // writes the generated `.cpp` into `generated_dir` and returns it first.
+    let scanner = SourceScanner::new(sketch_dir.as_path(), generated_dir.as_path());
+    let sources = scanner.scan_sketch_sources_filtered_with_include_roots(None, &include_roots)?;
+
+    let generated = sources
+        .into_iter()
+        .find(|path| {
+            path.file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|name| name.ends_with(".ino.cpp"))
+        })
+        .ok_or_else(|| {
+            let main_cpp = sketch_dir.join("main.cpp");
+            if main_cpp.as_path().is_file() {
+                config_error(format!(
+                    "FQBN `{}`: cannot preprocess {} — the sketch {} holds a `main.cpp` beside its `.ino` tabs, so no `.ino.cpp` is generated and the sketch content is compiled through that `main.cpp`",
+                    resolved.fqbn,
+                    request.source.display(),
+                    sketch_dir.display_slash()
+                ))
+            } else {
+                config_error(format!(
+                    "FQBN `{}`: sketch {} produced no `.ino.cpp`; the preprocessing stage \
+                     needs at least one `.ino` tab in {}",
+                    resolved.fqbn,
+                    request.source.display(),
+                    sketch_dir.display_slash()
+                ))
+            }
+        })?;
+    let generated = NormalizedPath::new(generated);
+
+    let mut dirs = vec![core];
+    if let Some(variant) = variant {
+        dirs.push(variant);
+    }
+    dirs.push(sketch_dir);
+    dirs.push(generated_dir);
+    let include_dirs = finish_include_dirs(resolved, dirs, request.extra_includes)?;
+
+    let props = builder_props(
+        resolved,
+        &generated,
+        &object,
+        &include_dirs,
+        request.caller_props,
+    )?;
+    let recipe = expand_recipe(data_dir, resolved, RECIPE_CPP, &props)?;
+    Ok(CompileUnit {
+        recipe,
+        source: generated,
         object,
         include_dirs,
     })
@@ -325,6 +455,16 @@ fn include_dirs(
     if let Some(parent) = source.as_path().parent() {
         dirs.push(NormalizedPath::new(parent));
     }
+    finish_include_dirs(resolved, dirs, extra)
+}
+
+/// Append the caller's include directories, refusing one that does not exist,
+/// and drop duplicates (a directory named twice would be passed twice).
+fn finish_include_dirs(
+    resolved: &ResolvedFqbn,
+    mut dirs: Vec<NormalizedPath>,
+    extra: &[NormalizedPath],
+) -> Result<Vec<NormalizedPath>> {
     for dir in extra {
         if !dir.as_path().is_dir() {
             return Err(config_error(format!(

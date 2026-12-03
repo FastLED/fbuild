@@ -733,7 +733,7 @@ fn compile_plan_is_printed_with_the_derived_properties() {
 }
 
 #[test]
-fn a_sketch_refusal_is_in_band_and_exits_one() {
+fn a_sketch_on_a_platform_without_a_cpp_recipe_is_refused_in_band() {
     let fixture = Fixture::new();
     fixture.package("1.2.3");
     fixture.gcc_tool("7-2017q4");
@@ -765,9 +765,11 @@ fn a_sketch_refusal_is_in_band_and_exits_one() {
         "{}",
         prepared.text
     );
+    // The demo platform declares no `recipe.cpp.o.pattern`, so the generated
+    // sketch unit cannot be compiled and the refusal names the missing recipe.
     assert!(
-        prepared.text.contains("preprocessed"),
-        "the refusal names the stage: {}",
+        prepared.text.contains("recipe.cpp.o.pattern"),
+        "the refusal names the missing recipe: {}",
         prepared.text
     );
     // The resolution is still printed: the properties remain the answer.
@@ -799,4 +801,64 @@ fn sources_lists_the_core_library() {
         core.join("wiring.c").display_slash(),
         "headers are not sources: {text}"
     );
+}
+
+/// The demo platform plus the C++ recipe a sketch needs: a sketch is
+/// preprocessed into one `.cpp`, and that recipe is what compiles it.
+const DEMO_PLATFORM_CPP: &str = "\
+name=Demo Dummy Core
+version=1.2.3
+compiler.path={runtime.tools.arm-none-eabi-gcc.path}/bin/
+compiler.c.cmd=arm-none-eabi-gcc
+compiler.cpp.cmd=arm-none-eabi-g++
+recipe.c.o.pattern=\"{compiler.path}{compiler.c.cmd}\" -c \"{source_file}\"
+recipe.cpp.o.pattern=\"{compiler.path}{compiler.cpp.cmd}\" -c \"{source_file}\" -o \"{object_file}\"
+";
+
+#[test]
+fn a_sketch_is_planned_through_its_preprocessed_unit() {
+    let fixture = Fixture::new();
+    fixture.package_full(MENU_BOARDS, DEMO_PLATFORM_CPP, "1.2.3");
+    fixture.gcc_tool("7-2017q4");
+    let (core, sketch) = compile_fixture(&fixture);
+    // The real AVR core ships Arduino.h; its presence is what makes the
+    // prelude include it.
+    fs::write(core.join("Arduino.h").as_path(), "#pragma once\n").expect("Arduino.h");
+    let source = sketch.join("Blink.ino");
+    fs::write(
+        source.as_path(),
+        "void setup() { helper(); }\nvoid loop() {}\nvoid helper() {}\n",
+    )
+    .expect("sketch");
+    let object = sketch.join("build").join("Blink.ino.o");
+    let data_dir = fixture.path().to_string_lossy().to_string();
+    let query = FqbnQuery {
+        raw: "Demo:dummy:demo",
+        version: Some("1.2.3"),
+        data_dir: Some(data_dir.as_str()),
+        json: false,
+        recipe: None,
+        props: &[],
+    };
+    let source_text = source.display_slash();
+    let object_text = object.display_slash();
+    let plan = CompileQuery {
+        source: &source_text,
+        object: &object_text,
+        includes: &[],
+        run: false,
+    };
+    let prepared = prepare(&query, Some(&plan)).expect("prepared");
+    assert_eq!(prepared.exit, 0, "{}", prepared.text);
+    let text = prepared.text;
+    assert!(
+        text.contains("compile_recipe=recipe.cpp.o.pattern"),
+        "{text}"
+    );
+    assert!(
+        text.contains("compile_source=") && text.contains("Blink.ino.cpp"),
+        "the compiled unit is the generated one: {text}"
+    );
+    // The plan is printed, not compiled: `--run` is what spawns anything.
+    assert!(!text.contains("compile_exit="), "{text}");
 }

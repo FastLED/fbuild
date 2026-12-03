@@ -13,7 +13,7 @@ use std::path::Path;
 use fbuild_core::path::NormalizedPath;
 use tempfile::TempDir;
 
-use super::{UnitRequest, compile, core_sources, plan_unit, recipe_key_for_source};
+use super::{RECIPE_CPP, UnitRequest, compile, core_sources, plan_unit, recipe_key_for_source};
 use crate::fqbn::{Fqbn, resolve};
 
 /// A temporary Arduino data dir holding the AVR core and its toolchain.
@@ -31,6 +31,7 @@ impl Fixture {
         fixture.core_file("main.cpp", "int main() { return 0; }\n");
         fixture.core_file("api/Print.cpp", "int fbuild_fixture_print;\n");
         fixture.core_file("api/Print.h", "#pragma once\n");
+        fixture.core_file("Arduino.h", "#pragma once\n");
         fixture.core_file("avr/interrupt.S", "/* fixture */\n");
         fixture.variant_file("standard/pins_arduino.h", "#pragma once\n");
         fixture
@@ -460,4 +461,214 @@ fn compiling_an_unspawnable_command_reports_the_program() {
     // The fixture's "compiler" is a zero-byte file: it cannot be executed on
     // any platform, so this proves the spawn path and its error, not a build.
     assert!(compile(&unit).is_err(), "a zero-byte compiler must not run");
+}
+
+/// A sketch directory holding the given `.ino` tabs, beside the data dir.
+fn sketch_with_tabs(fixture: &Fixture, tabs: &[(&str, &str)]) -> NormalizedPath {
+    let dir = NormalizedPath::new(fixture.path()).join("ino-sketch");
+    fs::create_dir_all(dir.as_path()).expect("sketch dir");
+    for (name, contents) in tabs {
+        fs::write(dir.join(name).as_path(), contents).expect("sketch tab");
+    }
+    dir
+}
+
+#[test]
+fn plans_a_sketch_by_preprocessing_it_into_one_translation_unit() {
+    let fixture = Fixture::new();
+    let sketch = sketch_with_tabs(
+        &fixture,
+        &[(
+            "Blink.ino",
+            "void setup() { helper(); }\nvoid loop() {}\nvoid helper() {}\n",
+        )],
+    );
+    let object = NormalizedPath::new(fixture.path())
+        .join("build")
+        .join("Blink.ino.o");
+    let unit = plan_unit(
+        fixture.path(),
+        &fixture.resolved(),
+        &UnitRequest {
+            source: sketch.join("Blink.ino").as_path(),
+            object: object.as_path(),
+            extra_includes: &[],
+            caller_props: &caller_props(),
+        },
+    )
+    .expect("a sketch is planned through its preprocessing stage");
+
+    // The compile reads Arduino's generated unit, not the raw sketch.
+    assert_eq!(unit.recipe.key, RECIPE_CPP, "{}", unit.recipe.key);
+    assert_eq!(
+        unit.source
+            .as_path()
+            .file_name()
+            .expect("file name")
+            .to_string_lossy(),
+        "Blink.ino.cpp"
+    );
+    assert!(
+        unit.source
+            .display_slash()
+            .ends_with("build/sketch/Blink.ino.cpp"),
+        "{}",
+        unit.source.display_slash()
+    );
+
+    let generated = fs::read_to_string(unit.source.as_path()).expect("generated unit");
+    assert!(
+        generated.starts_with("#include <Arduino.h>\n"),
+        "the core's Arduino.h is the first line: {generated:?}"
+    );
+    // `helper` is defined after `setup` calls it: only a prototype makes the
+    // sketch a valid translation unit, exactly like the Arduino builder.
+    assert!(
+        generated.contains("void helper();"),
+        "prototype block missing: {generated:?}"
+    );
+    // The sketch's own entry points are not prototyped: the core declares
+    // `setup`/`loop` in its own main.cpp, and a prototype here would collide.
+    assert!(
+        !generated.contains("void setup();"),
+        "an Arduino entry point must not be prototyped: {generated:?}"
+    );
+    assert!(
+        generated.contains("#line 1 \""),
+        "tab line mapping missing: {generated:?}"
+    );
+
+    // `source_file` is the generated unit and `object_file` the caller's path.
+    let argv = &unit.recipe.argv;
+    assert!(
+        argv.windows(3).any(|window| window
+            == [
+                unit.source.display_slash().as_str(),
+                "-o",
+                object.display_slash().as_str()
+            ]),
+        "{argv:?}"
+    );
+}
+
+#[test]
+fn a_sketch_keeps_its_own_directory_on_the_include_path() {
+    let fixture = Fixture::new();
+    let sketch = sketch_with_tabs(
+        &fixture,
+        &[("Blink.ino", "void setup() {}\nvoid loop() {}\n")],
+    );
+    // A quoted include in a tab must resolve next to that tab, not next to the
+    // generated file under `build/sketch`.
+    fs::write(sketch.join("pins.h").as_path(), "#pragma once\n").expect("sketch header");
+    let object = NormalizedPath::new(fixture.path())
+        .join("build")
+        .join("Blink.ino.o");
+    let unit = plan_unit(
+        fixture.path(),
+        &fixture.resolved(),
+        &UnitRequest {
+            source: sketch.join("Blink.ino").as_path(),
+            object: object.as_path(),
+            extra_includes: &[],
+            caller_props: &caller_props(),
+        },
+    )
+    .expect("plan");
+
+    let dirs: Vec<String> = unit
+        .include_dirs
+        .iter()
+        .map(NormalizedPath::display_slash)
+        .collect();
+    assert!(
+        dirs.iter().any(|dir| dir == &sketch.display_slash()),
+        "{dirs:?}"
+    );
+    assert!(
+        dirs.iter().any(|dir| dir.ends_with("build/sketch")),
+        "the generated unit's own directory is an include root: {dirs:?}"
+    );
+    for dir in &unit.include_dirs {
+        let flag = format!("-I{}", dir.display_slash());
+        assert!(unit.recipe.argv.contains(&flag), "{flag} missing");
+    }
+}
+
+#[test]
+fn every_tab_is_concatenated_under_its_own_line_map() {
+    let fixture = Fixture::new();
+    let sketch = sketch_with_tabs(
+        &fixture,
+        &[
+            ("Blink.ino", "void setup() {}\nvoid loop() {}\n"),
+            ("Zeta.ino", "int zeta_helper() { return 1; }\n"),
+        ],
+    );
+    let object = NormalizedPath::new(fixture.path())
+        .join("build")
+        .join("Blink.ino.o");
+    let unit = plan_unit(
+        fixture.path(),
+        &fixture.resolved(),
+        &UnitRequest {
+            source: sketch.join("Blink.ino").as_path(),
+            object: object.as_path(),
+            extra_includes: &[],
+            caller_props: &caller_props(),
+        },
+    )
+    .expect("plan");
+
+    let generated = fs::read_to_string(unit.source.as_path()).expect("generated unit");
+    let primary = generated
+        .find("#line 1 \"ino-sketch/Blink.ino\"")
+        .expect("primary tab line map");
+    let secondary = generated
+        .find("#line 1 \"ino-sketch/Zeta.ino\"")
+        .expect("secondary tab line map");
+    assert!(
+        primary < secondary,
+        "primary tab comes first: {generated:?}"
+    );
+    assert!(
+        generated.matches("#line 1 \"").count() >= 2,
+        "each tab carries its own line map: {generated:?}"
+    );
+    // A function from any tab is prototyped, so cross-tab calls link.
+    assert!(
+        generated.contains("int zeta_helper();"),
+        "cross-tab prototype missing: {generated:?}"
+    );
+}
+
+#[test]
+fn a_sketch_with_its_own_main_cpp_is_refused_rather_than_double_compiled() {
+    let fixture = Fixture::new();
+    let sketch = sketch_with_tabs(
+        &fixture,
+        &[("Blink.ino", "void setup() {}\nvoid loop() {}\n")],
+    );
+    fs::write(
+        sketch.join("main.cpp").as_path(),
+        "#include \"Blink.ino\"\n",
+    )
+    .expect("main.cpp");
+    let object = NormalizedPath::new(fixture.path())
+        .join("build")
+        .join("Blink.ino.o");
+    let error = plan_unit(
+        fixture.path(),
+        &fixture.resolved(),
+        &UnitRequest {
+            source: sketch.join("Blink.ino").as_path(),
+            object: object.as_path(),
+            extra_includes: &[],
+            caller_props: &caller_props(),
+        },
+    )
+    .expect_err("no generated unit beside a main.cpp")
+    .to_string();
+    assert!(error.contains("main.cpp"), "{error}");
+    assert!(error.contains("Blink.ino"), "{error}");
 }
