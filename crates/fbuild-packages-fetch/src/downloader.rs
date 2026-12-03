@@ -994,3 +994,7 @@ mod gate_tests;
 #[cfg(test)]
 #[path = "downloader_cdn_status_tests.rs"]
 mod cdn_status_tests;
+
+#[cfg(test)]
+#[path = "backend_switch_tests.rs"]
+mod backend_switch_tests;

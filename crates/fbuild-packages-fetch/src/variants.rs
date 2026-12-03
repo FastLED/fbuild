@@ -94,12 +94,12 @@ pub struct FetchRequest<'a> {
     pub prebuilt_libs: PrebuiltLibsPolicy,
 }
 
-struct Selection {
-    url: String,
-    fallback_urls: Vec<String>,
-    slice: Option<SliceEntry>,
-    chip: Option<String>,
-    checksum: Option<String>,
+pub(crate) struct Selection {
+    pub(crate) url: String,
+    pub(crate) fallback_urls: Vec<String>,
+    pub(crate) slice: Option<SliceEntry>,
+    pub(crate) chip: Option<String>,
+    pub(crate) checksum: Option<String>,
 }
 
 pub(crate) fn chip_name(mcu: &str) -> String {
@@ -140,7 +140,7 @@ fn select(
     select_with_mirrors(request, entry, base, &[])
 }
 
-fn select_with_mirrors(
+pub(crate) fn select_with_mirrors(
     request: &FetchRequest<'_>,
     entry: Option<&MirrorEntry>,
     base: &str,
@@ -177,25 +177,28 @@ fn select_with_mirrors(
             tracing::info!("no ESP libs slice for {chip}; using mirrored whole bundle");
         }
     }
-    let whole_url = entry
+    let mut whole_candidates = entry
         .filter(|e| !e.yanked)
-        .and_then(|e| {
+        .map(|e| {
             let key = e
                 .key
                 .clone()
                 .or_else(|| e.urls.iter().find_map(|u| extract_bucket_key_from_url(u)));
-            if let Some(key) = key.filter(|_| !index_mirrors.is_empty()) {
-                expand_mirror_urls(index_mirrors, &key, &e.urls)
-                    .into_iter()
-                    .next()
-            } else {
-                e.urls.first().cloned()
+            match key {
+                Some(key) if !index_mirrors.is_empty() => {
+                    expand_mirror_urls(index_mirrors, &key, &e.urls)
+                }
+                _ => e.urls.clone(),
             }
         })
-        .unwrap_or_else(|| request.url.to_string());
+        .unwrap_or_default();
+    if whole_candidates.is_empty() {
+        whole_candidates.push(request.url.to_string());
+    }
+    let whole_url = whole_candidates.remove(0);
     Ok(Selection {
         url: whole_url,
-        fallback_urls: Vec::new(),
+        fallback_urls: whole_candidates,
         slice: None,
         chip: None,
         checksum: entry.filter(|e| !e.yanked).and_then(|e| e.sha256.clone()),
@@ -301,7 +304,15 @@ impl FetchRequest<'_> {
         } else {
             None
         };
-        let entry = match &manifest {
+        self.fetch_with_manifest(root, manifest.as_deref()).await
+    }
+
+    pub(crate) async fn fetch_with_manifest(
+        &self,
+        root: &Path,
+        manifest: Option<&downloader::MirrorManifest>,
+    ) -> Result<NormalizedPath> {
+        let entry = match manifest {
             Some(m) => match m
                 .entry_lookup(
                     self.url,
@@ -314,14 +325,11 @@ impl FetchRequest<'_> {
             },
             None => None,
         };
-        let index_mirrors = manifest
-            .as_ref()
-            .map(|m| m.effective_mirrors())
-            .unwrap_or_default();
+        let index_mirrors = manifest.map(|m| m.effective_mirrors()).unwrap_or_default();
         let selected = select_with_mirrors(
             self,
             entry.as_deref(),
-            manifest.as_ref().and_then(|m| m.base_url()).unwrap_or(""),
+            manifest.and_then(|m| m.base_url()).unwrap_or(""),
             &index_mirrors,
         )?;
         self.fetch_selected(root, &selected).await
@@ -354,7 +362,7 @@ impl FetchRequest<'_> {
             .await?
             .into_path_buf()
         } else {
-            downloader::download_file(&selected.url, scratch.path()).await?
+            download_whole_candidates(selected, scratch.path()).await?
         };
         verify(&downloaded, selected.slice.as_ref())?;
         if let Some(checksum) = &selected.checksum {
@@ -363,6 +371,39 @@ impl FetchRequest<'_> {
         std::fs::rename(downloaded, &path)?;
         Ok(path)
     }
+}
+
+async fn download_whole_candidates(
+    selected: &Selection,
+    scratch: &Path,
+) -> Result<std::path::PathBuf> {
+    if selected.fallback_urls.is_empty() {
+        return downloader::download_file(&selected.url, scratch).await;
+    }
+    let mut candidates = vec![selected.url.clone()];
+    candidates.extend(selected.fallback_urls.iter().cloned());
+    let mut last_error: Option<FbuildError> = None;
+    for url in &candidates {
+        match downloader::download_file(url, scratch).await {
+            Ok(file) => {
+                if let Some(expected) = &selected.checksum {
+                    if let Err(err) = downloader::verify_checksum(&file, expected) {
+                        let _ = std::fs::remove_file(&file);
+                        tracing::warn!("rejecting whole mirror {url}: {err}");
+                        last_error = Some(err);
+                        continue;
+                    }
+                }
+                return Ok(file);
+            }
+            Err(err) => {
+                tracing::warn!("whole mirror {url} failed: {err}");
+                last_error = Some(err);
+            }
+        }
+    }
+    Err(last_error
+        .unwrap_or_else(|| FbuildError::PackageError("no whole-bundle candidate succeeded".into())))
 }
 
 fn verify(path: &Path, slice: Option<&SliceEntry>) -> Result<()> {
