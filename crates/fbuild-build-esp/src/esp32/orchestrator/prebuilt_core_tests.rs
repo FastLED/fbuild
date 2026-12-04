@@ -617,11 +617,29 @@ fn members(archive: &[u8]) -> Vec<Member> {
     members
 }
 
+/// Zero every member header's mtime field. A BSD `ar` (macOS) accepts `D`
+/// yet stamps each member's own mtime (#2213, #2247); on GNU ar and llvm-ar
+/// the field is already zero, so this only removes that stamp.
+fn without_mtimes(archive: &[u8]) -> Vec<u8> {
+    let mut masked = archive.to_vec();
+    let mut offset = 8;
+    while offset + 60 <= masked.len() && masked[offset + 58..offset + 60] == *b"`\n" {
+        let size: usize = String::from_utf8_lossy(&masked[offset + 48..offset + 58])
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        masked[offset + 16..offset + 28].copy_from_slice(b"0           ");
+        offset += 60 + size + (size & 1);
+    }
+    masked
+}
+
 /// A digest tells you the two arms disagree; the member table says where.
 /// Compare headers and payloads first, so a served-vs-source regression names
 /// the unit whose object changed, and a header-only difference names the field
 /// the archiver stamped (which is what `ar Drcs` exists to prevent).
 fn assert_same_archive(fresh: &[u8], reused: &[u8]) {
+    let (fresh, reused) = (&without_mtimes(fresh), &without_mtimes(reused));
     assert_eq!(
         members(fresh),
         members(reused),
