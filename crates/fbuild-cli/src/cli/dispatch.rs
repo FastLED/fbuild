@@ -722,6 +722,8 @@ pub async fn async_main() {
             include,
             run,
             sources,
+            sketch,
+            library_root,
         }) => {
             if install {
                 let index = package_index.as_deref().unwrap_or_default();
@@ -741,6 +743,8 @@ pub async fn async_main() {
                 json,
                 recipe: recipe.as_deref(),
                 props: &prop,
+                sketch: sketch.as_deref(),
+                library_roots: &library_root,
             };
             if sources {
                 std::process::exit(run_fqbn_sources(&query));

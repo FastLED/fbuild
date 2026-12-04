@@ -891,6 +891,18 @@ pub enum Commands {
         /// List the package core library's compilable sources
         #[arg(long)]
         sources: bool,
+        /// Sketch whose `#include` lines start library discovery (the primary
+        /// tab, `<dir>/<name>.ino`); the selected libraries and their
+        /// compilable sources are reported, and a `--compile` of the sketch
+        /// gains their include directories
+        #[arg(long, value_name = "FILE")]
+        sketch: Option<String>,
+        /// Extra directory that holds libraries (a sketchbook `libraries/`
+        /// layout); repeatable. Searched after the package's bundled
+        /// `libraries/` and the Arduino data directory's, so it can add a
+        /// library but not silently shadow one
+        #[arg(long = "library-root", value_name = "DIR")]
+        library_root: Vec<String>,
     },
     /// Diagnostic: drive the LDF-style library-selection resolver and print
     /// the selected library set. Useful for debugging FastLED/fbuild#202 /

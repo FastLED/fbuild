@@ -161,6 +161,8 @@ impl Fixture {
             json,
             recipe: None,
             props,
+            sketch: None,
+            library_roots: &[],
         }
     }
 
