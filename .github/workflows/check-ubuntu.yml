@@ -128,7 +128,7 @@ jobs:
           echo "PYTHONHOME=$PYTHONHOME" >> "$GITHUB_ENV"
       - name: Setup soldr
         id: setup-soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
@@ -245,7 +245,7 @@ jobs:
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: uv run --no-project python ci/reclaim_android_ndks.py
       - name: Setup soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
@@ -313,7 +313,7 @@ jobs:
         with:
           python-version: "3.10"
       - name: Setup soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
