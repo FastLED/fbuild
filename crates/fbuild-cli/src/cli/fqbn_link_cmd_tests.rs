@@ -22,6 +22,7 @@ uno.build.f_cpu=16000000L
 uno.build.board=AVR_UNO
 uno.build.core=arduino
 uno.build.variant=standard
+uno.build.ldscript=linker_script.ld
 ";
 
 /// The `arduino:avr@1.8.6` recipe lines this cell consumes, verbatim.
@@ -279,4 +280,76 @@ fn the_json_report_carries_both_steps() {
     assert_eq!(document["link"]["output"], elf);
     assert_eq!(document["link"]["archive"], archive);
     assert!(document["archive"].is_null());
+}
+
+/// The `mbed`-shaped package: a pre-link hook composes
+/// `{build.path}/{build.ldscript}` from the variant copy, and the link uses it.
+const MBED_STYLE_PLATFORM: &str = "\
+name=Arduino mbed-enabled Boards
+version=2.9.3
+compiler.path={runtime.tools.avr-gcc.path}/bin/
+compiler.ar.cmd=avr-ar
+compiler.ar.flags=rcs
+compiler.ar.extra_flags=
+compiler.c.elf.cmd=avr-gcc
+compiler.c.elf.flags=-Wl,--gc-sections
+compiler.c.elf.extra_flags=
+compiler.c.elf.libs=
+compiler.ldflags=
+build.extra_flags=
+recipe.ar.pattern=\"{compiler.path}{compiler.ar.cmd}\" {compiler.ar.flags} {compiler.ar.extra_flags} \"{archive_file_path}\" \"{object_file}\"
+recipe.hooks.linking.prelink.1.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" -E -P -x c \"{build.variant.path}/{build.ldscript}\" -o \"{build.path}/{build.ldscript}\"
+recipe.c.combine.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" {compiler.c.elf.flags} \"-T{build.path}/{build.ldscript}\" -o \"{build.path}/{build.project_name}.elf\" {object_files} \"{archive_file_path}\" -L{build.path} {compiler.c.elf.libs}
+";
+
+#[test]
+fn the_link_report_names_the_prelink_hooks_in_order() {
+    let fixture = Fixture::new();
+    fixture.variant_file("standard/linker_script.ld");
+    let root = fixture.package_root();
+    fs::write(root.join("platform.txt").as_path(), MBED_STYLE_PLATFORM).expect("platform.txt");
+    let objects = fixture.objects();
+    let archive = fixture.archive();
+    let elf = fixture.elf();
+
+    let query = fixture.query(false);
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: Some(elf.as_str()),
+            core_archive: Some(archive.as_str()),
+            run: false,
+        },
+    );
+    let text = steps_text(query.raw, &steps);
+    assert!(text.contains("link_hooks=1"), "{text}");
+    let hook = text
+        .lines()
+        .find_map(|line| line.strip_prefix("link_hook.0="))
+        .unwrap_or_else(|| panic!("no hook line in {text}"));
+    assert!(hook.contains("-E -P"), "{hook}");
+    // A plan is data: nothing ran, so no hook count is reported.
+    assert!(!text.contains("link_hooks_run="), "{text}");
+
+    let query = fixture.query(true);
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: Some(elf.as_str()),
+            core_archive: Some(archive.as_str()),
+            run: false,
+        },
+    );
+    let document = steps_json(query.raw, &steps);
+    let parsed: serde_json::Value = serde_json::from_str(&document).expect("json");
+    let hooks = parsed["link"]["hooks"].as_array().expect("hooks array");
+    assert_eq!(hooks.len(), 1, "{document}");
+    assert!(
+        hooks[0].as_str().expect("hook").contains("-E -P"),
+        "{document}"
+    );
 }

@@ -1,9 +1,9 @@
 //! The link half of the Arduino builder: the core archive and the executable
-//! (FastLED/fbuild#1298, follow-up 4c).
+//! (FastLED/fbuild#1298, follow-ups 4c and 4e).
 //!
 //! [`crate::fqbn_compile`] turns a source into an object through the package's
 //! own `recipe.*.o.pattern`. An Arduino build is not finished there — the
-//! builder does two more things that are decisions, not templates:
+//! builder does three more things that are decisions, not templates:
 //!
 //! - **The core archive**: every object compiled from `cores/<build.core>` is
 //!   appended to one archive (`core.a`) by re-running `recipe.ar.pattern` once
@@ -12,8 +12,14 @@
 //!   the tree, and the linker would not say a word about it.
 //! - **The executable**: `recipe.c.combine.pattern` links the caller's objects
 //!   plus that one archive into `{build.path}/{build.project_name}.elf`.
+//! - **The pre-link hooks**: some cores compose a *build-path* input first —
+//!   the Seeeduino `mbed` core runs `-E -P -x c` over
+//!   `{build.variant.path}/{build.ldscript}` and then links
+//!   `-T{build.path}/{build.ldscript}` — so every
+//!   `recipe.hooks.linking.prelink.<n>.pattern` runs in **numeric** order
+//!   before the link, and a hook that fails stops it.
 //!
-//! Both halves share the same derived-property rule as 4b: the values only a
+//! All three share the same derived-property rule as 4b: the values only a
 //! build knows are derived from the package tree and the caller's paths, and a
 //! `--prop` may not shadow one. `runtime.ide.version` stays the caller's,
 //! because fbuild is not an Arduino IDE.
@@ -46,6 +52,13 @@ fn config_error(message: impl Into<String>) -> FbuildError {
 pub const RECIPE_AR: &str = "recipe.ar.pattern";
 /// `platform.txt` recipe that links the objects and the archive.
 pub const RECIPE_COMBINE: &str = "recipe.c.combine.pattern";
+/// The `platform.txt` family of hook recipes that run before the link.
+///
+/// Arduino writes them as `recipe.hooks.linking.prelink.<n>.pattern` and runs
+/// them in **numeric** order, so `prelink.10` runs after `prelink.2`.
+pub const PRELINK_HOOK_PREFIX: &str = "recipe.hooks.linking.prelink.";
+/// The suffix every hook key carries.
+const HOOK_PATTERN_SUFFIX: &str = ".pattern";
 
 /// The extension a combine recipe composes, and the one this module requires.
 const ELF_EXTENSION: &str = "elf";
@@ -122,6 +135,8 @@ pub struct LinkPlan {
     pub archive: Option<NormalizedPath>,
     /// The recipe expanded for this link.
     pub recipe: BuildRecipe,
+    /// Pre-link hooks, in the order they must run (numeric suffix order).
+    pub hooks: Vec<BuildRecipe>,
 }
 
 impl LinkPlan {
@@ -148,6 +163,8 @@ pub struct LinkOutcome {
     pub stderr: String,
     /// The executable's size in bytes.
     pub output_bytes: u64,
+    /// How many pre-link hooks ran before the link was attempted.
+    pub hooks: usize,
 }
 
 impl LinkOutcome {
@@ -237,12 +254,46 @@ pub fn plan_link(
     if let Some(archive) = &archive {
         require_names(resolved, RECIPE_COMBINE, &recipe, archive)?;
     }
+    // The hooks see the same properties as the link, so a hook can compose
+    // exactly the path the combine recipe names.
+    let hooks = prelink_hooks(data_dir, resolved, &props)?;
     Ok(LinkPlan {
         output,
         objects,
         archive,
         recipe,
+        hooks,
     })
+}
+
+/// Every `recipe.hooks.linking.prelink.<n>.pattern`, expanded in numeric order.
+///
+/// A package without hooks plans none. The order is numeric, not lexical:
+/// `prelink.10` must run after `prelink.2`, which a string sort would reverse.
+fn prelink_hooks(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    props: &HashMap<String, String>,
+) -> Result<Vec<BuildRecipe>> {
+    let mut numbered: Vec<(u32, String)> = Vec::new();
+    for key in resolved.platform_props.keys() {
+        let Some(middle) = key
+            .strip_prefix(PRELINK_HOOK_PREFIX)
+            .and_then(|rest| rest.strip_suffix(HOOK_PATTERN_SUFFIX))
+        else {
+            continue;
+        };
+        let Ok(order) = middle.parse::<u32>() else {
+            continue;
+        };
+        numbered.push((order, key.clone()));
+    }
+    numbered.sort_by_key(|(order, _)| *order);
+    let mut hooks: Vec<BuildRecipe> = Vec::with_capacity(numbered.len());
+    for (_, key) in numbered {
+        hooks.push(expand_recipe(data_dir, resolved, &key, props)?);
+    }
+    Ok(hooks)
 }
 
 /// Build the archive from exactly these objects.
@@ -307,6 +358,33 @@ pub fn link(plan: &LinkPlan) -> Result<LinkOutcome> {
     // writing, would otherwise be measured against a file from an earlier
     // build.
     remove_stale(&plan.output, "image before linking it")?;
+    // Pre-link hooks first, in order: a hook that fails leaves no image, and
+    // the link must not run against a half-composed input.
+    for (index, hook) in plan.hooks.iter().enumerate() {
+        let args: Vec<&str> = hook.argv.iter().map(String::as_str).collect();
+        let output = fbuild_core::subprocess::run_command_blocking(&args, None, None, None)
+            .map_err(|error| {
+                config_error(format!(
+                    "pre-link hook `{}` could not run: {error}",
+                    hook.key
+                ))
+            })?;
+        let ran = index + 1;
+        if output.exit_code != 0 {
+            return Ok(LinkOutcome {
+                label: plan.label(),
+                exit_code: output.exit_code,
+                stderr: format!(
+                    "pre-link hook `{}` exited {}; the link did not run\n{}",
+                    hook.key,
+                    output.exit_code,
+                    output.stderr.trim_end()
+                ),
+                output_bytes: 0,
+                hooks: ran,
+            });
+        }
+    }
     let args: Vec<&str> = plan.recipe.argv.iter().map(String::as_str).collect();
     let output = fbuild_core::subprocess::run_command_blocking(&args, None, None, None)?;
     Ok(LinkOutcome {
@@ -314,6 +392,7 @@ pub fn link(plan: &LinkPlan) -> Result<LinkOutcome> {
         exit_code: output.exit_code,
         stderr: output.stderr,
         output_bytes: size_of(&plan.output),
+        hooks: plan.hooks.len(),
     })
 }
 

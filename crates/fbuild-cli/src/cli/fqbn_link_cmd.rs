@@ -238,12 +238,17 @@ fn push_link_text(out: &mut String, steps: &Steps) {
     if let Some(archive) = &plan.archive {
         push_pair(out, "link_archive", &archive.display_slash());
     }
+    push_pair(out, "link_hooks", &plan.hooks.len().to_string());
+    for (index, hook) in plan.hooks.iter().enumerate() {
+        push_pair(out, &format!("link_hook.{index}"), &hook.command);
+    }
     push_pair(out, "link_command", &plan.recipe.command);
     let Some(outcome) = &steps.link_outcome else {
         return;
     };
     push_pair(out, "link_exit", &outcome.exit_code.to_string());
     push_pair(out, "link_bytes", &outcome.output_bytes.to_string());
+    push_pair(out, "link_hooks_run", &outcome.hooks.to_string());
     if !outcome.success() && !outcome.stderr.trim().is_empty() {
         out.push_str("# linker stderr\n");
         out.push_str(outcome.stderr.trim_end());
@@ -299,6 +304,11 @@ fn link_json(plan: &LinkPlan, steps: &Steps) -> serde_json::Value {
             .map(NormalizedPath::display_slash)
             .collect::<Vec<String>>(),
         "archive": plan.archive.as_ref().map(NormalizedPath::display_slash),
+        "hooks": plan
+            .hooks
+            .iter()
+            .map(|hook| hook.command.clone())
+            .collect::<Vec<String>>(),
         "command": plan.recipe.command,
         "argv": plan.recipe.argv,
         "outcome": steps.link_outcome.as_ref().map(link_outcome_json),
@@ -320,6 +330,7 @@ fn link_outcome_json(outcome: &LinkOutcome) -> serde_json::Value {
         "label": outcome.label,
         "exit_code": outcome.exit_code,
         "output_bytes": outcome.output_bytes,
+        "hooks": outcome.hooks,
         "success": outcome.success(),
         "stderr": outcome.stderr,
     })
