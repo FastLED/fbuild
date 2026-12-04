@@ -27,6 +27,7 @@ use fbuild_build::fqbn_compile::{
     CompileOutcome, CompileUnit, UnitRequest, compile as compile_unit, core_sources, plan_unit,
 };
 use fbuild_build::fqbn_install;
+use fbuild_build::fqbn_libraries::{LibrarySelection, plan_for_sketch};
 use fbuild_build::fqbn_recipe::{BuildRecipe, expand_recipe};
 use fbuild_build::fqbn_toolchain::{FqbnToolchain, resolve_toolchain};
 use fbuild_core::path::NormalizedPath;
@@ -46,6 +47,10 @@ pub struct FqbnQuery<'a> {
     pub recipe: Option<&'a str>,
     /// Builder-supplied recipe properties, `key=value` (`source_file`, …).
     pub props: &'a [String],
+    /// Sketch whose includes drive library discovery (`…/Blink/Blink.ino`).
+    pub sketch: Option<&'a str>,
+    /// Extra directories that hold libraries, after the defaults.
+    pub library_roots: &'a [String],
 }
 
 /// One `--compile` request: a translation unit to plan, and optionally run.
@@ -182,7 +187,15 @@ fn prepare(query: &FqbnQuery<'_>, compile: Option<&CompileQuery<'_>>) -> Result<
     let resolved = resolve_fqbn(data_dir.as_path(), &fqbn, query.version)
         .map_err(|error| error.to_string())?;
     let props = parse_builder_props(query.props)?;
-    let compiled = compile.map(|request| plan_compile(&resolved, &data_dir, request, &props));
+    let selection = query
+        .sketch
+        .map(|sketch| discover(&resolved, &data_dir, sketch, query.library_roots));
+    let library_includes = match &selection {
+        Some(Ok(selection)) => selection.include_dirs(),
+        _ => Vec::new(),
+    };
+    let compiled = compile
+        .map(|request| plan_compile(&resolved, &data_dir, request, &props, &library_includes));
     let exit = match &compiled {
         None => 0,
         Some(Err(_)) => 1,
@@ -191,12 +204,54 @@ fn prepare(query: &FqbnQuery<'_>, compile: Option<&CompileQuery<'_>>) -> Result<
             _ => 0,
         },
     };
-    let text = if query.json {
-        render_json(&resolved, &data_dir, query.recipe, &props, &compiled)
+    // A discovery failure is the request's, not the resolution's: the board
+    // properties are still printed, and the exit code reports the failure.
+    let exit = if matches!(selection, Some(Err(_))) {
+        1
     } else {
-        render_text(&resolved, &data_dir, query.recipe, &props, &compiled)
+        exit
+    };
+    let text = if query.json {
+        render_json(
+            &resolved,
+            &data_dir,
+            query.recipe,
+            &props,
+            &compiled,
+            &selection,
+        )
+    } else {
+        render_text(
+            &resolved,
+            &data_dir,
+            query.recipe,
+            &props,
+            &compiled,
+            &selection,
+        )
     };
     Ok(Prepared { text, exit })
+}
+
+/// Discover the libraries the sketch includes, through the resolver's own
+/// entry point, and map the failure to the report's string form.
+fn discover(
+    resolved: &ResolvedFqbn,
+    data_dir: &NormalizedPath,
+    sketch: &str,
+    library_roots: &[String],
+) -> std::result::Result<LibrarySelection, String> {
+    let roots: Vec<NormalizedPath> = library_roots
+        .iter()
+        .map(|root| NormalizedPath::from(root.as_str()))
+        .collect();
+    plan_for_sketch(
+        data_dir.as_path(),
+        resolved,
+        std::path::Path::new(sketch),
+        &roots,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Plan one compile, and run it when the caller asked.
@@ -211,12 +266,14 @@ fn plan_compile(
     data_dir: &NormalizedPath,
     request: &CompileQuery<'_>,
     props: &std::collections::HashMap<String, String>,
+    library_includes: &[NormalizedPath],
 ) -> Result<Compiled, String> {
-    let includes: Vec<NormalizedPath> = request
+    let mut includes: Vec<NormalizedPath> = request
         .includes
         .iter()
         .map(|dir| NormalizedPath::from(dir.as_str()))
         .collect();
+    includes.extend(library_includes.iter().cloned());
     let unit = plan_unit(
         data_dir.as_path(),
         resolved,
@@ -318,6 +375,7 @@ fn render_text(
     recipe_key: Option<&str>,
     props: &std::collections::HashMap<String, String>,
     compiled: &Option<Result<Compiled, String>>,
+    libraries: &Option<std::result::Result<LibrarySelection, String>>,
 ) -> String {
     let mut out = String::new();
     push_pair(&mut out, "fqbn", &resolved.fqbn.canonical());
@@ -350,6 +408,7 @@ fn render_text(
         None => {}
     }
     push_compile_text(&mut out, compiled);
+    push_libraries_text(&mut out, libraries);
     out.push_str("# board properties (boards.txt, with the FQBN's menus applied)\n");
     push_sorted(&mut out, "board.", &resolved.board_props);
     out.push_str("# platform properties (platform.txt, verbatim)\n");
@@ -417,6 +476,56 @@ fn recipe_json(recipe: &BuildRecipe) -> serde_json::Value {
             .map(|tool| tool.label())
             .collect::<Vec<String>>(),
     })
+}
+
+/// The library-discovery section of the text report: what the sketch includes
+/// selected, what has no provider, and why discovery failed (in-band, because
+/// the board properties remain the answer to the query).
+fn push_libraries_text(
+    out: &mut String,
+    libraries: &Option<std::result::Result<LibrarySelection, String>>,
+) {
+    let Some(result) = libraries else {
+        return;
+    };
+    let selection = match result {
+        Ok(selection) => selection,
+        Err(reason) => {
+            push_pair(out, "library_error", reason);
+            return;
+        }
+    };
+    push_pair(out, "library_count", &selection.libraries.len().to_string());
+    for (index, library) in selection.libraries.iter().enumerate() {
+        push_pair(out, &format!("library.{index}"), &library.name);
+        push_pair(
+            out,
+            &format!("library_root.{index}"),
+            &library.root.display_slash(),
+        );
+        for (position, dir) in library.include_dirs.iter().enumerate() {
+            push_pair(
+                out,
+                &format!("library_include.{index}.{position}"),
+                &dir.display_slash(),
+            );
+        }
+        for (position, source) in library.sources.iter().enumerate() {
+            push_pair(
+                out,
+                &format!("library_source.{index}.{position}"),
+                &source.display_slash(),
+            );
+        }
+    }
+    push_pair(
+        out,
+        "unresolved_header_count",
+        &selection.unresolved.len().to_string(),
+    );
+    for (index, header) in selection.unresolved.iter().enumerate() {
+        push_pair(out, &format!("unresolved_header.{index}"), header);
+    }
 }
 
 /// The compile section of the text report: the plan, then what ran.
@@ -513,6 +622,7 @@ fn render_json(
     recipe_key: Option<&str>,
     props: &std::collections::HashMap<String, String>,
     compiled: &Option<Result<Compiled, String>>,
+    libraries: &Option<std::result::Result<LibrarySelection, String>>,
 ) -> String {
     let (orchestrator, orchestrator_error) = match orchestrator_name(resolved) {
         Ok(name) => (Some(name), None),
@@ -536,6 +646,39 @@ fn render_json(
         Some(Err(reason)) => (serde_json::Value::Null, Some(reason.clone()), None),
         None => (serde_json::Value::Null, None, None),
     };
+    let (library_selection, library_error) = match libraries {
+        Some(Ok(selection)) => {
+            let entries: Vec<serde_json::Value> = selection
+                .libraries
+                .iter()
+                .map(|library| {
+                    json!({
+                        "name": library.name,
+                        "root": library.root.display_slash(),
+                        "include_dirs": library
+                            .include_dirs
+                            .iter()
+                            .map(NormalizedPath::display_slash)
+                            .collect::<Vec<String>>(),
+                        "sources": library
+                            .sources
+                            .iter()
+                            .map(NormalizedPath::display_slash)
+                            .collect::<Vec<String>>(),
+                    })
+                })
+                .collect();
+            (
+                json!({
+                    "libraries": entries,
+                    "unresolved_headers": selection.unresolved,
+                }),
+                None,
+            )
+        }
+        Some(Err(reason)) => (serde_json::Value::Null, Some(reason.clone())),
+        None => (serde_json::Value::Null, None),
+    };
     let document = json!({
         "fqbn": resolved.fqbn.canonical(),
         "package": resolved.package.root().display_slash(),
@@ -552,6 +695,8 @@ fn render_json(
         "compile": compile,
         "compile_error": compile_error,
         "compile_result": compile_result,
+        "libraries": library_selection,
+        "library_error": library_error,
         "board_properties": resolved.board_props,
         "platform_properties": resolved.platform_props,
     });
@@ -615,6 +760,9 @@ fn conventional_data_dirs(
     candidates
 }
 
+#[cfg(test)]
+#[path = "fqbn_cmd_library_tests.rs"]
+mod library_tests;
 #[cfg(test)]
 #[path = "fqbn_cmd_tests.rs"]
 mod tests;

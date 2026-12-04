@@ -16,7 +16,7 @@ use super::{
     sources_and_render,
 };
 
-const MENU_BOARDS: &str = "\
+pub(super) const MENU_BOARDS: &str = "\
 demo.name=Demo Board
 demo.build.mcu=atmega328p
 demo.build.f_cpu=16000000L
@@ -68,37 +68,37 @@ demo.build.variant=DEMO_BOARD
 ";
 
 /// A temporary Arduino data dir.
-struct Fixture {
+pub(super) struct Fixture {
     dir: TempDir,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             dir: TempDir::new().expect("temp dir"),
         }
     }
 
-    fn root(&self) -> NormalizedPath {
+    pub(super) fn root(&self) -> NormalizedPath {
         NormalizedPath::new(self.dir.path())
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.dir.path()
     }
 
     /// Write `packages/<vendor>/hardware/<architecture>/<version>/`.
-    fn package(&self, version: &str) {
+    pub(super) fn package(&self, version: &str) {
         self.package_with(MENU_BOARDS, version);
     }
 
     /// The same, with a caller-supplied `boards.txt`.
-    fn package_with(&self, boards_txt: &str, version: &str) {
+    pub(super) fn package_with(&self, boards_txt: &str, version: &str) {
         self.package_full(boards_txt, DEMO_PLATFORM, version);
     }
 
     /// The same, with a caller-supplied `boards.txt` *and* `platform.txt`.
-    fn package_full(&self, boards_txt: &str, platform_txt: &str, version: &str) {
+    pub(super) fn package_full(&self, boards_txt: &str, platform_txt: &str, version: &str) {
         let root = self
             .root()
             .join("packages")
@@ -113,7 +113,7 @@ impl Fixture {
 
     /// Install `packages/Demo/tools/arm-none-eabi-gcc/<version>/bin/`, the
     /// layout an Arduino package install produces, and return the compiler.
-    fn gcc_tool(&self, version: &str) -> NormalizedPath {
+    pub(super) fn gcc_tool(&self, version: &str) -> NormalizedPath {
         let bin = self
             .root()
             .join("packages")
@@ -128,7 +128,7 @@ impl Fixture {
         cc
     }
 
-    fn query(&self, raw: &str, version: Option<&str>, json: bool) -> String {
+    pub(super) fn query(&self, raw: &str, version: Option<&str>, json: bool) -> String {
         let data_dir = self.path().to_string_lossy().to_string();
         let query = FqbnQuery {
             raw,
@@ -137,6 +137,8 @@ impl Fixture {
             json,
             recipe: None,
             props: &[],
+            sketch: None,
+            library_roots: &[],
         };
         resolve_and_render(&query).expect("resolution")
     }
@@ -206,6 +208,8 @@ fn an_unknown_menu_option_names_the_available_ones() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("unknown option must fail");
     assert!(error.contains("has no option `turbo`"), "{error}");
@@ -239,6 +243,8 @@ fn several_installed_versions_are_refused_without_one_named() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("ambiguous version must fail");
     assert!(error.contains("pass the version explicitly"), "{error}");
@@ -254,6 +260,8 @@ fn several_installed_versions_are_refused_without_one_named() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let text = resolve_and_render(&pinned).expect("explicit version resolves");
     assert!(text.contains("package_version=1.3.0"), "{text}");
@@ -271,6 +279,8 @@ fn a_missing_board_is_named() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("unknown board must fail");
     assert!(error.contains("board `nosuchboard`"), "{error}");
@@ -288,6 +298,8 @@ fn a_malformed_fqbn_names_the_input() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("malformed FQBN must fail");
     assert!(error.contains("Demo:dummy"), "{error}");
@@ -304,6 +316,8 @@ fn a_missing_data_dir_says_where_fbuild_looked() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("missing data dir must fail");
     assert!(error.contains(&missing), "{error}");
@@ -347,6 +361,8 @@ fn an_explicit_data_dir_wins_even_when_it_does_not_exist() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("missing data dir must fail");
     assert!(error.contains(&missing), "{error}");
@@ -365,6 +381,8 @@ fn run_reports_success_and_failure_as_exit_codes() {
         json: true,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     assert_eq!(run(&ok, None), 0, "a resolved FQBN exits 0");
 
@@ -375,6 +393,8 @@ fn run_reports_success_and_failure_as_exit_codes() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     assert_eq!(run(&bad, None), 1, "an unresolved FQBN exits 1");
 }
@@ -586,6 +606,8 @@ fn recipe_output_prints_the_expanded_command() {
         json: false,
         recipe: Some("recipe.c.o.pattern"),
         props: &props,
+        sketch: None,
+        library_roots: &[],
     };
     let text = resolve_and_render(&query).expect("resolution");
     assert!(text.contains("recipe=recipe.c.o.pattern"), "{text}");
@@ -613,6 +635,8 @@ fn recipe_json_carries_the_argv() {
         json: true,
         recipe: Some("recipe.c.o.pattern"),
         props: &["source_file=/w/Blink.c".to_string()],
+        sketch: None,
+        library_roots: &[],
     };
     let text = resolve_and_render(&query).expect("resolution");
     let document: serde_json::Value = serde_json::from_str(&text).expect("json");
@@ -641,6 +665,8 @@ fn a_malformed_prop_is_a_caller_error() {
         json: false,
         recipe: Some("recipe.c.o.pattern"),
         props: &["source_file".to_string()],
+        sketch: None,
+        library_roots: &[],
     };
     let error = resolve_and_render(&query).expect_err("malformed prop must fail");
     assert!(
@@ -662,6 +688,8 @@ fn a_recipe_that_cannot_expand_is_reported_in_band() {
         json: false,
         recipe: Some("recipe.c.o.pattern"),
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let text = resolve_and_render(&query).expect("the query itself still succeeds");
     assert!(text.contains("recipe_error="), "{text}");
@@ -671,7 +699,7 @@ fn a_recipe_that_cannot_expand_is_reported_in_band() {
 
 /// A core library plus the board's variant directory, as an installed package
 /// has them, and one sketch `.cpp` beside the data dir.
-fn compile_fixture(fixture: &Fixture) -> (NormalizedPath, NormalizedPath) {
+pub(super) fn compile_fixture(fixture: &Fixture) -> (NormalizedPath, NormalizedPath) {
     let package = fixture
         .root()
         .join("packages")
@@ -709,6 +737,8 @@ fn compile_plan_is_printed_with_the_derived_properties() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let source_text = source.display_slash();
     let object_text = object.display_slash();
@@ -751,6 +781,8 @@ fn a_sketch_on_a_platform_without_a_cpp_recipe_is_refused_in_band() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let source_text = source.display_slash();
     let object_text = object.display_slash();
@@ -796,6 +828,8 @@ fn sources_lists_the_core_library() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let text = sources_and_render(&query).expect("sources");
     assert_eq!(
@@ -807,7 +841,7 @@ fn sources_lists_the_core_library() {
 
 /// The demo platform plus the C++ recipe a sketch needs: a sketch is
 /// preprocessed into one `.cpp`, and that recipe is what compiles it.
-const DEMO_PLATFORM_CPP: &str = "\
+pub(super) const DEMO_PLATFORM_CPP: &str = "\
 name=Demo Dummy Core
 version=1.2.3
 compiler.path={runtime.tools.arm-none-eabi-gcc.path}/bin/
@@ -841,6 +875,8 @@ fn a_sketch_is_planned_through_its_preprocessed_unit() {
         json: false,
         recipe: None,
         props: &[],
+        sketch: None,
+        library_roots: &[],
     };
     let source_text = source.display_slash();
     let object_text = object.display_slash();
