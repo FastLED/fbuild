@@ -44,7 +44,7 @@
 //! unreachable ones.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Result};
@@ -289,13 +289,12 @@ pub fn plan(request: &DiscoveryRequest<'_>) -> Result<LibrarySelection> {
 }
 
 fn dedup_roots(roots: &mut Vec<NormalizedPath>) {
-    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut seen: Vec<NormalizedPath> = Vec::new();
     roots.retain(|root| {
-        let key = root.as_path().to_path_buf();
-        if seen.contains(&key) {
+        if seen.iter().any(|other| other.as_path() == root.as_path()) {
             return false;
         }
-        seen.push(key);
+        seen.push(root.clone());
         true
     });
 }
@@ -404,8 +403,7 @@ impl Catalog {
             if !root.as_path().is_dir() {
                 continue;
             }
-            for entry in sorted_entries(root)? {
-                let path = NormalizedPath::new(entry);
+            for path in sorted_entries(root)? {
                 if !path.as_path().is_dir() {
                     continue;
                 }
@@ -477,14 +475,14 @@ impl Catalog {
     }
 }
 
-fn sorted_entries(dir: &NormalizedPath) -> Result<Vec<PathBuf>> {
+fn sorted_entries(dir: &NormalizedPath) -> Result<Vec<NormalizedPath>> {
     let entries = std::fs::read_dir(dir.as_path()).map_err(|error| {
         config_error(format!(
             "library directory {} cannot be read: {error}",
             dir.display_slash()
         ))
     })?;
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut paths: Vec<NormalizedPath> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| {
             config_error(format!(
@@ -492,9 +490,9 @@ fn sorted_entries(dir: &NormalizedPath) -> Result<Vec<PathBuf>> {
                 dir.display_slash()
             ))
         })?;
-        paths.push(entry.path());
+        paths.push(NormalizedPath::new(entry.path()));
     }
-    paths.sort();
+    paths.sort_by(|left, right| left.as_path().cmp(right.as_path()));
     Ok(paths)
 }
 
@@ -577,10 +575,10 @@ fn collect_files_into(
     skip: &[&str],
     accept: &dyn Fn(&NormalizedPath) -> bool,
 ) -> Result<()> {
-    for entry in sorted_entries(dir)? {
-        let path = NormalizedPath::new(&entry);
+    for path in sorted_entries(dir)? {
         if path.as_path().is_dir() {
-            let name = entry
+            let name = path
+                .as_path()
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_default();
