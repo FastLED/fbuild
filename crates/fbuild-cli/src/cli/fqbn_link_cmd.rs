@@ -19,6 +19,11 @@
 //!   rebuilt its own input would discard the members the archive was built
 //!   from.
 //!
+//! `--objcopy` is the step after the link: it converts the ELF through every
+//! non-empty `recipe.objcopy.<ext>.pattern` the package declares
+//! ([`fbuild_build::fqbn_objcopy`]). It names the *ELF*, not the images, so
+//! one invocation may `--link` and `--objcopy` the file it just wrote.
+//!
 //! One step per invocation, in the order the Arduino builder runs them. A
 //! report is in-band (`archive_error=` / `link_error=`) for the same reason the
 //! compile section is: the resolution is still the answer to the query, and
@@ -37,6 +42,9 @@ use fbuild_build::fqbn_link::{
     ArchiveOutcome, ArchivePlan, ArchiveRequest, LinkOutcome, LinkPlan, LinkRequest,
     archive as run_archive_step, link as run_link_step, plan_archive, plan_link,
 };
+use fbuild_build::fqbn_objcopy::{
+    ObjcopyOutcome, ObjcopyPlan, ObjcopyRequest, objcopy as run_objcopy_step, plan_objcopy,
+};
 use fbuild_core::path::NormalizedPath;
 use serde_json::json;
 
@@ -53,6 +61,8 @@ pub struct BuildCli<'a> {
     /// The core archive the link consumes — the file a previous `--archive`
     /// run wrote. Never rebuilt here.
     pub core_archive: Option<&'a str>,
+    /// Convert this linked `<name>.elf` into the package's firmware images.
+    pub objcopy: Option<&'a str>,
     /// Execute the planned command instead of only printing it.
     pub run: bool,
 }
@@ -63,6 +73,8 @@ struct Steps {
     archive_outcome: Option<ArchiveOutcome>,
     link: Option<LinkPlan>,
     link_outcome: Option<LinkOutcome>,
+    objcopy: Option<ObjcopyPlan>,
+    objcopy_outcome: Option<ObjcopyOutcome>,
 }
 
 impl Steps {
@@ -75,7 +87,11 @@ impl Steps {
             Some(outcome) => outcome.success(),
             None => true,
         };
-        archive_ok && link_ok
+        let objcopy_ok = match &self.objcopy_outcome {
+            Some(outcome) => outcome.success(),
+            None => true,
+        };
+        archive_ok && link_ok && objcopy_ok
     }
 }
 
@@ -146,11 +162,34 @@ fn plan_and_run(query: &FqbnQuery<'_>, cli: &BuildCli<'_>) -> Result<Steps, Stri
             link_outcome = Some(run_link_step(plan).map_err(|error| error.to_string())?);
         }
     }
+
+    let objcopy_plan = match cli.objcopy {
+        Some(elf) => Some(
+            plan_objcopy(
+                data_dir.as_path(),
+                &resolved,
+                &ObjcopyRequest {
+                    elf: std::path::Path::new(elf),
+                    caller_props: &props,
+                },
+            )
+            .map_err(|error| error.to_string())?,
+        ),
+        None => None,
+    };
+    let mut objcopy_outcome = None;
+    if let Some(plan) = &objcopy_plan {
+        if cli.run {
+            objcopy_outcome = Some(run_objcopy_step(plan).map_err(|error| error.to_string())?);
+        }
+    }
     Ok(Steps {
         archive: archive_plan,
         archive_outcome,
         link: link_plan,
         link_outcome,
+        objcopy: objcopy_plan,
+        objcopy_outcome,
     })
 }
 
@@ -186,7 +225,43 @@ fn steps_text(raw: &str, steps: &Result<Steps, String>) -> String {
     };
     push_archive_text(&mut out, steps);
     push_link_text(&mut out, steps);
+    push_objcopy_text(&mut out, steps);
     out
+}
+
+fn push_objcopy_text(out: &mut String, steps: &Steps) {
+    let Some(plan) = &steps.objcopy else {
+        return;
+    };
+    push_pair(out, "objcopy_elf", &plan.elf.display_slash());
+    push_pair(out, "objcopy_images", &plan.images.len().to_string());
+    for (index, image) in plan.images.iter().enumerate() {
+        push_pair(
+            out,
+            &format!("objcopy_image.{index}"),
+            &image.path.display_slash(),
+        );
+        push_pair(out, &format!("objcopy_recipe.{index}"), &image.recipe.key);
+        push_pair(
+            out,
+            &format!("objcopy_command.{index}"),
+            &image.recipe.command,
+        );
+    }
+    let Some(outcome) = &steps.objcopy_outcome else {
+        return;
+    };
+    push_pair(out, "objcopy_invocations", &outcome.invocations.to_string());
+    push_pair(out, "objcopy_exit", &outcome.exit_code.to_string());
+    push_pair(out, "objcopy_written", &outcome.written.to_string());
+    for (index, bytes) in outcome.image_bytes.iter().enumerate() {
+        push_pair(out, &format!("objcopy_bytes.{index}"), &bytes.to_string());
+    }
+    if !outcome.success() && !outcome.stderr.trim().is_empty() {
+        out.push_str("# objcopy stderr\n");
+        out.push_str(outcome.stderr.trim_end());
+        out.push('\n');
+    }
 }
 
 fn push_archive_text(out: &mut String, steps: &Steps) {
@@ -262,12 +337,14 @@ fn steps_json(raw: &str, steps: &Result<Steps, String>) -> String {
             "fqbn": raw,
             "archive": steps.archive.as_ref().map(|plan| archive_json(plan, steps)),
             "link": steps.link.as_ref().map(|plan| link_json(plan, steps)),
+            "objcopy": steps.objcopy.as_ref().map(|plan| objcopy_json(plan, steps)),
             "archive_link_error": serde_json::Value::Null,
         }),
         Err(reason) => json!({
             "fqbn": raw,
             "archive": serde_json::Value::Null,
             "link": serde_json::Value::Null,
+            "objcopy": serde_json::Value::Null,
             "archive_link_error": reason,
         }),
     };
@@ -331,6 +408,34 @@ fn link_outcome_json(outcome: &LinkOutcome) -> serde_json::Value {
         "exit_code": outcome.exit_code,
         "output_bytes": outcome.output_bytes,
         "hooks": outcome.hooks,
+        "success": outcome.success(),
+        "stderr": outcome.stderr,
+    })
+}
+
+fn objcopy_json(plan: &ObjcopyPlan, steps: &Steps) -> serde_json::Value {
+    json!({
+        "elf": plan.elf.display_slash(),
+        "images": plan
+            .images
+            .iter()
+            .map(|image| json!({
+                "path": image.path.display_slash(),
+                "recipe": image.recipe.key,
+                "command": image.recipe.command,
+            }))
+            .collect::<Vec<serde_json::Value>>(),
+        "outcome": steps.objcopy_outcome.as_ref().map(objcopy_outcome_json),
+    })
+}
+
+fn objcopy_outcome_json(outcome: &ObjcopyOutcome) -> serde_json::Value {
+    json!({
+        "invocations": outcome.invocations,
+        "exit_code": outcome.exit_code,
+        "images": outcome.images,
+        "written": outcome.written,
+        "image_bytes": outcome.image_bytes,
         "success": outcome.success(),
         "stderr": outcome.stderr,
     })

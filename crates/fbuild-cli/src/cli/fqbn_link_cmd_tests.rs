@@ -39,8 +39,16 @@ compiler.c.elf.extra_flags=
 compiler.c.elf.libs=-lm
 compiler.ldflags=
 build.extra_flags=
+compiler.objcopy.cmd=avr-objcopy
+compiler.objcopy.eep.flags=-O ihex -j .eeprom
+compiler.objcopy.eep.extra_flags=
+compiler.elf2hex.cmd=avr-objcopy
+compiler.elf2hex.flags=-O ihex -R .eeprom
+compiler.elf2hex.extra_flags=
 recipe.ar.pattern=\"{compiler.path}{compiler.ar.cmd}\" {compiler.ar.flags} {compiler.ar.extra_flags} \"{archive_file_path}\" \"{object_file}\"
 recipe.c.combine.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" {compiler.c.elf.flags} -mmcu={build.mcu} -DF_CPU={build.f_cpu} -DARDUINO={runtime.ide.version} -DARDUINO_ARCH_{build.arch} {compiler.c.elf.extra_flags} {build.extra_flags} {compiler.ldflags} -o \"{build.path}/{build.project_name}.elf\" {object_files} \"{archive_file_path}\" \"-L{build.path}\" -lm {compiler.c.elf.libs}
+recipe.objcopy.eep.pattern=\"{compiler.path}{compiler.objcopy.cmd}\" {compiler.objcopy.eep.flags} {compiler.objcopy.eep.extra_flags} \"{build.path}/{build.project_name}.elf\" \"{build.path}/{build.project_name}.eep\"
+recipe.objcopy.hex.pattern=\"{compiler.path}{compiler.elf2hex.cmd}\" {compiler.elf2hex.flags} {compiler.elf2hex.extra_flags} \"{build.path}/{build.project_name}.elf\" \"{build.path}/{build.project_name}.hex\"
 ";
 
 struct Fixture {
@@ -58,6 +66,7 @@ impl Fixture {
         fixture.core_file("wiring.c");
         fixture.variant_file("standard/pins_arduino.h");
         let build = fixture.build_dir();
+        fs::write(build.join("Blink.elf").as_path(), "ELF\n").expect("elf");
         fs::write(build.join("wiring.c.o").as_path(), "OBJECT\n").expect("object");
         fs::write(build.join("Blink.cpp.o").as_path(), "OBJECT\n").expect("object");
         fixture
@@ -157,6 +166,7 @@ fn the_archive_report_names_one_command_per_object() {
             archive: Some(archive.as_str()),
             link: None,
             core_archive: None,
+            objcopy: None,
             run: false,
         },
     );
@@ -193,6 +203,7 @@ fn the_link_step_names_the_core_archive_it_consumes() {
             archive: None,
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
+            objcopy: None,
             run: false,
         },
     );
@@ -229,6 +240,7 @@ fn a_plan_failure_is_reported_in_band_with_the_identity() {
             archive: Some(archive.as_str()),
             link: None,
             core_archive: None,
+            objcopy: None,
             run: false,
         },
     );
@@ -253,6 +265,7 @@ fn the_json_report_carries_both_steps() {
             archive: Some(archive.as_str()),
             link: None,
             core_archive: None,
+            objcopy: None,
             run: false,
         },
     );
@@ -271,6 +284,7 @@ fn the_json_report_carries_both_steps() {
             archive: None,
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
+            objcopy: None,
             run: false,
         },
     );
@@ -320,6 +334,7 @@ fn the_link_report_names_the_prelink_hooks_in_order() {
             archive: None,
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
+            objcopy: None,
             run: false,
         },
     );
@@ -341,6 +356,7 @@ fn the_link_report_names_the_prelink_hooks_in_order() {
             archive: None,
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
+            objcopy: None,
             run: false,
         },
     );
@@ -352,4 +368,96 @@ fn the_link_report_names_the_prelink_hooks_in_order() {
         hooks[0].as_str().expect("hook").contains("-E -P"),
         "{document}"
     );
+}
+
+#[test]
+fn the_objcopy_report_names_each_image_the_package_writes() {
+    let fixture = Fixture::new();
+    let query = fixture.query(false);
+    let elf = fixture.elf();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &[],
+            archive: None,
+            link: None,
+            core_archive: None,
+            objcopy: Some(elf.as_str()),
+            run: false,
+        },
+    );
+    let text = steps_text(query.raw, &steps);
+    let build = fixture.build_dir();
+    assert!(text.contains(&format!("objcopy_elf={elf}")), "{text}");
+    assert!(text.contains("objcopy_images=2"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "objcopy_image.0={}",
+            build.join("Blink.eep").display_slash()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "objcopy_image.1={}",
+            build.join("Blink.hex").display_slash()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("objcopy_recipe.0=recipe.objcopy.eep.pattern"),
+        "{text}"
+    );
+    assert!(
+        text.contains("objcopy_recipe.1=recipe.objcopy.hex.pattern"),
+        "{text}"
+    );
+    assert!(text.contains("objcopy_command.1="), "{text}");
+    // A plan is data: no exit code until something ran.
+    assert!(!text.contains("objcopy_exit="), "{text}");
+}
+
+#[test]
+fn the_json_report_carries_the_objcopy_images() {
+    let fixture = Fixture::new();
+    let query = fixture.query(true);
+    let elf = fixture.elf();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &[],
+            archive: None,
+            link: None,
+            core_archive: None,
+            objcopy: Some(elf.as_str()),
+            run: false,
+        },
+    );
+    let json = steps_json(query.raw, &steps);
+    assert!(json.contains("\"objcopy\""), "{json}");
+    assert!(json.contains("Blink.hex"), "{json}");
+    assert!(json.contains("recipe.objcopy.hex.pattern"), "{json}");
+}
+
+#[test]
+fn one_invocation_may_link_and_objcopy_the_image_it_wrote() {
+    let fixture = Fixture::new();
+    let query = fixture.query(false);
+    let objects = fixture.objects();
+    let elf = fixture.elf();
+    let archive = fixture.archive();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: Some(elf.as_str()),
+            core_archive: Some(archive.as_str()),
+            objcopy: Some(elf.as_str()),
+            run: false,
+        },
+    );
+    let text = steps_text(query.raw, &steps);
+    assert!(text.contains("link_output="), "{text}");
+    assert!(text.contains("objcopy_images=2"), "{text}");
 }

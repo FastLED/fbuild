@@ -12,6 +12,8 @@
 //!   the tree, and the linker would not say a word about it.
 //! - **The executable**: `recipe.c.combine.pattern` links the caller's objects
 //!   plus that one archive into `{build.path}/{build.project_name}.elf`.
+//! - **The firmware images**: [`crate::fqbn_objcopy`] converts the linked
+//!   ELF through every `recipe.objcopy.*.pattern` the package declares.
 //! - **The pre-link hooks**: some cores compose a *build-path* input first —
 //!   the Seeeduino `mbed` core runs `-E -P -x c` over
 //!   `{build.variant.path}/{build.ldscript}` and then links
@@ -429,7 +431,7 @@ fn defined_by_package(resolved: &ResolvedFqbn, name: &str) -> bool {
 /// `{build.path}/{archive_file}`, so an archive requested anywhere else would
 /// be written somewhere the caller did not ask for. Refusing here is better
 /// than trusting the template.
-fn require_names(
+pub(crate) fn require_names(
     resolved: &ResolvedFqbn,
     key: &str,
     recipe: &BuildRecipe,
@@ -451,7 +453,10 @@ fn require_names(
 /// `build.path` is the output's directory, `build.arch` the package's own
 /// architecture uppercased, and the two `.path` values are directories this
 /// package actually has — the same derivation the compile half makes.
-fn base_props(resolved: &ResolvedFqbn, output: &NormalizedPath) -> Result<HashMap<String, String>> {
+pub(crate) fn base_props(
+    resolved: &ResolvedFqbn,
+    output: &NormalizedPath,
+) -> Result<HashMap<String, String>> {
     let mut props: HashMap<String, String> = HashMap::new();
     props.insert(
         "build.arch".to_string(),
@@ -473,7 +478,7 @@ fn base_props(resolved: &ResolvedFqbn, output: &NormalizedPath) -> Result<HashMa
     Ok(props)
 }
 
-fn merge_caller(
+pub(crate) fn merge_caller(
     resolved: &ResolvedFqbn,
     props: &mut HashMap<String, String>,
     caller: &HashMap<String, String>,
@@ -538,7 +543,7 @@ fn object_files_argument(objects: &[NormalizedPath]) -> String {
 
 /// Remove a file this step is about to write, so a stale one cannot be
 /// mistaken for this step's output.
-fn remove_stale(path: &NormalizedPath, what: &str) -> Result<()> {
+pub(crate) fn remove_stale(path: &NormalizedPath, what: &str) -> Result<()> {
     match std::fs::remove_file(path.as_path()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -549,7 +554,7 @@ fn remove_stale(path: &NormalizedPath, what: &str) -> Result<()> {
     }
 }
 
-fn size_of(path: &NormalizedPath) -> u64 {
+pub(crate) fn size_of(path: &NormalizedPath) -> u64 {
     std::fs::metadata(path.as_path())
         .map(|metadata| metadata.len())
         .unwrap_or(0)
@@ -562,7 +567,7 @@ fn file_name(path: &NormalizedPath) -> String {
         .unwrap_or_else(|| path.display_slash())
 }
 
-fn file_stem(path: &NormalizedPath) -> String {
+pub(crate) fn file_stem(path: &NormalizedPath) -> String {
     path.as_path()
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
