@@ -455,8 +455,9 @@ menus at all.
 - **No recipe ordering, no `{includes}` contents.** Which sources compile, and
   what the include list holds, is the builder's job — this cell answers only
   "what command does the package ask for".
-- **No hooks.** `recipe.hooks.*` are executed, not expanded; that half of
-  follow-up 4 still needs a decision (they run at defined points in the build).
+- **No hooks here.** `recipe.hooks.*` are executed, not expanded. The driver
+  ("Follow-up 5") runs the stages of an Arduino build and refuses a hook in any
+  other stage *by key*, so the ones that do not run say so.
 
 ## Follow-up 4b: the builder (implemented)
 
@@ -509,12 +510,105 @@ ELF32 object for *Atmel AVR 8-bit microcontroller*. The same run against
 
 ### Deliberately not done
 
-- **No linking, no library discovery.** `recipe.ar.pattern` / `recipe.c.combine.pattern`
-  and the `libraries/` scan are the next cells; this one stops at the object.
-- **No sketch preprocessing.** A `.ino` is refused rather than compiled as C++.
-- **No source ordering or build graph.** Units are independent; Arduino's
-  builder decides the order for its own reasons (it has no parallelism to
-  preserve).
+- **No linking, no library discovery in this cell.** Both arrived later:
+  archiving and linking in "Follow-up 4c", the `libraries/` scan in
+  "Follow-up 4h".
+- **No sketch preprocessing in this cell.** A `.ino` is refused rather than
+  compiled as C++ *here*; the stage that preprocesses it is "Follow-up 4d".
+- **No source ordering or build graph.** Units are independent, and ordering
+  belongs to the driver ("Follow-up 5"), because Arduino's builder decides it
+  for its own reasons (it has no parallelism to preserve).
+
+## Follow-up 4c: archiving and linking (implemented)
+
+One translation unit is not a build: the core's objects have to become an
+archive, and the sketch's objects have to be linked against it. Both are
+decisions, not templates, so they live in
+`crates/fbuild-build-engine/src/fqbn_link.rs`:
+
+- **The core archive** is rebuilt from exactly the objects the plan compiled,
+  through `recipe.ar.pattern`, once per object. The archive file is **removed
+  first**: `ar rcs` appends, so a member left over from an earlier build would
+  link code that is no longer in the tree — and the linker would not say a
+  word about it. `plan_archive_pending` is the rule that makes a plan not
+  require the objects it is about to produce.
+- **The executable** comes from `recipe.c.combine.pattern`. `object_files` is
+  one quoted argument per object, in plan order, because the recipe grammar
+  quotes it as a single value; the core archive is named **separately** from
+  the archive a step might be building, so `plan_link_pending` can link an
+  archive the same invocation produced without silently rebuilding it.
+- **The output name is derived, never guessed.** Both real cores compose the
+  image from `{build.path}/{build.project_name}`, so the requested output must
+  be `<name>.elf` and its stem *is* `build.project_name`. A caller asking for
+  `.bin` is refused by name rather than handed a differently named file.
+
+Measured (2026-12-03, `arduino:avr@1.8.6` installed from its published index):
+24/24 core units → `core.a` 340,294 B → `Blink.elf` ELF32 EXEC for *Atmel AVR
+8-bit microcontroller*, `text` 956, `main` at 0x2b2. `setup`/`loop`/`blink_once`
+are inlined into `main` by the core's own `-flto -Os` link recipe.
+
+## Follow-up 4d: sketch preprocessing (implemented)
+
+A `.ino` is not a translation unit. Arduino concatenates the sketch's tabs,
+prepends `#include <Arduino.h>` and an auto-generated prototype block, and
+compiles the result as `build.path/sketch/<name>.ino.cpp`. That stage is
+**reused**, not re-derived: `plan_unit` on a `.ino` runs the same
+`source_scanner` the PlatformIO sketch path uses, so tab order, hoisted
+includes, `#line` maps and the prototype block have exactly one owner.
+
+Two consequences worth naming:
+
+- The generated tab's directory is the sketch's `build.path`, so a sketch file
+  that is not a `.ino` (a `.cpp` helper, a `src/` tree) keeps its own recipe and
+  its own object, as Arduino's builder does.
+- `#include <Arduino.h>` is not decoration: the header declares `setup()` and
+  `loop()` with C linkage, which is what the core's `main.cpp` calls. A
+  hand-written `.cpp` that omits it compiles and then fails to link with
+  `undefined reference to 'setup'`.
+
+Measured: the AVR Blink sketch compiled through its own
+`recipe.cpp.o.pattern`; the `Seeeduino:mbed@2.9.3` sketch tab produced a
+936,144 B ELF32 ARM object with `arm-none-eabi-gcc@7-2017q4`.
+
+## Follow-up 4e: a vendor core's link (implemented)
+
+The real Seeed package found two rules no fixture would have:
+
+- **`recipe.hooks.linking.prelink.<n>.pattern`** runs in **numeric** order
+  (`prelink.2` before `prelink.10`) before `recipe.c.combine.pattern`. `mbed`
+  uses one to compose its linker script into the build directory
+  (`-E -P -x c … -o "{build.path}/{build.ldscript}"`), which the link then
+  consumes as `-T{build.path}/{build.ldscript}`. A hook that exits non-zero
+  stops the link, names its key and leaves no image.
+- **The variant folder belongs to the core archive.** Arduino compiles
+  `variants/<board>/*` (top level only) together with `cores/<build.core>`.
+  Without those units `core.a` archives and links clean, and the ELF dies on
+  `undefined reference to g_APinDescription` — the board's own table is a
+  variant source, not a header.
+
+Measured on the published `Seeeduino:mbed@2.9.3` package (checksums matched the
+index): 42 core units → `core.a` 27,637,612 B; sketch TU 936,772 B;
+`link_hooks_run=1`, `link_exit=0` → `Blink.elf` 1,732,660 B, ELF32 ARM EXEC.
+
+## Follow-up 4f: the firmware images (implemented)
+
+A linker writes an ELF; a board does not flash one. `fqbn_objcopy` converts it
+through every **non-empty** `recipe.objcopy.<ext>.pattern`, and the rules
+are the builder's:
+
+- **Order is name order** (`bin`, `eep`, `hex`, `zip`). Not cosmetic: `mbed`'s
+  `recipe.objcopy.zip.pattern` packages `{build.project_name}.hex`, not the
+  ELF, so `hex` must run before `zip`.
+- **An empty recipe is not a recipe.** `Seeeduino:mbed@2.9.3` declares
+  `recipe.objcopy.eep.pattern=` with no value and Arduino skips it; expanding
+  it would refuse with "expands to an empty command" on a good package.
+- Each output is derived as `{build.path}/{build.project_name}.<ext>`, and the
+  expansion must **name** that path — a recipe that writes somewhere else is
+  refused by name. Success is "the declared image exists": the AVR `.eep` is
+  legitimately 0 bytes for a sketch with no EEPROM data.
+
+Measured (`arduino:avr@1.8.6`): `objcopy_written=2`, `Blink.hex` 2,615 B
+Intel HEX, `Blink.eep` 13 B, exit 0.
 
 ## Follow-up 4g: the uploader (implemented)
 
@@ -573,46 +667,128 @@ The image must exist and must not be the ELF: an uploader flashes what
 exit code is the step's verdict, with no retry — a flash that half-succeeded
 must be re-flashed deliberately.
 
-## Open questions, answered for this cell
+## Follow-up 4h: library discovery (implemented)
 
-- *User-facing surface?* `fbuild fqbn <fqbn> [--version V]
-  [--arduino-data-dir DIR] [--json]` is delivered: it resolves and prints the
-  identity plus both property maps (`board.*` with menus applied, `platform.*`
-  verbatim), deterministically and without a daemon. `fbuild build --fqbn`
-  plus a `board_build.fqbn` config key remain follow-up 2's shape — they can
-  only land once a resolved FQBN can be mapped onto an orchestrator, because a
-  flag that always ends in "cannot compile this" is worse than the query.
-- *Installed packages only, or index download from the first release?*
-  Both, kept apart: resolution reads installed packages only, and installing is
-  a separate explicit verb (`--install --package-index`, follow-up 3) that
-  never runs during a build.
-- *How much `platform.txt` recipe evaluation?* None here. The follow-up decides
-  per architecture between "translate the recipe onto an existing native
-  orchestrator" and "evaluate recipes generically"; the properties exposed here
-  are what that decision is made from.
+A sketch is not only its own tabs: `#include <Wire.h>` names a *library* the
+builder must find, compile and put on the include path. `fqbn_libraries` is
+that search and nothing else — planning or running a compile stays in
+`fqbn_compile`.
+
+- **Ownership**: `library.properties` `includes=` → folder name == header stem
+  (`Wire/Wire.h`) → the one library holding a file of that name. The earliest
+  search **root** wins (the package's own `libraries/`, then
+  `<data_dir>/libraries`, then each `--library-root`); two libraries in the
+  **same** root claiming one header are refused by name, because silently
+  compiling the wrong `utility/twi.h` produces a link error nobody can read.
+- **A header the core or the variant provides is not a library header**
+  (`Arduino.h`, `pins_arduino.h`, the core's own headers), so it is never
+  reported as unresolved.
+- **1.5 format is `src/`-rooted** (every source below `src/`, `src/` its only
+  include directory); **1.0 format** is root + `utility/`, and `examples/` and
+  `extras/` are never compiled.
+- **Transitive**: a library's headers are scanned for further includes, so
+  `Wire.h` selecting `utility/twi.h` selects `Wire` once.
+- `unresolved` holds headers an **entry file** includes that nothing provides,
+  reported rather than refused — the compiler is the authority (`stdint.h`
+  comes from the toolchain). A vendor library's `#ifdef`-guarded
+  other-platform headers are not reported: FastLED alone would bury the
+  sketch's own missing header under ~300.
+
+Measured: `arduino:avr@1.8.6` + real FastLED 3.10.10 → 5 libraries (FastLED
+36 sources, Wire 2, SPI 1, SoftwareSerial 1, EEPROM 0), 0 unresolved, and the
+sketch TU compiled through `recipe.cpp.o.pattern` (160,096 B), exit 0.
+
+## Follow-up 5: the whole build (implemented)
+
+Each follow-up above answers one question. `fqbn_build` is the conductor: it
+walks Arduino's stages in Arduino's order and hands each one the output of the
+one before it.
+
+```text
+prebuild hooks
+core sources  -> core/<rel>.o            (one recipe.*.o per source)
+              -> core.a                  (recipe.ar.pattern, rebuilt)
+libraries     -> libraries/<name>/<rel>.o
+sketch        -> sketch/<name>.ino.cpp.o (+ the sketch's own non-.ino sources)
+link          -> <name>.elf             (recipe.c.combine.pattern + prelink hooks)
+objcopy       -> <name>.<ext> …          (recipe.objcopy.* in name order)
+postbuild hooks
+```
+
+- **`plan_build` is data, `build` is the only spawner.** The plan holds every
+  unit, the include directories, the archive, the ELF and the images, which is
+  what lets the whole composition be tested without a toolchain.
+- **Objects mirror sources under `build.path`** (`core/`, `libraries/<name>/`,
+  `sketch/`), while every recipe still sees the one build root: `plan_unit_in`
+  carries `build.path` explicitly and leaves `plan_unit` unchanged, so a
+  library object is not compiled as if the sketch directory were the root.
+- **Three rules are inherited, not re-derived** — library selection
+  (`plan_for_sketch`), sketch preprocessing (`plan_unit` on a `.ino`) and
+  archive/link (`fqbn_link` with its numeric prelink order) — because a second
+  copy of a rule is a second answer.
+- **Hooks**: the stages this driver runs are `prebuild`, `libraries.prebuild`,
+  `sketch.prebuild`, `linking.prelink` (inside the link), `linking.postlink`
+  and `postbuild`. A package declaring a hook in any *other* stage
+  (`core.prebuild`, `objcopy.*`, `savehex.*`) is refused **by key**, never
+  silently skipped: firmware built with a stage's hook omitted is firmware the
+  vendor did not describe.
+- **It stops at the first failing stage and names it** (`core compile`,
+  `core archive`, `link`, `objcopy`, `hook`) in the report, so the counts of
+  the stages that did run survive the failure. The exit code is that stage's
+  verdict.
+
+Measured end to end, every package installed from its vendor index:
+
+| target | core units | `core.a` | ELF | images | exit |
+|---|---|---|---|---|---|
+| `arduino:avr:uno` Blink | 25 | 353,796 B | 14,208 B | `.eep` 13 B, `.hex` 2,611 B | 0 |
+| `arduino:avr:uno` Blink + FastLED 3.10.10 | 25 + 38 library units | — | 61,864 B | — | 0 |
+| `Seeeduino:mbed:xiaonRF52840Plus` Blink | 42 | 27.6 MB | 1,732,744 B | `.bin`/`.hex`/`.zip` (85,441 B) | 0 |
+
+The last row is the issue's motivating repro: a vendor core that has no
+PlatformIO platform at all, built through its own recipes, including the
+package's linker-script pre-link hook.
+
+## Open questions, answered
+
+- *User-facing surface?* Delivered in stages: `fbuild fqbn <FQBN>` resolves and
+  prints the properties; `--compile`/`--archive`/`--link`/`--objcopy`/`--upload`
+  run one step each; and `fbuild fqbn <FQBN> --sketch <dir>/<name>.ino --build
+  <DIR>` runs the whole thing ("Follow-up 5"). Every recipe still comes from
+  the package.
+- *Installed packages only, or index download from the first release?* Both,
+  kept apart: resolution reads installed packages only, and installing is a
+  separate explicit verb (`--install --package-index`, follow-up 3) that never
+  runs during a build.
+- *How much `platform.txt` recipe evaluation?* Generic, per recipe — the
+  recipes are expanded and run as the package writes them, and the
+  chip-named-core mapping ("Follow-up 2") decides which orchestrator, if any, a
+  board claims.
 
 ## Follow-ups
 
-1. ~~CLI surface~~ **delivered** (`fbuild fqbn`, above). Remaining: the
-   build-side input — `fbuild build --fqbn` + `board_build.fqbn` through
-   `ResolutionContext` — which needs follow-up 2 to have something to compile.
+1. ~~CLI surface~~ **delivered**: `fbuild fqbn`, its per-step flags and the
+   `--build` driver, above. Remaining: a **naming/routing ruling** — whether
+   `fbuild build` also grows an additive `--fqbn` input (and a `board_build.fqbn`
+   config key). `build` is the PlatformIO entry point today, so reinterpreting
+   it is the maintainer's call; the capability it would expose already exists
+   behind `fqbn … --build`.
 2. Architecture/core → orchestrator decision: **decided and implemented**
-   (“Follow-up 2”, above) — a chip-named `build.mcu` claims its orchestrator
-   through `BoardConfig::platform()`, a core-named one claims nothing and says
-   why. **The toolchain half is also delivered** (“Follow-up 2b”):
-   `compiler.path`/`compiler.c.cmd` expand to the tool that provides the
-   compiler, or to a `toolchain_error` naming what is missing. Remaining: an
-   explicit ruling for core-named vendor cores (`cortex-m4`), which is a
-   maintainer decision about which orchestrator a *core* may select.
-3. ~~Package index install~~ **delivered** ("Follow-up 3", above): cache
-   layout, checksum enforcement before extraction, offline reuse, trust rooted
-   in the caller-supplied index. Remaining: post-install hook execution and
-   index discovery, both deliberately declined above.
-4. Recipe evaluation for categories the native orchestrators do not model
-   (post-link `recipe.objcopy.*`, `tools.<tool>.upload.pattern`,
-   `recipe.hooks.*`). **Delivered** (follow-ups 4a-4g, above): a recipe
-   becomes an `argv` for the board; one translation unit compiles, the core
-   archive is built, objects link, the ELF converts into the package's images,
-   and an image is handed to the package's uploader — each proven end to end on
-   the real `arduino:avr@1.8.6` and `Seeeduino:mbed@2.9.3` packages. Remaining:
-   library discovery and the decision on executing `recipe.hooks.*`.
+   ("Follow-up 2") — a chip-named `build.mcu` claims its orchestrator through
+   `BoardConfig::platform()`, a core-named one claims nothing and says why.
+   **The toolchain half is delivered** ("Follow-up 2b"). Remaining: an explicit
+   ruling for core-named vendor cores (`cortex-m4`), which is a maintainer
+   decision about which orchestrator a *core* may select.
+3. ~~Package index install~~ **delivered** ("Follow-up 3"): cache layout,
+   checksum enforcement before extraction, offline reuse, trust rooted in the
+   caller-supplied index. Remaining: post-install hook execution and index
+   discovery, both deliberately declined above.
+4. ~~Recipe evaluation for categories the native orchestrators do not model~~
+   **delivered** (follow-ups 4a-4g): a recipe becomes an `argv`; one
+   translation unit compiles; the core archive is built; objects link; the ELF
+   converts into the package's images; an image is handed to the package's
+   uploader — each proven end to end on the real `arduino:avr@1.8.6` and
+   `Seeeduino:mbed@2.9.3` packages.
+5. ~~The whole vendor build~~ **delivered** ("Follow-up 5"): the driver above,
+   with the stage order, the single build root, and a hook it does not run
+   refused by key.
