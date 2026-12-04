@@ -210,6 +210,10 @@ pub(crate) struct Expansion<'a> {
     /// The last tool placeholder that failed to resolve, for the "install it"
     /// hint appended to a missing-compiler error.
     missing_tool: Option<String>,
+    /// `tools.<tool>.` — set when expanding a *tool-scoped* pattern, whose
+    /// values reference their siblings by short name (`{path}`, `{cmd.path}`).
+    /// `None` for the package-wide `recipe.*` templates.
+    scope: Option<String>,
 }
 
 impl<'a> Expansion<'a> {
@@ -222,7 +226,22 @@ impl<'a> Expansion<'a> {
             props,
             tools: Vec::new(),
             missing_tool: None,
+            scope: None,
         }
+    }
+
+    /// Resolve a short `{…}` reference inside the tool's own namespace.
+    ///
+    /// A `tools.<tool>.*` value may name a sibling by its bare name — the real
+    /// Arduino AVR core writes `tools.avrdude.cmd.path={path}/bin/avrdude` and
+    /// `tools.avrdude.config.path={path}/etc/avrdude.conf`, where `{path}` is
+    /// `tools.avrdude.path`. Arduino's builder resolves that by looking the
+    /// reference up in the tool's own property set; the package-wide map is
+    /// still consulted **first**, because it is the package's own declaration
+    /// and a tool may legitimately shadow nothing.
+    pub(crate) fn scoped(mut self, prefix: impl Into<String>) -> Self {
+        self.scope = Some(prefix.into());
+        self
     }
 
     /// Overlay caller-supplied *builder* properties (`source_file`,
@@ -320,9 +339,19 @@ impl<'a> Expansion<'a> {
         if let Some(value) = self.props.get(reference) {
             return Ok(value.clone());
         }
+        if let Some(scope) = &self.scope {
+            if let Some(value) = self.props.get(&format!("{scope}{reference}")) {
+                return Ok(value.clone());
+            }
+        }
+        let scope = self
+            .scope
+            .as_ref()
+            .map_or(String::new(), |scope| format!(" in `{scope}`"));
         Err(config_error(format!(
-            "FQBN `{}`: `{key}` value `{template}` references `{{{reference}}}`, which neither \
-             boards.txt nor platform.txt defines; fbuild does not substitute an empty value",
+            "FQBN `{}`: `{key}` value `{template}` references `{{{reference}}}`{scope}, which \
+             neither boards.txt nor platform.txt defines; fbuild does not substitute an empty \
+             value",
             self.package.fqbn
         )))
     }

@@ -374,7 +374,7 @@ not reset, closed or flashed.
 | `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
-| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--compile <file> --object <file> [--run] [--include <dir>]] [--archive <core.a> --object <obj>...] [--link <name>.elf --object <obj>... [--core-archive <core.a>]] [--run]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, compiling one translation unit, building the core archive, or linking an executable through the package's own recipes. See [`fbuild fqbn`](#fbuild-fqbn) below. |
+| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--compile <file> --object <file> [--run] [--include <dir>]] [--archive <core.a> --object <obj>...] [--link <name>.elf --object <obj>... [--core-archive <core.a>]] [--objcopy <name>.elf] [--upload <image> --port <port> [--protocol <p>] [--upload-verbose]] [--run]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, compiling one translation unit, building the core archive, or linking an executable through the package's own recipes. See [`fbuild fqbn`](#fbuild-fqbn) below. |
 | `fbuild libraries [project_dir] [-e <env>]` | Open the daemon-served, read-only Library Manager web page for this project/environment's declared `lib_deps`. See [`fbuild libraries`](#fbuild-libraries) below. |
 | `fbuild clang-tidy` | Run clang-tidy against project sources. |
 | `fbuild iwyu` | Run include-what-you-use analysis. |
@@ -898,8 +898,49 @@ the core's `main.cpp` calls. A hand-written `.cpp` that omits the include
 compiles fine and then fails to link with `undefined reference to 'setup'` —
 one more reason the `.ino` preprocessing stage is the next cell.
 
-Library discovery, sketch preprocessing, `recipe.hooks.*` and
-`fbuild build --fqbn` remain the open cells.
+### `fqbn --objcopy` and `fqbn --upload`
+
+```bash
+# ELF -> every firmware image the package declares (recipe.objcopy.<ext>.pattern)
+fbuild fqbn arduino:avr:uno --objcopy ./build/Blink.elf \
+  --prop runtime.ide.version=10607 --run
+
+# image -> the board, through the package's own uploader
+# (tools.<tool>.upload.pattern; upload.tool[.<protocol>] picks <tool>)
+fbuild fqbn arduino:avr:uno --upload ./build/Blink.hex --port /dev/ttyACM0 --run
+```
+
+`--objcopy` runs every **non-empty** `recipe.objcopy.<ext>.pattern` in name
+order (`bin`, `eep`, `hex`, `zip` — the mbed `.zip` packages the `.hex` an
+earlier step wrote), derives each output as
+`{build.path}/{build.project_name}.<ext>`, and calls a step successful only
+when it exited 0 **and** its image exists (the AVR `.eep` is legitimately
+0 bytes). It prints `objcopy_elf`, `objcopy_images`, `objcopy_image.N`,
+`objcopy_recipe.N`, `objcopy_command.N`, then `objcopy_written` and
+`objcopy_bytes.N`.
+
+`--upload` expands the package's `tools.<tool>.upload.pattern` for the port
+and image you name. Three rules, each a refusal:
+
+- **Which uploader.** `upload.tool.<protocol>` when `--protocol` is given,
+  else `upload.tool.default`, else `upload.tool`. A board that declares none
+  is refused with the keys it could declare.
+- **Which port.** `{serial.port}` is never defaulted; a plan for a device the
+  caller did not name is a command line nobody can audit.
+- **Verbosity.** `{upload.verbose}` is the package's
+  `tools.<tool>.upload.params.<level>`; `{upload.verify}` is
+  `tools.<tool>.upload.verify`, which the AVR core declares **empty**.
+- A tool's own values resolve their siblings by short name
+  (`tools.avrdude.cmd.path={path}/bin/avrdude`), which is Arduino's per-tool
+  property scoping — a `{…}` the package does not define globally falls back to
+  the `tools.<tool>.` namespace, and an unresolvable one is refused by name.
+
+It prints `upload_image`, `upload_tool`, `upload_recipe`, `upload_port`,
+`upload_command`, then `upload_exit` (with `--run`). Nothing is retried: a
+flash that half-succeeded must be re-flashed deliberately.
+
+Library discovery, `recipe.hooks.*` and `fbuild build --fqbn` remain the open
+cells.
 
 
 ## Batch And CI Commands

@@ -88,8 +88,39 @@ pub fn expand_recipe(
     key: &str,
     builder_props: &HashMap<String, String>,
 ) -> Result<BuildRecipe> {
+    expand_with_scope(data_dir, resolved, key, builder_props, None)
+}
+
+/// Expand a **tool-scoped** pattern: `tools.<tool>.<…>.pattern`.
+///
+/// A tool's own values name their siblings by short name — the real Arduino AVR
+/// core writes `tools.avrdude.cmd.path={path}/bin/avrdude` and
+/// `tools.avrdude.upload.pattern="{cmd.path}" "-C{config.path}" …` — so the
+/// expansion has to fall back to the `tools.<tool>.` namespace for a reference
+/// the package does not define globally. Everything else is
+/// [`expand_recipe`]: nothing is executed, no property is invented.
+pub fn expand_scoped_recipe(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    key: &str,
+    builder_props: &HashMap<String, String>,
+    scope: &str,
+) -> Result<BuildRecipe> {
+    expand_with_scope(data_dir, resolved, key, builder_props, Some(scope))
+}
+
+fn expand_with_scope(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    key: &str,
+    builder_props: &HashMap<String, String>,
+    scope: Option<&str>,
+) -> Result<BuildRecipe> {
     let template = resolve_template(resolved, key)?;
     let mut expansion = Expansion::new(data_dir, resolved);
+    if let Some(scope) = scope {
+        expansion = expansion.scoped(scope);
+    }
     expansion.extend(builder_props, key)?;
     let command = expansion.expand(&template, key)?;
     if command.trim().is_empty() {
@@ -129,13 +160,13 @@ pub fn recipe_keys(resolved: &ResolvedFqbn) -> Vec<String> {
 }
 
 fn resolve_template(resolved: &ResolvedFqbn, key: &str) -> Result<String> {
-    if !key.starts_with(RECIPE_PREFIX) {
+    if !key.starts_with(RECIPE_PREFIX) && !key.starts_with(TOOL_PREFIX) {
         return Err(config_error(format!(
             "FQBN `{}`: `{key}` is not a build recipe; recipes are named `{RECIPE_PREFIX}…` \
              (`{}` declares {})",
             resolved.fqbn,
             resolved.package.architecture(),
-            summarize(&recipe_keys(resolved))
+            summarize(&names(resolved))
         )));
     }
     resolved.platform_props.get(key).cloned().ok_or_else(|| {
@@ -147,6 +178,31 @@ fn resolve_template(resolved: &ResolvedFqbn, key: &str) -> Result<String> {
         ))
     })
 }
+
+/// Prefix of a tool's own patterns in `platform.txt`
+/// (`tools.avrdude.upload.pattern`). A tool pattern is not a `recipe.*`, so it
+/// is expanded by [`expand_scoped_recipe`], which resolves `{path}` and friends
+/// inside the tool's namespace.
+pub const TOOL_PREFIX: &str = "tools.";
+
+/// Every pattern name a package declares, `recipe.*` and `tools.*` alike — the
+/// list a "which key did you mean" diagnostic shows.
+fn names(resolved: &ResolvedFqbn) -> Vec<String> {
+    let mut keys: Vec<String> = resolved
+        .platform_props
+        .keys()
+        .filter(|name| {
+            name.starts_with(RECIPE_PREFIX)
+                || (name.starts_with(TOOL_PREFIX) && name.ends_with(PATTERN_TAIL))
+        })
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Suffix every pattern property carries.
+const PATTERN_TAIL: &str = ".pattern";
 
 fn summarize(keys: &[String]) -> String {
     const SHOWN: usize = 6;

@@ -23,6 +23,9 @@ uno.build.board=AVR_UNO
 uno.build.core=arduino
 uno.build.variant=standard
 uno.build.ldscript=linker_script.ld
+uno.upload.tool=avrdude
+uno.upload.tool.default=avrdude
+uno.upload.protocol=arduino
 ";
 
 /// The `arduino:avr@1.8.6` recipe lines this cell consumes, verbatim.
@@ -49,6 +52,12 @@ recipe.ar.pattern=\"{compiler.path}{compiler.ar.cmd}\" {compiler.ar.flags} {comp
 recipe.c.combine.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" {compiler.c.elf.flags} -mmcu={build.mcu} -DF_CPU={build.f_cpu} -DARDUINO={runtime.ide.version} -DARDUINO_ARCH_{build.arch} {compiler.c.elf.extra_flags} {build.extra_flags} {compiler.ldflags} -o \"{build.path}/{build.project_name}.elf\" {object_files} \"{archive_file_path}\" \"-L{build.path}\" -lm {compiler.c.elf.libs}
 recipe.objcopy.eep.pattern=\"{compiler.path}{compiler.objcopy.cmd}\" {compiler.objcopy.eep.flags} {compiler.objcopy.eep.extra_flags} \"{build.path}/{build.project_name}.elf\" \"{build.path}/{build.project_name}.eep\"
 recipe.objcopy.hex.pattern=\"{compiler.path}{compiler.elf2hex.cmd}\" {compiler.elf2hex.flags} {compiler.elf2hex.extra_flags} \"{build.path}/{build.project_name}.elf\" \"{build.path}/{build.project_name}.hex\"
+tools.avrdude.path={runtime.tools.avrdude.path}
+tools.avrdude.cmd.path={path}/bin/avrdude
+tools.avrdude.upload.params.verbose=-v
+tools.avrdude.upload.params.quiet=-q -q
+tools.avrdude.upload.verify=
+tools.avrdude.upload.pattern=\"{cmd.path}\" {upload.verbose} {upload.verify} -p{build.mcu} -c{upload.protocol} \"-P{serial.port}\" \"-Uflash:w:{build.path}/{build.project_name}.hex:i\"
 ";
 
 struct Fixture {
@@ -63,6 +72,7 @@ impl Fixture {
         fixture.package();
         fixture.tool("avr-gcc");
         fixture.tool("avr-ar");
+        fixture.named_tool("avrdude", "6.3.0-arduino17", "bin/avrdude");
         fixture.core_file("wiring.c");
         fixture.variant_file("standard/pins_arduino.h");
         let build = fixture.build_dir();
@@ -116,6 +126,24 @@ impl Fixture {
         fs::write(bin.join(binary).as_path(), "#!/bin/sh\n").expect("tool binary");
     }
 
+    fn named_tool(&self, name: &str, version: &str, binary: &str) {
+        let root = NormalizedPath::new(self.path())
+            .join("packages")
+            .join("arduino")
+            .join("tools")
+            .join(name)
+            .join(version);
+        let path = root.join(binary);
+        fs::create_dir_all(path.as_path().parent().expect("parent")).expect("tool dir");
+        fs::write(path.as_path(), "#!/bin/sh\n").expect("tool binary");
+    }
+
+    fn hex(&self) -> String {
+        let build = self.build_dir();
+        fs::write(build.join("Blink.hex").as_path(), ":00000001FF\n").expect("hex");
+        build.join("Blink.hex").display_slash()
+    }
+
     fn build_dir(&self) -> NormalizedPath {
         let dir = NormalizedPath::new(self.path()).join("build");
         fs::create_dir_all(dir.as_path()).expect("build dir");
@@ -167,6 +195,10 @@ fn the_archive_report_names_one_command_per_object() {
             link: None,
             core_archive: None,
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -204,6 +236,10 @@ fn the_link_step_names_the_core_archive_it_consumes() {
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -241,6 +277,10 @@ fn a_plan_failure_is_reported_in_band_with_the_identity() {
             link: None,
             core_archive: None,
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -266,6 +306,10 @@ fn the_json_report_carries_both_steps() {
             link: None,
             core_archive: None,
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -285,6 +329,10 @@ fn the_json_report_carries_both_steps() {
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -335,6 +383,10 @@ fn the_link_report_names_the_prelink_hooks_in_order() {
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -357,6 +409,10 @@ fn the_link_report_names_the_prelink_hooks_in_order() {
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
             objcopy: None,
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -383,6 +439,10 @@ fn the_objcopy_report_names_each_image_the_package_writes() {
             link: None,
             core_archive: None,
             objcopy: Some(elf.as_str()),
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -430,6 +490,10 @@ fn the_json_report_carries_the_objcopy_images() {
             link: None,
             core_archive: None,
             objcopy: Some(elf.as_str()),
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
@@ -454,10 +518,81 @@ fn one_invocation_may_link_and_objcopy_the_image_it_wrote() {
             link: Some(elf.as_str()),
             core_archive: Some(archive.as_str()),
             objcopy: Some(elf.as_str()),
+            upload: None,
+            port: None,
+            protocol: None,
+            upload_verbose: false,
             run: false,
         },
     );
     let text = steps_text(query.raw, &steps);
     assert!(text.contains("link_output="), "{text}");
     assert!(text.contains("objcopy_images=2"), "{text}");
+}
+
+#[test]
+fn the_upload_report_names_the_tool_and_the_command() {
+    let fixture = Fixture::new();
+    let hex = fixture.hex();
+    let query = fixture.query(false);
+    let objects: Vec<String> = Vec::new();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: None,
+            core_archive: None,
+            objcopy: None,
+            upload: Some(hex.as_str()),
+            port: Some("/dev/ttyACM0"),
+            protocol: None,
+            upload_verbose: false,
+            run: false,
+        },
+    )
+    .expect("plan");
+    let text = steps_text(query.raw, &Ok(steps));
+    assert!(text.contains("upload_tool=avrdude\n"), "{text}");
+    assert!(
+        text.contains("upload_recipe=tools.avrdude.upload.pattern\n"),
+        "{text}"
+    );
+    assert!(text.contains("upload_port=/dev/ttyACM0\n"), "{text}");
+    assert!(text.contains(&format!("upload_image={hex}\n")), "{text}");
+    assert!(text.contains("-Uflash:w:"), "{text}");
+    assert!(text.contains("-P/dev/ttyACM0"), "{text}");
+    assert!(text.contains("-patmega328p"), "{text}");
+}
+
+#[test]
+fn the_upload_json_carries_the_argv_and_no_outcome_without_run() {
+    let fixture = Fixture::new();
+    let hex = fixture.hex();
+    let query = fixture.query(true);
+    let objects: Vec<String> = Vec::new();
+    let steps = plan_and_run(
+        &query,
+        &BuildCli {
+            objects: &objects,
+            archive: None,
+            link: None,
+            core_archive: None,
+            objcopy: None,
+            upload: Some(hex.as_str()),
+            port: Some("/dev/ttyACM0"),
+            protocol: None,
+            upload_verbose: true,
+            run: false,
+        },
+    )
+    .expect("plan");
+    let text = steps_json(query.raw, &Ok(steps));
+    let document: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let upload = &document["upload"];
+    assert_eq!(upload["tool"], "avrdude");
+    assert_eq!(upload["port"], "/dev/ttyACM0");
+    assert!(upload["outcome"].is_null(), "no --run, no outcome: {text}");
+    let argv = upload["argv"].as_array().expect("argv");
+    assert!(argv.iter().any(|arg| arg == "-v"), "verbose level: {text}");
 }
