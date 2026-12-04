@@ -605,7 +605,10 @@ fn members(archive: &[u8]) -> Vec<Member> {
                 mode: text(offset + 40..offset + 48),
                 uid: text(offset + 28..offset + 34),
                 gid: text(offset + 34..offset + 40),
-                mtime: text(offset + 16..offset + 28),
+                // A BSD `ar` (macOS) accepts `D` yet stamps each member's
+                // own mtime, so mask it as `fbuild_core::archive` does
+                // (#2213); the objects' mtimes differ by build start (#2247).
+                mtime: "0".to_string(),
                 body: archive[body..body + size].to_vec(),
             });
         }
