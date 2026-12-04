@@ -568,11 +568,15 @@ fn plan_core_units(
     for source in core_sources(resolved)? {
         // A variant source keeps its own folder under `core/variant/`, so two
         // files with the same name in the core and the variant never collide.
-        let (area, base) = match &variant {
-            Some(variant) if source.as_path().starts_with(variant.as_path()) => {
-                (format!("{CORE_BUILD_DIR}/variant"), variant.clone())
-            }
-            _ => (CORE_BUILD_DIR.to_string(), core.clone()),
+        // `relative_to` is the workspace's path ancestry test: a raw
+        // `starts_with` compares components as written, so a canonicalized vs
+        // raw spelling silently misplaces the object (#952).
+        let in_variant = variant
+            .as_ref()
+            .filter(|variant| source.relative_to(variant).is_some());
+        let (area, base) = match in_variant {
+            Some(variant) => (format!("{CORE_BUILD_DIR}/variant"), variant.clone()),
+            None => (CORE_BUILD_DIR.to_string(), core.clone()),
         };
         let object = object_path(resolved, build_dir, &area, &base, &source)?;
         units.push(plan_unit_in(
