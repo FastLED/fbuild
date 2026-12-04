@@ -535,8 +535,7 @@ async fn install_names_a_missing_package_index() {
     // The index path is rendered with the host separator (`\tmp\...` on
     // Windows), so match the message and the file name separately.
     assert!(
-        error.contains("cannot read package index ")
-            && error.contains("fbuild-no-such-index.json"),
+        error.contains("cannot read package index ") && error.contains("fbuild-no-such-index.json"),
         "got: {error}"
     );
 }
