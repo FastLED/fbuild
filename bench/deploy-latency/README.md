@@ -50,8 +50,11 @@ soldr cargo build --release -p fbuild-cli --bin fbuild -p fbuild-daemon --bin fb
 F=$PWD/target/release/fbuild
 ```
 
-Point `platformio.ini` at the attached part. Two environments, one that
-deliberately over-declares the flash size and one that matches it:
+The fixture used below is committed in this directory
+([`platformio.ini`](platformio.ini) + [`src/main.ino`](src/main.ino)), so
+`cd bench/deploy-latency` and run the commands as written; the two
+environments are one that deliberately over-declares the flash size and one
+that matches it:
 
 ```ini
 [platformio]
@@ -141,3 +144,24 @@ Timings here are serial-bound and far less load-sensitive than the
 resolver matrix in [`../fastled-examples/`](../fastled-examples/README.md),
 but they still drift with the host and the image size — compare against a
 same-day run, never against an archived table.
+
+### Recorded run 2026-12-04
+
+Same procedure, re-run on `origin/main` `c34febb5` with the committed fixture
+(release binaries built from that commit), ESP32-C6 FH4 (4 MB) on
+`/dev/ttyACM1`, USB serial `8C:BF:EA:CF:87:B4`, `firmware.bin` 288,794 bytes
+(282.12 KB), host load 11.4-13.8/16 — a busier host than the 2026-11-11 run,
+which is why the deploy numbers are compared same-day only:
+
+| case | env | exit | elapsed | notes |
+|---|---|---|---|---|
+| refusal | `esp32c6_8mb` | 1 | 1.84 s | names `board_upload.flash_size = 4MB`; nothing written |
+| deploy | `esp32c6_4mb` | 0 | 5.90 s | 2x `Hash of data verified.`, no flash-size warning |
+| deploy | `esp32c6_4mb` | 0 | 5.27 s | same |
+| deploy | `esp32c6_4mb` | 0 | 5.40 s | same |
+
+Boot proof: `fbuild-boot-proof up` then 11 `fbuild-boot-proof tick` lines
+inside a 6 s read window (median deploy 5.40 s). Warm framework cache made the
+builds fast (8 MB variant 11.2 s, 4 MB variant 5.6 s), so the refusal cost is
+still a preflight number, not a flash number. The toolchain prints its own
+`esptool.py` deprecation notice; that line comes from esptool, not fbuild.
