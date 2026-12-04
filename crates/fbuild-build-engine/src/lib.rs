@@ -30,6 +30,7 @@ pub mod fqbn_link;
 pub mod fqbn_objcopy;
 pub mod fqbn_recipe;
 pub mod fqbn_toolchain;
+pub mod fqbn_upload;
 pub mod framework_core_cache;
 pub mod framework_libs;
 pub mod include_farm;

@@ -1,14 +1,15 @@
 # FQBN resolution as a native build input
 
 Status: **parser + resolver + CLI surface + orchestrator claim + toolchain
-mapping + package install + recipe expansion + one-unit compile delivered**
-(FastLED/fbuild#1298) — parsing, installed-package resolution, normalized
-properties, `fbuild fqbn` as the query surface, the `build.mcu` → orchestrator
-claim rule, the `compiler.path` → installed-tool expansion, index-verified
-package installs, `platform.txt` recipe expansion, and the builder's part of a
-compile: source→recipe mapping, the core source list, the derived builder
-properties, and the spawn. Linking, library discovery, sketch preprocessing and
-`fbuild build --fqbn` are follow-ups, listed at the end.
+mapping + package install + recipe expansion + the whole single-sketch chain
+delivered** (FastLED/fbuild#1298) — parsing, installed-package resolution,
+normalized properties, `fbuild fqbn` as the query surface, the `build.mcu` →
+orchestrator claim rule, the `compiler.path` → installed-tool expansion,
+index-verified package installs, `platform.txt` recipe expansion, and the
+builder steps: one unit compiles, the core archive is built, the objects link
+into `<name>.elf`, the ELF converts into the package's firmware images, and the
+image is handed to the package's own uploader. Library discovery and
+`fbuild build --fqbn` are the follow-ups left, listed at the end.
 
 ## Why
 
@@ -515,6 +516,63 @@ ELF32 object for *Atmel AVR 8-bit microcontroller*. The same run against
   builder decides the order for its own reasons (it has no parallelism to
   preserve).
 
+## Follow-up 4g: the uploader (implemented)
+
+The chain's last step is not a build step: it hands a firmware image to a
+*programme the package installs*. The real `arduino:avr@1.8.6` pair spells the
+whole thing across two files:
+
+```text
+boards.txt    uno.upload.tool=avrdude
+              uno.upload.tool.default=avrdude
+              uno.upload.tool.network=arduino_ota
+              uno.upload.protocol=arduino
+              uno.upload.speed=115200
+platform.txt  tools.avrdude.path={runtime.tools.avrdude.path}
+              tools.avrdude.cmd.path={path}/bin/avrdude
+              tools.avrdude.config.path={path}/etc/avrdude.conf
+              tools.avrdude.upload.params.verbose=-v
+              tools.avrdude.upload.params.quiet=-q -q
+              tools.avrdude.upload.verify=
+              tools.avrdude.upload.pattern="{cmd.path}" "-C{config.path}" \
+                {upload.verbose} {upload.verify} -p{build.mcu} \
+                -c{upload.protocol} "-P{serial.port}" -b{upload.speed} \
+                -D "-Uflash:w:{build.path}/{build.project_name}.hex:i"
+```
+
+Four rules, each measured against that package:
+
+- **Tool selection.** `upload.tool.<protocol>` when a protocol is named, else
+  `upload.tool.default`, else `upload.tool`. The Uno is the reason the protocol
+  key exists: it declares a serial uploader *and*
+  `upload.tool.network=arduino_ota` in the same board record.
+- **`{serial.port}` is the caller's.** There is no default port. A plan for a
+  device nobody named is a command line that cannot be audited, and the failure
+  mode — flashing the wrong board — is not reversible by reading output.
+- **Two builder variables, both the package's.** `{upload.verbose}` is
+  `tools.<tool>.upload.params.<level>` for the requested level, and
+  `{upload.verify}` is `tools.<tool>.upload.verify` — declared *empty* by the
+  AVR core, so an empty value is the package's own declaration rather than an
+  invented default.
+- **Tool-scoped references.** `{cmd.path}`, `{config.path}` and `{path}` are
+  not package-wide properties: they name siblings in the tool's namespace. The
+  expansion therefore falls back to `tools.<tool>.<name>` for a reference the
+  package does not define globally (global first — the package's own
+  declaration wins), and refuses an unresolvable one by name, naming the
+  namespace it searched. Without that rule every real AVR upload refuses with
+  `{cmd.path} … defines` — the RED proof for this cell.
+
+Unlike an archive or a link image, the flash tool is handed the image *inside*
+a larger argument (`-Uflash:w:<path>.hex:i`), so the "the command must name the
+file you asked for" check is containment with path-character bounds on both
+sides, not argument equality — and it still refuses a recipe that names another
+file.
+
+The image must exist and must not be the ELF: an uploader flashes what
+`--objcopy` wrote. `--run` is the only thing that spawns, and the uploader's
+exit code is the step's verdict, with no retry — a flash that half-succeeded
+must be re-flashed deliberately.
+
 ## Open questions, answered for this cell
 
 - *User-facing surface?* `fbuild fqbn <fqbn> [--version V]
@@ -551,10 +609,10 @@ ELF32 object for *Atmel AVR 8-bit microcontroller*. The same run against
    in the caller-supplied index. Remaining: post-install hook execution and
    index discovery, both deliberately declined above.
 4. Recipe evaluation for categories the native orchestrators do not model
-   (post-link `recipe.objcopy.*`, `recipe.hooks.*`). **The expansion half and
-   the builder half are delivered** ("Follow-up 4a" and "Follow-up 4b",
-   above): a recipe becomes an `argv` for the board, the source→recipe mapping,
-   the core source list and the derived builder properties feed it, and one
-   translation unit compiles end to end against the real packages. Remaining:
-   linking (`recipe.ar.pattern`/`recipe.c.combine.pattern`), library discovery,
-   sketch preprocessing, and the decision on executing `recipe.hooks.*`.
+   (post-link `recipe.objcopy.*`, `tools.<tool>.upload.pattern`,
+   `recipe.hooks.*`). **Delivered** (follow-ups 4a-4g, above): a recipe
+   becomes an `argv` for the board; one translation unit compiles, the core
+   archive is built, objects link, the ELF converts into the package's images,
+   and an image is handed to the package's uploader — each proven end to end on
+   the real `arduino:avr@1.8.6` and `Seeeduino:mbed@2.9.3` packages. Remaining:
+   library discovery and the decision on executing `recipe.hooks.*`.

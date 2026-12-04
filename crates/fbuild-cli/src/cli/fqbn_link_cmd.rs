@@ -45,6 +45,9 @@ use fbuild_build::fqbn_link::{
 use fbuild_build::fqbn_objcopy::{
     ObjcopyOutcome, ObjcopyPlan, ObjcopyRequest, objcopy as run_objcopy_step, plan_objcopy,
 };
+use fbuild_build::fqbn_upload::{
+    UploadOutcome, UploadPlan, UploadRequest, plan_upload, upload as run_upload_step,
+};
 use fbuild_core::path::NormalizedPath;
 use serde_json::json;
 
@@ -63,6 +66,14 @@ pub struct BuildCli<'a> {
     pub core_archive: Option<&'a str>,
     /// Convert this linked `<name>.elf` into the package's firmware images.
     pub objcopy: Option<&'a str>,
+    /// Flash this firmware image through the package's own uploader.
+    pub upload: Option<&'a str>,
+    /// The port `{serial.port}` names. Required with `upload`.
+    pub port: Option<&'a str>,
+    /// Protocol selecting `upload.tool.<protocol>`.
+    pub protocol: Option<&'a str>,
+    /// Use the package's `…upload.params.verbose` level.
+    pub upload_verbose: bool,
     /// Execute the planned command instead of only printing it.
     pub run: bool,
 }
@@ -75,6 +86,8 @@ struct Steps {
     link_outcome: Option<LinkOutcome>,
     objcopy: Option<ObjcopyPlan>,
     objcopy_outcome: Option<ObjcopyOutcome>,
+    upload: Option<UploadPlan>,
+    upload_outcome: Option<UploadOutcome>,
 }
 
 impl Steps {
@@ -91,7 +104,11 @@ impl Steps {
             Some(outcome) => outcome.success(),
             None => true,
         };
-        archive_ok && link_ok && objcopy_ok
+        let upload_ok = match &self.upload_outcome {
+            Some(outcome) => outcome.success(),
+            None => true,
+        };
+        archive_ok && link_ok && objcopy_ok && upload_ok
     }
 }
 
@@ -183,6 +200,7 @@ fn plan_and_run(query: &FqbnQuery<'_>, cli: &BuildCli<'_>) -> Result<Steps, Stri
             objcopy_outcome = Some(run_objcopy_step(plan).map_err(|error| error.to_string())?);
         }
     }
+    let (upload_plan, upload_outcome) = upload_step(&data_dir, &resolved, cli, &props)?;
     Ok(Steps {
         archive: archive_plan,
         archive_outcome,
@@ -190,7 +208,42 @@ fn plan_and_run(query: &FqbnQuery<'_>, cli: &BuildCli<'_>) -> Result<Steps, Stri
         link_outcome,
         objcopy: objcopy_plan,
         objcopy_outcome,
+        upload: upload_plan,
+        upload_outcome,
     })
+}
+
+/// Plan — and, with `--run`, execute — the upload step.
+///
+/// Split out of [`plan_and_run`] because the uploader carries two decisions the
+/// other steps do not (which tool, which port) and the function is already at
+/// the clippy line bound.
+fn upload_step(
+    data_dir: &NormalizedPath,
+    resolved: &ResolvedFqbn,
+    cli: &BuildCli<'_>,
+    props: &HashMap<String, String>,
+) -> Result<(Option<UploadPlan>, Option<UploadOutcome>), String> {
+    let Some(image) = cli.upload else {
+        return Ok((None, None));
+    };
+    let plan = plan_upload(
+        data_dir.as_path(),
+        resolved,
+        &UploadRequest {
+            image: std::path::Path::new(image),
+            port: cli.port.unwrap_or_default(),
+            protocol: cli.protocol,
+            verbose: cli.upload_verbose,
+            caller_props: props,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    if !cli.run {
+        return Ok((Some(plan), None));
+    }
+    let outcome = run_upload_step(&plan).map_err(|error| error.to_string())?;
+    Ok((Some(plan), Some(outcome)))
 }
 
 /// Resolve the FQBN and parse the caller's `--prop` pairs, in one place so the
@@ -226,7 +279,35 @@ fn steps_text(raw: &str, steps: &Result<Steps, String>) -> String {
     push_archive_text(&mut out, steps);
     push_link_text(&mut out, steps);
     push_objcopy_text(&mut out, steps);
+    push_upload_text(&mut out, steps);
     out
+}
+
+fn push_upload_text(out: &mut String, steps: &Steps) {
+    let Some(plan) = &steps.upload else {
+        return;
+    };
+    push_pair(out, "upload_image", &plan.image.display_slash());
+    push_pair(out, "upload_tool", &plan.tool);
+    push_pair(out, "upload_recipe", &plan.key);
+    push_pair(out, "upload_port", &plan.port);
+    push_pair(out, "upload_command", &plan.recipe.command);
+    let Some(outcome) = &steps.upload_outcome else {
+        return;
+    };
+    push_pair(out, "upload_exit", &outcome.exit_code.to_string());
+    if !outcome.success() {
+        let detail = if outcome.stderr.trim().is_empty() {
+            outcome.stdout.trim_end()
+        } else {
+            outcome.stderr.trim_end()
+        };
+        if !detail.is_empty() {
+            out.push_str("# uploader output\n");
+            out.push_str(detail);
+            out.push('\n');
+        }
+    }
 }
 
 fn push_objcopy_text(out: &mut String, steps: &Steps) {
@@ -338,6 +419,7 @@ fn steps_json(raw: &str, steps: &Result<Steps, String>) -> String {
             "archive": steps.archive.as_ref().map(|plan| archive_json(plan, steps)),
             "link": steps.link.as_ref().map(|plan| link_json(plan, steps)),
             "objcopy": steps.objcopy.as_ref().map(|plan| objcopy_json(plan, steps)),
+            "upload": steps.upload.as_ref().map(|plan| upload_json(plan, steps)),
             "archive_link_error": serde_json::Value::Null,
         }),
         Err(reason) => json!({
@@ -345,6 +427,7 @@ fn steps_json(raw: &str, steps: &Result<Steps, String>) -> String {
             "archive": serde_json::Value::Null,
             "link": serde_json::Value::Null,
             "objcopy": serde_json::Value::Null,
+            "upload": serde_json::Value::Null,
             "archive_link_error": reason,
         }),
     };
@@ -426,6 +509,27 @@ fn objcopy_json(plan: &ObjcopyPlan, steps: &Steps) -> serde_json::Value {
             }))
             .collect::<Vec<serde_json::Value>>(),
         "outcome": steps.objcopy_outcome.as_ref().map(objcopy_outcome_json),
+    })
+}
+
+fn upload_json(plan: &UploadPlan, steps: &Steps) -> serde_json::Value {
+    json!({
+        "image": plan.image.display_slash(),
+        "tool": plan.tool,
+        "recipe": plan.key,
+        "port": plan.port,
+        "command": plan.recipe.command,
+        "argv": plan.recipe.argv,
+        "outcome": steps.upload_outcome.as_ref().map(upload_outcome_json),
+    })
+}
+
+fn upload_outcome_json(outcome: &UploadOutcome) -> serde_json::Value {
+    json!({
+        "exit_code": outcome.exit_code,
+        "success": outcome.success(),
+        "stdout": outcome.stdout,
+        "stderr": outcome.stderr,
     })
 }
 

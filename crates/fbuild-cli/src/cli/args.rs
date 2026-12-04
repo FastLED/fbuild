@@ -861,6 +861,26 @@ pub enum Commands {
         /// invocation work.
         #[arg(long, value_name = "FILE", conflicts_with = "compile")]
         objcopy: Option<String>,
+        /// Flash an image through the package's own uploader: expands
+        /// `tools.<tool>.upload.pattern`, where `<tool>` is the board's
+        /// `upload.tool[.<protocol>]`. The image is the file `--objcopy`
+        /// wrote (`.hex`, `.bin`), never the ELF, and it must exist.
+        /// `--run` spawns the uploader — and with no `--run` the command is
+        /// only printed, because flashing is the one step that cannot be
+        /// undone by reading its output.
+        #[arg(long, value_name = "FILE", conflicts_with = "compile")]
+        upload: Option<String>,
+        /// The port (or network address) the uploader is given as
+        /// `{serial.port}`; required with --upload, never defaulted
+        #[arg(long, value_name = "PORT", requires = "upload")]
+        port: Option<String>,
+        /// Protocol selecting `upload.tool.<protocol>` (`serial`, `network`,
+        /// …); without it `upload.tool.default` is used
+        #[arg(long, value_name = "PROTOCOL", requires = "upload")]
+        protocol: Option<String>,
+        /// Use `tools.<tool>.upload.params.verbose` instead of `…quiet`
+        #[arg(long, requires = "upload")]
+        upload_verbose: bool,
         /// Extra include directory for --compile; repeatable
         #[arg(long = "include", value_name = "DIR")]
         include: Vec<String>,

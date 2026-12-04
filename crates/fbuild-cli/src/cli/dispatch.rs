@@ -715,6 +715,10 @@ pub async fn async_main() {
             link,
             core_archive,
             objcopy,
+            upload,
+            port,
+            protocol,
+            upload_verbose,
             include,
             run,
             sources,
@@ -741,7 +745,7 @@ pub async fn async_main() {
             if sources {
                 std::process::exit(run_fqbn_sources(&query));
             }
-            if archive.is_some() || link.is_some() || objcopy.is_some() {
+            if archive.is_some() || link.is_some() || objcopy.is_some() || upload.is_some() {
                 // Only the archiving and linking steps consume objects; the
                 // objcopy step reads the ELF the link wrote.
                 if (archive.is_some() || link.is_some()) && object.is_empty() {
@@ -761,13 +765,17 @@ pub async fn async_main() {
                     link: link.as_deref(),
                     core_archive: core_archive.as_deref(),
                     objcopy: objcopy.as_deref(),
+                    upload: upload.as_deref(),
+                    port: port.as_deref(),
+                    protocol: protocol.as_deref(),
+                    upload_verbose,
                     run,
                 };
                 std::process::exit(run_fqbn_steps(&query, &cli));
             }
             if run && compile.is_none() {
                 eprintln!(
-                    "fqbn: --run needs a step to run (--compile, --archive, --link or --objcopy)"
+                    "fqbn: --run needs a step to run (--compile, --archive, --link, --objcopy or --upload)"
                 );
                 std::process::exit(2);
             }
