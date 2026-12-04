@@ -374,7 +374,7 @@ not reset, closed or flashed.
 | `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
-| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--compile <file> --object <file> [--run] [--include <dir>]] [--archive <core.a> --object <obj>...] [--link <name>.elf --object <obj>... [--core-archive <core.a>]] [--objcopy <name>.elf] [--upload <image> --port <port> [--protocol <p>] [--upload-verbose]] [--run]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, compiling one translation unit, building the core archive, or linking an executable through the package's own recipes. See [`fbuild fqbn`](#fbuild-fqbn) below. |
+| `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--sketch <file> [--library-root <dir>]] [--compile <file> --object <file> [--run] [--include <dir>]] [--archive <core.a> --object <obj>...] [--link <name>.elf --object <obj>... [--core-archive <core.a>]] [--objcopy <name>.elf] [--upload <image> --port <port> [--protocol <p>] [--upload-verbose]] [--sketch <dir>/<name>.ino --build <DIR>] [--run]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, discovering the sketch's libraries, compiling one translation unit, building the core archive, linking an executable, converting the ELF into the package's firmware images — or running the whole build. See [`fbuild fqbn`](#fbuild-fqbn) below. |
 | `fbuild libraries [project_dir] [-e <env>]` | Open the daemon-served, read-only Library Manager web page for this project/environment's declared `lib_deps`. See [`fbuild libraries`](#fbuild-libraries) below. |
 | `fbuild clang-tidy` | Run clang-tidy against project sources. |
 | `fbuild iwyu` | Run include-what-you-use analysis. |
@@ -939,8 +939,34 @@ It prints `upload_image`, `upload_tool`, `upload_recipe`, `upload_port`,
 `upload_command`, then `upload_exit` (with `--run`). Nothing is retried: a
 flash that half-succeeded must be re-flashed deliberately.
 
-Library discovery, `recipe.hooks.*` and `fbuild build --fqbn` remain the open
-cells.
+### `fqbn --sketch`, `--library-root` and `--build`
+
+```bash
+# which libraries does the sketch include? (library.properties / folder / file)
+fbuild fqbn arduino:avr:uno --sketch Blink/Blink.ino --library-root ./libs
+
+# the whole vendor build: core -> core.a -> libraries -> sketch -> link -> images
+fbuild fqbn arduino:avr:uno --sketch Blink/Blink.ino --build ./out \
+  --prop runtime.ide.version=10607
+```
+
+`--sketch` starts library discovery from the sketch's primary tab
+(`<dir>/<name>.ino`). Each library is reported with its compilable sources;
+a header the core or the variant provides is never reported as unresolved,
+and a `--compile` of the sketch gains the selected libraries' include
+directories. `--library-root` adds a search root after the package's own
+`libraries/` and the Arduino data directory's `libraries/`.
+
+`--build` runs the stages in the package's order and stops at the first
+failing one, naming it (`core compile`, `core archive`, `link`, `objcopy`,
+`hook`). Objects mirror their sources under `<DIR>` (`core/`,
+`libraries/<name>/`, `sketch/`) while every expanded recipe still sees the one
+build root. Unlike the single-step flags, `--build` **runs by default** — the
+firmware is the point — and `--json` renders the same report as one document.
+A hook stage the driver does not run is refused by key rather than skipped.
+
+What is left of the original design questions is a naming decision, not a
+capability: whether `fbuild build` should also accept an additive `--fqbn`.
 
 
 ## Batch And CI Commands
