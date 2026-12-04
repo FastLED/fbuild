@@ -903,6 +903,20 @@ pub enum Commands {
         /// library but not silently shadow one
         #[arg(long = "library-root", value_name = "DIR")]
         library_root: Vec<String>,
+        /// Build the --sketch end to end from this FQBN into DIR (`build.path`):
+        /// compile the core and archive it, discover and compile the libraries
+        /// the sketch includes, preprocess and compile the sketch, link the ELF
+        /// and write the package's firmware images — each stage through the
+        /// package's own recipe, stopping at the first failure and naming it.
+        /// Unlike the single-step flags this one runs by default; `--json`
+        /// renders the same report as one document.
+        #[arg(
+            long,
+            value_name = "DIR",
+            requires = "sketch",
+            conflicts_with_all = ["compile", "archive", "link", "objcopy", "upload", "sources", "install"]
+        )]
+        build: Option<String>,
     },
     /// Diagnostic: drive the LDF-style library-selection resolver and print
     /// the selected library set. Useful for debugging FastLED/fbuild#202 /

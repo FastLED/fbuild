@@ -248,7 +248,7 @@ fn upload_step(
 
 /// Resolve the FQBN and parse the caller's `--prop` pairs, in one place so the
 /// two steps cannot drift on how a property list is read.
-fn resolve_with_props(
+pub(crate) fn resolve_with_props(
     query: &FqbnQuery<'_>,
 ) -> Result<(NormalizedPath, ResolvedFqbn, HashMap<String, String>), String> {
     let fqbn = Fqbn::parse(query.raw).map_err(|error| error.to_string())?;

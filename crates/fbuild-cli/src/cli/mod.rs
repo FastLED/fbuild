@@ -31,6 +31,7 @@ pub mod deploy;
 pub mod device;
 pub mod dispatch;
 pub mod doctor;
+pub mod fqbn_build_cmd;
 pub mod fqbn_cmd;
 pub mod fqbn_link_cmd;
 pub mod graph_cmd;

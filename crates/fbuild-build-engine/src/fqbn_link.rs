@@ -178,10 +178,36 @@ impl LinkOutcome {
 }
 
 /// Plan the core archive: one `recipe.ar.pattern` expansion per object.
+///
+/// Every object must already exist: a single `--archive` invocation consumes
+/// objects a previous `--compile` wrote, and archiving an absent file would
+/// silently produce an archive with fewer members than the caller named.
+/// [`plan_archive_pending`] is the form a build driver uses, where the objects
+/// are this plan's own outputs.
 pub fn plan_archive(
     data_dir: &Path,
     resolved: &ResolvedFqbn,
     request: &ArchiveRequest<'_>,
+) -> Result<ArchivePlan> {
+    plan_archive_for(data_dir, resolved, request, false)
+}
+
+/// [`plan_archive`] for objects the plan itself produces (see
+/// [`crate::fqbn_build`]): they are not compiled yet, so their absence is not
+/// a mistake.
+pub fn plan_archive_pending(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    request: &ArchiveRequest<'_>,
+) -> Result<ArchivePlan> {
+    plan_archive_for(data_dir, resolved, request, true)
+}
+
+fn plan_archive_for(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    request: &ArchiveRequest<'_>,
+    pending: bool,
 ) -> Result<ArchivePlan> {
     let archive = NormalizedPath::new(request.archive);
     if request.objects.is_empty() {
@@ -192,7 +218,7 @@ pub fn plan_archive(
     }
     let mut invocations: Vec<ArchiveInvocation> = Vec::with_capacity(request.objects.len());
     for object in request.objects {
-        let object = checked_object(resolved, object)?;
+        let object = checked_object(resolved, object, pending)?;
         if object.as_path() == archive.as_path() {
             return Err(config_error(format!(
                 "FQBN `{}`: archive {} cannot also be one of its objects",
@@ -215,10 +241,32 @@ pub fn plan_archive(
 }
 
 /// Plan the executable: one `recipe.c.combine.pattern` expansion.
+///
+/// Every object must already exist; [`plan_link_pending`] is the build
+/// driver's form, where the objects are compiled by the same plan.
 pub fn plan_link(
     data_dir: &Path,
     resolved: &ResolvedFqbn,
     request: &LinkRequest<'_>,
+) -> Result<LinkPlan> {
+    plan_link_for(data_dir, resolved, request, false)
+}
+
+/// [`plan_link`] for objects the plan itself produces (see
+/// [`crate::fqbn_build`]).
+pub fn plan_link_pending(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    request: &LinkRequest<'_>,
+) -> Result<LinkPlan> {
+    plan_link_for(data_dir, resolved, request, true)
+}
+
+fn plan_link_for(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    request: &LinkRequest<'_>,
+    pending: bool,
 ) -> Result<LinkPlan> {
     let output = NormalizedPath::new(request.output);
     require_elf(resolved, &output)?;
@@ -230,7 +278,7 @@ pub fn plan_link(
     }
     let mut objects: Vec<NormalizedPath> = Vec::with_capacity(request.objects.len());
     for object in request.objects {
-        let object = checked_object(resolved, object)?;
+        let object = checked_object(resolved, object, pending)?;
         if object.as_path() == output.as_path() {
             return Err(config_error(format!(
                 "FQBN `{}`: output {} cannot also be one of its objects",
@@ -519,9 +567,9 @@ fn require_elf(resolved: &ResolvedFqbn, output: &NormalizedPath) -> Result<()> {
     )))
 }
 
-fn checked_object(resolved: &ResolvedFqbn, object: &Path) -> Result<NormalizedPath> {
+fn checked_object(resolved: &ResolvedFqbn, object: &Path, pending: bool) -> Result<NormalizedPath> {
     let object = NormalizedPath::new(object);
-    if !object.as_path().is_file() {
+    if !pending && !object.as_path().is_file() {
         return Err(config_error(format!(
             "FQBN `{}`: object {} does not exist; compile it first (`fbuild fqbn <FQBN> \
              --compile <src> --object <obj> --run`)",
