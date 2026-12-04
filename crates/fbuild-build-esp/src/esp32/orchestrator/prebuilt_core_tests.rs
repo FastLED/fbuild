@@ -704,16 +704,6 @@ fn assert_same_archive(fresh: &[u8], reused: &[u8]) {
     );
 }
 
-/// The **framework archive** is what a build links, so the served and the
-/// from-source arm must agree on its bytes — not merely on the entry names
-/// (#2192 rule: assert `reused == fresh`). Hydration copies the publisher's
-/// object verbatim to this host's own object path and both arms hand the
-/// archiver the same member list in the same order, so the archive must be
-/// identical from two different build directories. Header fields the host
-/// archiver stamps from member metadata are masked (#2247: `macos-15-intel`'s
-/// `ar` ignores the deterministic `D` modifier, so the two arms stamp
-/// different mtimes).
-
 /// A 60-byte member header in the GNU layout. `name` is supplied already
 /// encoded (BSD inline long names start `#1/<len>`).
 fn header(name: &str, mtime: &str, size: usize) -> Vec<u8> {
@@ -778,6 +768,15 @@ fn only_the_archiver_stamped_fields_are_ignored() {
     );
 }
 
+/// The **framework archive** is what a build links, so the served and the
+/// from-source arm must agree on its bytes — not merely on the entry names
+/// (#2192 rule: assert `reused == fresh`). Hydration copies the publisher's
+/// object verbatim to this host's own object path and both arms hand the
+/// archiver the same member list in the same order, so the archive must be
+/// identical from two different build directories. Header fields the host
+/// archiver stamps from member metadata are masked (#2247: `macos-15-intel`'s
+/// `ar` ignores the deterministic `D` modifier, so the two arms stamp
+/// different mtimes).
 #[tokio::test]
 async fn a_served_tree_and_a_source_build_archive_to_identical_bytes() {
     use fbuild_packages_fetch::prebuilt::{
