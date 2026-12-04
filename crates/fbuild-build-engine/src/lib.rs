@@ -27,6 +27,7 @@ pub mod fqbn;
 pub mod fqbn_compile;
 pub mod fqbn_install;
 pub mod fqbn_link;
+pub mod fqbn_objcopy;
 pub mod fqbn_recipe;
 pub mod fqbn_toolchain;
 pub mod framework_core_cache;

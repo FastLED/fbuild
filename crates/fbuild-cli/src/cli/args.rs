@@ -852,6 +852,15 @@ pub enum Commands {
         /// silently rebuilds the archive it is linking.
         #[arg(long, value_name = "FILE", requires = "link")]
         core_archive: Option<String>,
+        /// Convert the linked `<name>.elf` into the package's firmware images
+        /// through every non-empty `recipe.objcopy.<ext>.pattern` (the AVR core
+        /// writes `.hex` and `.eep`; the Seeeduino `mbed` core writes `.bin`).
+        /// The steps run in name order, so a `.zip` step that packages the
+        /// `.hex` sees the file an earlier step wrote. The ELF only has to
+        /// exist when the step runs, so `--link` and `--objcopy` in one
+        /// invocation work.
+        #[arg(long, value_name = "FILE", conflicts_with = "compile")]
+        objcopy: Option<String>,
         /// Extra include directory for --compile; repeatable
         #[arg(long = "include", value_name = "DIR")]
         include: Vec<String>,
