@@ -330,6 +330,24 @@ pub fn plan_unit(
     resolved: &ResolvedFqbn,
     request: &UnitRequest<'_>,
 ) -> Result<CompileUnit> {
+    plan_unit_in(data_dir, resolved, request, None)
+}
+
+/// [`plan_unit`], with an explicit `build.path` for a build that spreads its
+/// objects over subdirectories.
+///
+/// A single-unit plan infers `build.path` from the object's directory, which is
+/// right when one object is the whole build. In a full build the objects live
+/// under `core/`, `libraries/<name>/` and `sketch/`, yet every recipe in the
+/// package must still see the one build root — Arduino's builder passes
+/// `build.path` explicitly for exactly that reason. Passing `None` keeps the
+/// inferred behaviour, so no caller of [`plan_unit`] changes.
+pub fn plan_unit_in(
+    data_dir: &Path,
+    resolved: &ResolvedFqbn,
+    request: &UnitRequest<'_>,
+    build_path: Option<&Path>,
+) -> Result<CompileUnit> {
     let source = NormalizedPath::new(request.source);
     if !request.source.is_file() {
         return Err(config_error(format!(
@@ -349,7 +367,7 @@ pub fn plan_unit(
         )));
     }
     if is_sketch_source(request.source) {
-        return plan_sketch_unit(data_dir, resolved, request);
+        return plan_sketch_unit(data_dir, resolved, request, build_path);
     }
     let key = recipe_key_for_source(request.source)?;
     let include_dirs = include_dirs(resolved, &source, request.extra_includes)?;
@@ -358,6 +376,7 @@ pub fn plan_unit(
         &source,
         &object,
         &include_dirs,
+        build_path,
         request.caller_props,
     )?;
     let recipe = expand_recipe(data_dir, resolved, key, &props)?;
@@ -390,6 +409,7 @@ fn plan_sketch_unit(
     data_dir: &Path,
     resolved: &ResolvedFqbn,
     request: &UnitRequest<'_>,
+    build_path_override: Option<&Path>,
 ) -> Result<CompileUnit> {
     let sketch_dir = NormalizedPath::new(request.source.parent().ok_or_else(|| {
         config_error(format!(
@@ -399,19 +419,27 @@ fn plan_sketch_unit(
         ))
     })?);
     let object = NormalizedPath::new(request.object);
-    let build_path = object
-        .as_path()
-        .parent()
-        .map(NormalizedPath::new)
-        .ok_or_else(|| {
-            config_error(format!(
-                "FQBN `{}`: object {} has no parent directory, so there is no `build.path` \
-                 for the generated sketch",
-                resolved.fqbn,
-                object.display_slash()
-            ))
-        })?;
-    let generated_dir = build_path.join(SKETCH_BUILD_SUBDIR);
+    // The generated tab lives under the **build root**, not under the object's
+    // own directory: in a full build the object sits in `build/sketch/`, and
+    // appending `sketch/` to that would nest it one level deeper than Arduino
+    // puts it. The object's directory is the build root only for a lone
+    // single-unit plan, which is why it is the fallback.
+    let build_root = match build_path_override {
+        Some(root) => NormalizedPath::new(root),
+        None => object
+            .as_path()
+            .parent()
+            .map(NormalizedPath::new)
+            .ok_or_else(|| {
+                config_error(format!(
+                    "FQBN `{}`: object {} has no parent directory, so there is no `build.path` \
+                     for the generated sketch",
+                    resolved.fqbn,
+                    object.display_slash()
+                ))
+            })?,
+    };
+    let generated_dir = build_root.join(SKETCH_BUILD_SUBDIR);
 
     let core = core_dir(resolved)?;
     let variant = variant_dir(resolved)?;
@@ -466,6 +494,7 @@ fn plan_sketch_unit(
         &generated,
         &object,
         &include_dirs,
+        build_path_override,
         request.caller_props,
     )?;
     let recipe = expand_recipe(data_dir, resolved, RECIPE_CPP, &props)?;
@@ -536,6 +565,7 @@ fn builder_props(
     source: &NormalizedPath,
     object: &NormalizedPath,
     include_dirs: &[NormalizedPath],
+    build_path: Option<&Path>,
     caller: &HashMap<String, String>,
 ) -> Result<HashMap<String, String>> {
     let mut props: HashMap<String, String> = HashMap::new();
@@ -548,7 +578,12 @@ fn builder_props(
     if let Some(variant) = variant_dir(resolved)? {
         props.insert("build.variant.path".to_string(), variant.display_slash());
     }
-    if let Some(parent) = object.as_path().parent() {
+    if let Some(root) = build_path {
+        props.insert(
+            "build.path".to_string(),
+            NormalizedPath::new(root).display_slash(),
+        );
+    } else if let Some(parent) = object.as_path().parent() {
         props.insert(
             "build.path".to_string(),
             NormalizedPath::new(parent).display_slash(),
@@ -576,7 +611,7 @@ fn builder_props(
 /// Quoting is the recipe grammar's, not the shell's (see
 /// [`crate::fqbn_recipe::split_command`]): a directory with a space survives as
 /// one argument, and a Windows path keeps its backslashes.
-fn includes_argument(dirs: &[NormalizedPath]) -> String {
+pub(crate) fn includes_argument(dirs: &[NormalizedPath]) -> String {
     dirs.iter()
         .map(|dir| format!("-I\"{}\"", dir.display_slash()))
         .collect::<Vec<String>>()

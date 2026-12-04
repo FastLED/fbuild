@@ -23,6 +23,7 @@ use super::debug::run_debug;
 use super::deploy::{run_deploy, run_monitor, run_test_emu};
 use super::device::run_device;
 use super::doctor::run_doctor;
+use super::fqbn_build_cmd::{BuildRunCli, run as run_fqbn_build};
 use super::fqbn_cmd::{
     CompileQuery, FqbnInstall, FqbnQuery, run as run_fqbn, run_install as run_fqbn_install,
     run_sources as run_fqbn_sources,
@@ -724,6 +725,7 @@ pub async fn async_main() {
             sources,
             sketch,
             library_root,
+            build,
         }) => {
             if install {
                 let index = package_index.as_deref().unwrap_or_default();
@@ -748,6 +750,9 @@ pub async fn async_main() {
             };
             if sources {
                 std::process::exit(run_fqbn_sources(&query));
+            }
+            if let Some(build_dir) = build.as_deref() {
+                std::process::exit(run_fqbn_build(&query, &BuildRunCli { build_dir }));
             }
             if archive.is_some() || link.is_some() || objcopy.is_some() || upload.is_some() {
                 // Only the archiving and linking steps consume objects; the
