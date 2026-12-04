@@ -13,7 +13,7 @@ use std::path::Path;
 use fbuild_core::path::NormalizedPath;
 use tempfile::TempDir;
 
-use super::{ArchiveRequest, LinkRequest, archive, link, plan_archive, plan_link};
+use super::{ArchiveRequest, LinkPlan, LinkRequest, archive, link, plan_archive, plan_link};
 use crate::fqbn::{Fqbn, ResolvedFqbn, resolve};
 
 /// A temporary Arduino data dir holding the AVR core and its toolchain.
@@ -31,6 +31,7 @@ impl Fixture {
         fixture.core_file("wiring.c", "int fbuild_fixture_wiring;\n");
         fixture.core_file("main.cpp", "int main() { return 0; }\n");
         fixture.variant_file("standard/pins_arduino.h", "#pragma once\n");
+        fixture.variant_file("standard/linker_script.ld", LINKER_SCRIPT);
         fixture
     }
 
@@ -133,6 +134,7 @@ uno.build.f_cpu=16000000L
 uno.build.board=AVR_UNO
 uno.build.core=arduino
 uno.build.variant=standard
+uno.build.ldscript=linker_script.ld
 coreless.name=Board Without A Core
 coreless.build.mcu=atmega328p
 coreless.build.f_cpu=16000000L
@@ -156,6 +158,32 @@ compiler.ldflags=
 build.extra_flags=
 recipe.ar.pattern=\"{compiler.path}{compiler.ar.cmd}\" {compiler.ar.flags} {compiler.ar.extra_flags} \"{archive_file_path}\" \"{object_file}\"
 recipe.c.combine.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" {compiler.c.elf.flags} -mmcu={build.mcu} -DF_CPU={build.f_cpu} -DARDUINO={runtime.ide.version} -DARDUINO_{build.board} -DARDUINO_ARCH_{build.arch} {compiler.c.elf.extra_flags} {build.extra_flags} {compiler.ldflags} -o \"{build.path}/{build.project_name}.elf\" {object_files} \"{archive_file_path}\" \"-L{build.path}\" -lm {compiler.c.elf.libs}
+";
+
+/// The linker script the fixture variant ships, unprocessed, exactly as a
+/// package keeps it (`mbed` links a preprocessed copy in `build.path`).
+const LINKER_SCRIPT: &str =
+    "#define FLASH_ORIGIN 0x00000000\nMEMORY { FLASH : ORIGIN = FLASH_ORIGIN }\n";
+
+/// The `Seeeduino:mbed@2.9.3` shape: a `recipe.hooks.linking.prelink.1`
+/// recipe composes `{build.path}/{build.ldscript}` from the variant copy, and
+/// the combine recipe links that composed file.
+const MBED_STYLE_PLATFORM: &str = "\
+name=Arduino mbed-enabled Boards
+version=2.9.3
+compiler.path={runtime.tools.avr-gcc.path}/bin/
+compiler.ar.cmd=avr-ar
+compiler.ar.flags=rcs
+compiler.ar.extra_flags=
+compiler.c.elf.cmd=avr-gcc
+compiler.c.elf.flags=-Wl,--gc-sections
+compiler.c.elf.extra_flags=
+compiler.c.elf.libs=
+compiler.ldflags=
+build.extra_flags=
+recipe.ar.pattern=\"{compiler.path}{compiler.ar.cmd}\" {compiler.ar.flags} {compiler.ar.extra_flags} \"{archive_file_path}\" \"{object_file}\"
+recipe.hooks.linking.prelink.1.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" -E -P -x c \"{build.variant.path}/{build.ldscript}\" -o \"{build.path}/{build.ldscript}\"
+recipe.c.combine.pattern=\"{compiler.path}{compiler.c.elf.cmd}\" {compiler.c.elf.flags} \"-T{build.path}/{build.ldscript}\" --specs=nosys.specs -o \"{build.path}/{build.project_name}.elf\" {object_files} \"{archive_file_path}\" -L{build.path} {compiler.c.elf.libs}
 ";
 
 /// The one property no package can define: the Arduino IDE's version.
@@ -652,4 +680,117 @@ fn linking_an_unspawnable_command_reports_the_program() {
     )
     .expect("plan");
     assert!(link(&plan).is_err(), "a zero-byte linker must not run");
+}
+
+/// A link planned against the mbed-shaped package, with the core archive
+/// present so `{archive_file_path}` also expands.
+fn mbed_link_plan(fixture: &Fixture) -> (NormalizedPath, LinkPlan) {
+    fixture.rewrite_platform(MBED_STYLE_PLATFORM);
+    let build = fixture.build_dir();
+    let inputs = vec![build.join("Blink.cpp.o")];
+    let archive_path = build.join("core.a");
+    fs::write(archive_path.as_path(), "ARCHIVE\n").expect("archive");
+    let output = build.join("Blink.elf");
+    let plan = plan_link(
+        fixture.path(),
+        &fixture.resolved(),
+        &LinkRequest {
+            output: output.as_path(),
+            objects: &objects(&inputs),
+            archive: Some(archive_path.as_path()),
+            caller_props: &caller_props(),
+        },
+    )
+    .expect("plan");
+    (build, plan)
+}
+
+#[test]
+fn prelink_hooks_are_planned_in_numeric_order_and_name_the_composed_script() {
+    let fixture = Fixture::new();
+    // A lexical sort would run `prelink.10` before `prelink.2`; Arduino runs
+    // them numerically, so the plan must too.
+    fixture.rewrite_platform(&format!(
+        "{MBED_STYLE_PLATFORM}recipe.hooks.linking.prelink.2.pattern=\"{{compiler.path}}{{compiler.c.elf.cmd}}\" -E -P hook-two\n\
+         recipe.hooks.linking.prelink.10.pattern=\"{{compiler.path}}{{compiler.c.elf.cmd}}\" -E -P hook-ten\n"
+    ));
+    let build = fixture.build_dir();
+    let inputs = vec![build.join("Blink.cpp.o")];
+    let archive_path = build.join("core.a");
+    fs::write(archive_path.as_path(), "ARCHIVE\n").expect("archive");
+    let plan = plan_link(
+        fixture.path(),
+        &fixture.resolved(),
+        &LinkRequest {
+            output: build.join("Blink.elf").as_path(),
+            objects: &objects(&inputs),
+            archive: Some(archive_path.as_path()),
+            caller_props: &caller_props(),
+        },
+    )
+    .expect("plan");
+    let keys: Vec<&str> = plan.hooks.iter().map(|hook| hook.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            "recipe.hooks.linking.prelink.1.pattern",
+            "recipe.hooks.linking.prelink.2.pattern",
+            "recipe.hooks.linking.prelink.10.pattern",
+        ],
+        "{keys:?}"
+    );
+    // The first hook composes the file the combine recipe then links.
+    let hook = &plan.hooks[0];
+    assert!(
+        hook.argv
+            .contains(&build.join("linker_script.ld").display_slash()),
+        "{:?}",
+        hook.argv
+    );
+    assert!(
+        plan.recipe.argv.contains(&format!(
+            "-T{}",
+            build.join("linker_script.ld").display_slash()
+        )),
+        "{:?}",
+        plan.recipe.argv
+    );
+}
+
+#[test]
+fn a_package_without_prelink_hooks_plans_none() {
+    let fixture = Fixture::new();
+    let build = fixture.build_dir();
+    let inputs = vec![build.join("Blink.cpp.o")];
+    let archive_path = build.join("core.a");
+    fs::write(archive_path.as_path(), "ARCHIVE\n").expect("archive");
+    let plan = plan_link(
+        fixture.path(),
+        &fixture.resolved(),
+        &LinkRequest {
+            output: build.join("Blink.elf").as_path(),
+            objects: &objects(&inputs),
+            archive: Some(archive_path.as_path()),
+            caller_props: &caller_props(),
+        },
+    )
+    .expect("plan");
+    assert!(plan.hooks.is_empty(), "{:?}", plan.hooks);
+}
+
+#[test]
+fn a_prelink_hook_runs_before_the_linker_and_blocks_it_when_it_cannot_run() {
+    let fixture = Fixture::new();
+    let (_build, plan) = mbed_link_plan(&fixture);
+    assert_eq!(plan.hooks.len(), 1, "{:?}", plan.hooks);
+    // Both the hook and the linker are zero-byte tools here. The failure must
+    // name the HOOK, which proves the hook is attempted first — and that the
+    // linker never becomes the failing step.
+    let error = link(&plan)
+        .expect_err("a zero-byte pre-link tool must not run")
+        .to_string();
+    assert!(
+        error.contains("pre-link hook `recipe.hooks.linking.prelink.1.pattern`"),
+        "{error}"
+    );
 }

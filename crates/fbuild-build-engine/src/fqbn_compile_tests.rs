@@ -227,6 +227,37 @@ fn core_sources_are_recursive_and_sorted() {
 }
 
 #[test]
+fn the_variant_folder_sources_join_the_core_but_not_its_subdirectories() {
+    let fixture = Fixture::new();
+    fixture.variant_file("standard/variant.cpp", "int fbuild_fixture_variant;\n");
+    fixture.variant_file(
+        "standard/nested/ignored.cpp",
+        "int fbuild_fixture_ignored;\n",
+    );
+    let sources: Vec<String> = core_sources(&fixture.resolved())
+        .expect("core sources")
+        .iter()
+        .map(NormalizedPath::display_slash)
+        .collect();
+    // `variant.cpp` is where a real variant defines its pin tables; without it
+    // the archive links clean and the ELF fails on `g_APinDescription`.
+    assert!(
+        sources
+            .iter()
+            .any(|path| path.ends_with("variants/standard/variant.cpp")),
+        "{sources:?}"
+    );
+    // Arduino does not descend into a variant's subdirectories, so neither do we.
+    assert!(
+        !sources
+            .iter()
+            .any(|path| path.contains("nested/ignored.cpp")),
+        "{sources:?}"
+    );
+    assert_eq!(sources.len(), 5, "{sources:?}");
+}
+
+#[test]
 fn an_empty_core_library_is_refused() {
     let fixture = Fixture::new();
     let core = fixture

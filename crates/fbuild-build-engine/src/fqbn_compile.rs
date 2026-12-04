@@ -196,10 +196,20 @@ pub fn is_sketch_source(source: &Path) -> bool {
 /// Arduino compiles the whole core recursively (`cores/<build.core>`), so this
 /// walks it: a vendor core that keeps a helper in a subdirectory is not
 /// silently short a translation unit.
+///
+/// The board's **variant** directory is part of the same archive and is
+/// compiled too, but only its own files: a variant ships `variant.cpp` (the
+/// pin tables, `PINCOUNT_fn`, the serial-number hook) and Arduino does not
+/// descend into its subdirectories. Leaving it out compiles and archives
+/// cleanly and then fails at link time with `undefined reference to
+/// g_APinDescription`.
 pub fn core_sources(resolved: &ResolvedFqbn) -> Result<Vec<NormalizedPath>> {
     let root = core_dir(resolved)?;
     let mut found: Vec<NormalizedPath> = Vec::new();
     collect_sources(&root, &mut found)?;
+    if let Some(variant) = variant_dir(resolved)? {
+        collect_top_level_sources(&variant, &mut found)?;
+    }
     found.sort_by(|left, right| left.as_path().cmp(right.as_path()));
     if found.is_empty() {
         return Err(config_error(format!(
@@ -230,6 +240,32 @@ fn collect_sources(dir: &NormalizedPath, found: &mut Vec<NormalizedPath>) -> Res
             collect_sources(&path, found)?;
         } else if recipe_key_for_source(entry.path().as_path()).is_ok() {
             found.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// The compilable files directly inside `dir` — a variant folder's own sources.
+fn collect_top_level_sources(dir: &NormalizedPath, found: &mut Vec<NormalizedPath>) -> Result<()> {
+    let entries = std::fs::read_dir(dir.as_path()).map_err(|error| {
+        config_error(format!(
+            "FQBN variant directory {} cannot be read: {error}",
+            dir.display_slash()
+        ))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            config_error(format!(
+                "FQBN variant directory {} cannot be read: {error}",
+                dir.display_slash()
+            ))
+        })?;
+        let path = entry.path();
+        if path.is_dir() {
+            continue;
+        }
+        if recipe_key_for_source(path.as_path()).is_ok() {
+            found.push(NormalizedPath::new(path));
         }
     }
     Ok(())
