@@ -714,6 +714,7 @@ pub async fn async_main() {
             archive,
             link,
             core_archive,
+            objcopy,
             include,
             run,
             sources,
@@ -740,8 +741,10 @@ pub async fn async_main() {
             if sources {
                 std::process::exit(run_fqbn_sources(&query));
             }
-            if archive.is_some() || link.is_some() {
-                if object.is_empty() {
+            if archive.is_some() || link.is_some() || objcopy.is_some() {
+                // Only the archiving and linking steps consume objects; the
+                // objcopy step reads the ELF the link wrote.
+                if (archive.is_some() || link.is_some()) && object.is_empty() {
                     eprintln!(
                         "fqbn: {} needs at least one --object (the files to archive or link)",
                         if link.is_some() {
@@ -757,12 +760,15 @@ pub async fn async_main() {
                     archive: archive.as_deref(),
                     link: link.as_deref(),
                     core_archive: core_archive.as_deref(),
+                    objcopy: objcopy.as_deref(),
                     run,
                 };
                 std::process::exit(run_fqbn_steps(&query, &cli));
             }
             if run && compile.is_none() {
-                eprintln!("fqbn: --run needs a step to run (--compile, --archive or --link)");
+                eprintln!(
+                    "fqbn: --run needs a step to run (--compile, --archive, --link or --objcopy)"
+                );
                 std::process::exit(2);
             }
             if compile.is_some() && object.len() > 1 {

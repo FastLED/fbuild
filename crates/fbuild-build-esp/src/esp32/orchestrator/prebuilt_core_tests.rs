@@ -565,9 +565,10 @@ async fn archive(ar: &str, objects: &[NormalizedPath], output: &Path) {
     .unwrap();
 }
 
-/// One member of a GNU archive, header fields included: two deterministic
-/// archives of the same objects must agree on all of them, not just on the
-/// payload bytes.
+/// One member of an archive, payload included. `name`, `mode` and `body` are
+/// what the two arms must agree on. `uid`, `gid` and `mtime` are stamped by
+/// the host archiver from the member file's own metadata — not produced by
+/// either arm — so they are compared separately (see `assert_same_archive`).
 #[derive(Debug, PartialEq, Eq)]
 struct Member {
     name: String,
@@ -578,8 +579,25 @@ struct Member {
     body: Vec<u8>,
 }
 
-/// Parse a GNU archive's members. The symbol index (`/`) is skipped: it is
-/// derived from the members, so comparing it would only restate them.
+impl Member {
+    /// The same member with the archiver-stamped fields blanked, so a stamped
+    /// difference cannot hide a payload difference in the failure diff.
+    fn without_stamps(mut self) -> Member {
+        self.uid = "<stamped>".to_string();
+        self.gid = "<stamped>".to_string();
+        self.mtime = "<stamped>".to_string();
+        self
+    }
+}
+
+/// Parse an archive's members, GNU or BSD. The symbol index (`/`, or BSD's
+/// `__.SYMDEF`) is kept: it is the archiver's own view of the members and a
+/// divergence there is worth seeing.
+///
+/// BSD `ar` writes a name longer than 16 bytes inline: the header holds
+/// `#1/<len>` and the real name is the first `<len>` bytes of the member body,
+/// with the payload after it. Without this decode every BSD member is named
+/// `#1/20` and the name comparison is vacuous.
 fn members(archive: &[u8]) -> Vec<Member> {
     let text = |range: std::ops::Range<usize>| {
         String::from_utf8_lossy(archive.get(range).unwrap_or_default())
@@ -593,11 +611,24 @@ fn members(archive: &[u8]) -> Vec<Member> {
         if archive.get(offset + 58..offset + 60) != Some(b"`\n".as_slice()) {
             break;
         }
-        let name = text(offset..offset + 16).trim_end_matches('/').to_string();
+        let mut name = text(offset..offset + 16).trim_end_matches('/').to_string();
         let size: usize = text(offset + 48..offset + 58).parse().unwrap_or(0);
         let body = offset + 60;
         if body + size > archive.len() {
             break;
+        }
+        let mut payload = body;
+        if let Some(length) = name
+            .strip_prefix("#1/")
+            .and_then(|length| length.parse::<usize>().ok())
+        {
+            if length > size {
+                break;
+            }
+            name = String::from_utf8_lossy(archive.get(body..body + length).unwrap_or_default())
+                .trim_end_matches('\0')
+                .to_string();
+            payload = body + length;
         }
         if name != "/" && !name.is_empty() {
             members.push(Member {
@@ -605,11 +636,8 @@ fn members(archive: &[u8]) -> Vec<Member> {
                 mode: text(offset + 40..offset + 48),
                 uid: text(offset + 28..offset + 34),
                 gid: text(offset + 34..offset + 40),
-                // A BSD `ar` (macOS) accepts `D` yet stamps each member's
-                // own mtime, so mask it as `fbuild_core::archive` does
-                // (#2213); the objects' mtimes differ by build start (#2247).
-                mtime: "0".to_string(),
-                body: archive[body..body + size].to_vec(),
+                mtime: text(offset + 16..offset + 28),
+                body: archive[payload..body + size].to_vec(),
             });
         }
         offset = body + size + (size & 1);
@@ -617,47 +645,126 @@ fn members(archive: &[u8]) -> Vec<Member> {
     members
 }
 
-/// Zero every member header's mtime field. A BSD `ar` (macOS) accepts `D`
-/// yet stamps each member's own mtime (#2213, #2247); on GNU ar and llvm-ar
-/// the field is already zero, so this only removes that stamp.
-fn without_mtimes(archive: &[u8]) -> Vec<u8> {
-    let mut masked = archive.to_vec();
+/// Zero the header fields the host archiver stamps from the member's own
+/// metadata: `mtime` (16..28), `uid` (28..34) and `gid` (34..40) of each
+/// 60-byte member header.
+///
+/// `ar Drcs` asks the archiver to zero those itself, and GNU `ar` does. macOS
+/// `/usr/bin/ar` on the `macos-15-intel` image does not honour the modifier
+/// (#2247): both arms carry uid 501 / gid 20 and the object's real mtime, and
+/// the arms archive their members seconds apart, so a second boundary flips
+/// the header while the build produced identical bytes. Masking keeps the
+/// assertion byte-exact everywhere else — member order, offsets, the symbol
+/// index and every payload.
+fn masked(archive: &[u8]) -> Vec<u8> {
+    let mut bytes = archive.to_vec();
     let mut offset = 8;
-    while offset + 60 <= masked.len() && masked[offset + 58..offset + 60] == *b"`\n" {
-        let size: usize = String::from_utf8_lossy(&masked[offset + 48..offset + 58])
+    while offset + 60 <= bytes.len() {
+        if bytes.get(offset + 58..offset + 60) != Some(b"`\n".as_slice()) {
+            break;
+        }
+        let size: usize = String::from_utf8_lossy(&bytes[offset + 48..offset + 58])
             .trim()
             .parse()
             .unwrap_or(0);
-        masked[offset + 16..offset + 28].copy_from_slice(b"0           ");
+        if let Some(field) = bytes.get_mut(offset + 16..offset + 40) {
+            field.fill(0);
+        }
         offset += 60 + size + (size & 1);
     }
-    masked
+    bytes
 }
 
 /// A digest tells you the two arms disagree; the member table says where.
-/// Compare headers and payloads first, so a served-vs-source regression names
-/// the unit whose object changed, and a header-only difference names the field
-/// the archiver stamped (which is what `ar Drcs` exists to prevent).
+/// Compare name, mode and payload first, so a served-vs-source regression
+/// names the unit whose object changed; then compare the archives byte for
+/// byte outside the archiver-stamped header fields.
 fn assert_same_archive(fresh: &[u8], reused: &[u8]) {
-    let (fresh, reused) = (&without_mtimes(fresh), &without_mtimes(reused));
+    let compared = |archive: &[u8]| -> Vec<Member> {
+        members(archive)
+            .into_iter()
+            .map(Member::without_stamps)
+            .collect()
+    };
     assert_eq!(
-        members(fresh),
-        members(reused),
+        compared(fresh),
+        compared(reused),
         "the served tree's members differ from the from-source build's"
     );
+    let (fresh_masked, reused_masked) = (masked(fresh), masked(reused));
     assert_eq!(
-        digest(fresh),
-        digest(reused),
-        "every member and header matches, so the bytes differ outside them: {} vs {} bytes; \
-         prefix {:?} vs {:?}",
+        fresh_masked,
+        reused_masked,
+        "every member, payload and archive offset matches, so the bytes differ outside the \
+         archiver-stamped header fields: {} vs {} bytes; digest {} vs {}",
         fresh.len(),
         reused.len(),
-        String::from_utf8_lossy(fresh.get(..72).unwrap_or_default()),
-        String::from_utf8_lossy(reused.get(..72).unwrap_or_default())
+        digest(fresh),
+        digest(reused)
     );
-    assert_eq!(
-        fresh, reused,
-        "the framework archive must be byte-identical"
+}
+
+/// A 60-byte member header in the GNU layout. `name` is supplied already
+/// encoded (BSD inline long names start `#1/<len>`).
+fn header(name: &str, mtime: &str, size: usize) -> Vec<u8> {
+    let mut header = Vec::new();
+    for (value, width) in [
+        (name, 16),
+        (mtime, 12),
+        ("501", 6),
+        ("20", 6),
+        ("100644", 8),
+    ] {
+        header.extend(format!("{value:<width$}").as_bytes());
+    }
+    header.extend(format!("{size:<10}").as_bytes());
+    header.extend(b"`\n");
+    assert_eq!(header.len(), 60, "a member header is 60 bytes");
+    header
+}
+
+/// One BSD-style member: the name `unit_b773.cpp.o` (15 bytes) written inline
+/// behind a `#1/20` header, padded to the declared length, then `payload`.
+fn bsd_archive(mtime: &str, payload: &[u8]) -> Vec<u8> {
+    let mut body = b"unit_b773.cpp.o".to_vec();
+    body.resize(20, 0);
+    body.extend_from_slice(payload);
+    let mut archive = b"!<arch>\n".to_vec();
+    archive.extend(header("#1/20", mtime, body.len()));
+    archive.extend_from_slice(&body);
+    if body.len() % 2 == 1 {
+        archive.push(b'\n');
+    }
+    archive
+}
+
+#[test]
+fn bsd_inline_long_names_are_decoded() {
+    let parsed = members(&bsd_archive("17", b"payload"));
+    assert_eq!(parsed.len(), 1, "one member, not a truncated table");
+    assert_eq!(parsed[0].name, "unit_b773.cpp.o");
+    assert_eq!(parsed[0].body, b"payload", "the inline name is not payload");
+    assert_eq!(parsed[0].mtime, "17");
+    assert_eq!(parsed[0].uid, "501");
+}
+
+#[test]
+fn only_the_archiver_stamped_fields_are_ignored() {
+    let first = bsd_archive("1700000000", b"payload");
+    let later = bsd_archive("1700000042", b"payload");
+    assert_ne!(
+        members(&first),
+        members(&later),
+        "the two archives really do stamp different mtimes"
+    );
+    assert_same_archive(&first, &later);
+
+    let changed = bsd_archive("1700000000", b"payloaD");
+    assert_eq!(first.len(), changed.len(), "same length, different payload");
+    assert_ne!(
+        masked(&first),
+        masked(&changed),
+        "a payload change survives the mask"
     );
 }
 
@@ -665,8 +772,11 @@ fn assert_same_archive(fresh: &[u8], reused: &[u8]) {
 /// from-source arm must agree on its bytes — not merely on the entry names
 /// (#2192 rule: assert `reused == fresh`). Hydration copies the publisher's
 /// object verbatim to this host's own object path and both arms hand the
-/// archiver the same member list in the same order, so a deterministic `ar`
-/// must write the same archive from two different build directories.
+/// archiver the same member list in the same order, so the archive must be
+/// identical from two different build directories. Header fields the host
+/// archiver stamps from member metadata are masked (#2247: `macos-15-intel`'s
+/// `ar` ignores the deterministic `D` modifier, so the two arms stamp
+/// different mtimes).
 #[tokio::test]
 async fn a_served_tree_and_a_source_build_archive_to_identical_bytes() {
     use fbuild_packages_fetch::prebuilt::{
