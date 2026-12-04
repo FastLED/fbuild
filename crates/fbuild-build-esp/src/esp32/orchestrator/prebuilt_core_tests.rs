@@ -647,11 +647,6 @@ fn assert_same_archive(fresh: &[u8], reused: &[u8]) {
 /// archiver the same member list in the same order, so a deterministic `ar`
 /// must write the same archive from two different build directories.
 #[tokio::test]
-// Apple's x86_64 `ar` writes differing bytes intermittently (FastLED/fbuild#2247).
-#[cfg_attr(
-    all(target_os = "macos", target_arch = "x86_64"),
-    ignore = "flaky on macos-15-intel, FastLED/fbuild#2247"
-)]
 async fn a_served_tree_and_a_source_build_archive_to_identical_bytes() {
     use fbuild_packages_fetch::prebuilt::{
         Artifact, DEFAULT_PRODUCT, PackRequest, UnitRef, extract, pack,
