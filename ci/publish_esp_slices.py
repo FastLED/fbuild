@@ -15,6 +15,7 @@ command rather than a hand edit.
         --vendor-url https://github.com/espressif/arduino-esp32/releases/download/3.3.11/esp32-core-3.3.11-libs.tar.xz \
         --shard site/mirror/shards/esp-libs.json \
         --index site/mirror/manifest.json \
+        --backend do-spaces \
         --credentials ~/.config/do-spaces/credentials.json
 
 `--source` may be a local archive or an https URL. Objects land under

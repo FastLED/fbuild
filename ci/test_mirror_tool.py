@@ -95,6 +95,9 @@ class FetchOneTest(unittest.TestCase):
         mirror._COOLDOWN_DEADLINE = 0.0
 
     def test_uploads_verified_bytes_under_the_registry_key(self) -> None:
+        prev_backend = mirror.BACKEND
+        mirror.BACKEND = "r2"
+        self.addCleanup(setattr, mirror, "BACKEND", prev_backend)
         body = b"archive bytes"
         sha = hashlib.sha256(body).hexdigest()
         result, s3, leftovers = fetch([FakeResponse(200, body)], sha, len(body))
@@ -104,10 +107,8 @@ class FetchOneTest(unittest.TestCase):
         self.assertEqual((bucket, key, data), (mirror.BUCKET, KEY, body))
         self.assertEqual(
             extra,
-            {
-                "ACL": "public-read",
-                "CacheControl": mirror.CACHE_CONTROL,
-            },
+            # R2 is the default backend (#2262); it has no per-object ACLs.
+            {"CacheControl": mirror.CACHE_CONTROL},
         )
         self.assertEqual(leftovers, [], "the temp download must be removed")
 
@@ -885,8 +886,6 @@ class SharedStateDbTest(unittest.TestCase):
         self.assertEqual(mirror.DL_PREFIX, gen.REGISTRY_PREFIX)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class UpdateScriptTest(unittest.TestCase):
@@ -1111,3 +1110,18 @@ class R2BackendMirrorOpsTests(unittest.TestCase):
             ak, sk = mirror._load_s3_credentials(creds, backend="r2")
             self.assertEqual(ak, "tid-abc")
             self.assertEqual(sk, hashlib.sha256(b"secret-tok").hexdigest())
+
+
+class AdoptionMismatchTest(unittest.TestCase):
+    def test_same_backend_may_be_adopted(self) -> None:
+        self.assertIsNone(rotate.adoption_mismatch("r2", "r2"))
+
+    def test_other_backend_is_refused(self) -> None:
+        reason = rotate.adoption_mismatch("do-spaces", "r2")
+        self.assertIsNotNone(reason)
+        assert reason is not None
+        self.assertIn("do-spaces", reason)
+
+
+if __name__ == "__main__":
+    unittest.main()

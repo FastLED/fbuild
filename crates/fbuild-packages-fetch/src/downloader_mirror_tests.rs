@@ -3,8 +3,8 @@
 
 use super::mirrors::{
     CIRCUIT_BREAKER_THRESHOLD, Candidates, DEFAULT_MIRROR, DEFAULT_MIRRORS, DO_SPACES_MIRROR,
-    MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_MIRROR, attempt_order, candidate_urls,
-    download_from_candidates_with_breaker, download_verified_candidates_with,
+    MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_DEV_MIRROR, R2_MIRROR, attempt_order,
+    candidate_urls, download_from_candidates_with_breaker, download_verified_candidates_with,
     get_from_candidates_with_breaker, mirror_first_requested, mirror_path, registry_owner,
     resolve_unverified, resolve_with, resolve_with_mirrors, tripped_last,
 };
@@ -309,6 +309,7 @@ async fn unset_env_prefers_the_built_in_bucket_for_a_mirrored_vendor_host() {
     let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
     let r2 = R2_MIRROR.trim_end_matches("{path}");
+    let r2_dev = R2_DEV_MIRROR.trim_end_matches("{path}");
     let spaces = DO_SPACES_MIRROR.trim_end_matches("{path}");
     assert_eq!(
         resolve_with(ARM_TARBALL, None),
@@ -316,6 +317,7 @@ async fn unset_env_prefers_the_built_in_bucket_for_a_mirrored_vendor_host() {
             vec![
                 ARM_TARBALL.to_string(),
                 format!("{r2}{ARM_BUCKET_KEY}"),
+                format!("{r2_dev}{ARM_BUCKET_KEY}"),
                 format!("{spaces}{ARM_BUCKET_KEY}"),
             ],
             true
@@ -324,7 +326,7 @@ async fn unset_env_prefers_the_built_in_bucket_for_a_mirrored_vendor_host() {
     // The vendor outranks the buckets when the operator says so.
     {
         let _vendor_first = ScopedEnv::set(MIRROR_FIRST_ENV, "0");
-        assert_eq!(resolve_with(ARM_TARBALL, None).order, vec![0, 1, 2]);
+        assert_eq!(resolve_with(ARM_TARBALL, None).order, vec![0, 1, 2, 3]);
     }
     // An explicitly empty mirror list opts out of the bucket entirely.
     {
@@ -359,6 +361,7 @@ async fn unset_env_prefers_the_built_in_bucket_for_mirrored_hosts() {
     let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
     let r2 = R2_MIRROR.trim_end_matches("{path}");
+    let r2_dev = R2_DEV_MIRROR.trim_end_matches("{path}");
     let spaces = DO_SPACES_MIRROR.trim_end_matches("{path}");
 
     let registry = "https://dl.registry.platformio.org/download/platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz";
@@ -368,6 +371,7 @@ async fn unset_env_prefers_the_built_in_bucket_for_mirrored_hosts() {
             vec![
                 registry.to_string(),
                 format!("{r2}platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz"),
+                format!("{r2_dev}platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz"),
                 format!("{spaces}platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz"),
             ],
             true
@@ -396,8 +400,8 @@ async fn env_overrides_the_built_in_bucket() {
         let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
         let _first = ScopedEnv::set(MIRROR_FIRST_ENV, "0");
         let candidates = resolve_with(registry, None);
-        assert_eq!(candidates.order, vec![0, 1, 2], "{candidates:?}");
-        assert_eq!(DEFAULT_MIRRORS.len(), 2);
+        assert_eq!(candidates.order, vec![0, 1, 2, 3], "{candidates:?}");
+        assert_eq!(DEFAULT_MIRRORS.len(), 3);
         assert_eq!(DEFAULT_MIRROR, R2_MIRROR);
     }
     let _mirrors = ScopedEnv::set(MIRRORS_ENV, "");
@@ -417,6 +421,7 @@ async fn an_unavailable_owner_shard_prefers_the_vendor_over_unverified_bucket_by
     let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
     let r2 = R2_MIRROR.trim_end_matches("{path}");
+    let r2_dev = R2_DEV_MIRROR.trim_end_matches("{path}");
     let spaces = DO_SPACES_MIRROR.trim_end_matches("{path}");
     let registry = "https://dl.registry.platformio.org/download/o/tool/t/1.0/t-1.0.tar.gz";
 
@@ -427,13 +432,14 @@ async fn an_unavailable_owner_shard_prefers_the_vendor_over_unverified_bucket_by
             vec![
                 registry.to_string(),
                 format!("{r2}o/tool/t/1.0/t-1.0.tar.gz"),
+                format!("{r2_dev}o/tool/t/1.0/t-1.0.tar.gz"),
                 format!("{spaces}o/tool/t/1.0/t-1.0.tar.gz"),
             ],
             false
         ),
         "vendor first, buckets last"
     );
-    assert_eq!(declined.order, vec![0, 1, 2]);
+    assert_eq!(declined.order, vec![0, 1, 2, 3]);
     assert_eq!(
         declined.mirror_sha256, None,
         "no shard means nothing verified the bucket bytes"
@@ -448,7 +454,7 @@ async fn an_unavailable_owner_shard_prefers_the_vendor_over_unverified_bucket_by
 
     // An operator who asked for mirror-first keeps that order.
     let _first = ScopedEnv::set(MIRROR_FIRST_ENV, "1");
-    assert_eq!(resolve_unverified(registry).order, vec![1, 2, 0]);
+    assert_eq!(resolve_unverified(registry).order, vec![1, 2, 3, 0]);
 }
 
 /// `{filename}`, bare bases and `{path}` coexist, and the mirror order given
