@@ -49,12 +49,14 @@ class FakeS3:
     def __init__(self, fail_on: str = ""):
         self.objects = {}
         self.acls = []
+        self.extra_args = {}
         self.fail_on = fail_on
 
-    def upload_file(self, path, bucket, key):
+    def upload_file(self, path, bucket, key, ExtraArgs=None):
         if self.fail_on and self.fail_on in key:
             raise RuntimeError("upload refused")
         self.objects[key] = Path(path).read_bytes()
+        self.extra_args[key] = ExtraArgs
 
     def put_object_acl(self, Bucket, Key, ACL):
         self.acls.append((Key, ACL))
@@ -383,6 +385,30 @@ class PublishTests(Temp):
         self.assertEqual(descriptor["size_bytes"], len(payload))
         self.assertEqual(descriptor["url"], "shards/esp-toolchain.json")
 
+    def test_r2_backend_skips_put_object_acl_and_uses_r2_public_base(self):
+        from ci import artifact_backend as ab
+
+        r2 = ab.resolve_backend(
+            "r2",
+            endpoint_url="https://acct.r2.cloudflarestorage.com",
+            public_base="https://pub-test.r2.dev",
+            env={},
+        )
+        s3, result = self.run_publish(backend=r2)
+        self.assertEqual(s3.acls, [], "R2 does not support PutObjectAcl")
+        self.assertTrue(
+            result["urls"][0].startswith("https://pub-test.r2.dev/"),
+            result["urls"],
+        )
+        for key, extra in s3.extra_args.items():
+            self.assertIsNotNone(extra, key)
+            assert extra is not None
+            self.assertNotIn("ACL", extra)
+            self.assertEqual(extra["CacheControl"], ab.IMMUTABLE_CACHE_CONTROL)
+        asset = self.shard_doc()["components"][0]["asset"]
+        self.assertTrue(asset["slices"]["esp32s3"]["url"].startswith("https://pub-test.r2.dev/"))
+        self.assertIn("key", asset["slices"]["esp32s3"])
+
     def test_registering_preserves_other_index_owners(self):
         self.run_publish()
         self.assertIn("@esp-libs", self.index_doc()["tools"])
@@ -399,8 +425,8 @@ class PublishTests(Temp):
         before_shard, before_index = self.shard.read_text(), self.index.read_text()
 
         class Short(FakeS3):
-            def upload_file(self, path, bucket, key):
-                super().upload_file(path, bucket, key)
+            def upload_file(self, path, bucket, key, ExtraArgs=None):
+                super().upload_file(path, bucket, key, ExtraArgs=ExtraArgs)
                 self.objects[key] = self.objects[key][:10]
 
         with self.assertRaisesRegex(ValueError, "uploaded 10 bytes"):

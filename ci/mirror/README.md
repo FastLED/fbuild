@@ -1,9 +1,10 @@
 # ci/mirror
 
-The tool that fills fbuild's download mirror bucket (`fbuild`, DigitalOcean
-Spaces `sfo3`) from the PlatformIO registry. It moved here from an unversioned
-local directory (FastLED/fbuild#2040). `ci/gen_mirror_manifest.py` then
-publishes the bucket's contents as `site/mirror/`.
+The tool that fills fbuild's download mirror bucket (`fbuild`, Cloudflare R2
+primary or DigitalOcean Spaces `sfo3`) from the PlatformIO registry. It moved
+here from an unversioned local directory (FastLED/fbuild#2040).
+`ci/gen_mirror_manifest.py` then publishes the bucket's contents as
+`site/mirror/`.
 
 - **`mirror.py`** -- Catalogs the PlatformIO registry into a SQLite state DB
   and transfers every pending file to the bucket under its registry path.
@@ -60,8 +61,8 @@ uploads the DB (both writes are conditional on the ETag it read).
 ```bash
 uv run --no-project --script ci/mirror/update.py --since 2026-10-01 --dry-run
 uv run --no-project --script ci/mirror/update.py --package fastled/library/FastLED
-uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --credentials ~/.config/do-spaces/credentials.json
-uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --credentials ~/.config/do-spaces/credentials.json --check
+uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --backend r2 --credentials ~/.config/cloudflare/agent.env
+uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --backend r2 --credentials ~/.config/cloudflare/agent.env --check
 ```
 
 Each publishing run leaves a dated `_state/manifest.db.bak-<UTC>` (~20 MB)
@@ -100,16 +101,19 @@ registry fallback. Choosing the UA for a bulk pass is the operator's decision
 ## Configuration
 
 Credentials are never in the repo. The scripts read a JSON file with
-`access_key` and `secret_key`.
+`access_key` and `secret_key`, or a `.env` file (`R2_ACCESS_KEY_ID` /
+`R2_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, or
+Cloudflare `agent.env` with `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`).
 
 | Variable | Used by | Default |
 |---|---|---|
+| `FBUILD_ARTIFACT_BACKEND` | all | `do-spaces` (set `r2` for Cloudflare R2; forwarded to droplets by `rotate.py`) |
 | `FBUILD_MIRROR_UA` | all | production UA for the checkout's version (`update.py`); required for `rotate.py` |
-| `FBUILD_MIRROR_CREDS` | all | `~/.config/do-spaces/credentials.json` (rotate), `/etc/fbuild-mirror/spaces.json` (droplet) |
+| `FBUILD_MIRROR_CREDS` | all | `~/.config/do-spaces/credentials.json` (or `~/.config/cloudflare/agent.env` for R2) |
 | `FBUILD_MIRROR_WORKDIR` | rotate, update | `~/.local/state/fbuild-mirror` (status file, `rotation-work/`, `update-work/`) |
 | `FBUILD_MIRROR_SSH_KEY_ID` | rotate | required: the DigitalOcean SSH key id (`doctl compute ssh-key list`) |
 | `FBUILD_MIRROR_SSH_KEY` | rotate | `~/.ssh/id_rsa` |
-| `FBUILD_MIRROR_STATE`, `_BUCKET`, `_REGION`, `_CONCURRENCY` | mirror | set by the droplet's unit file |
+| `FBUILD_MIRROR_STATE`, `_BUCKET`, `_REGION`, `_ENDPOINT`, `_CONCURRENCY` | mirror | set by the droplet's unit file |
 
 ```bash
 uv run --no-project --script ci/mirror/rotate.py --print-user-agent

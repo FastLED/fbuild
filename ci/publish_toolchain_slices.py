@@ -44,15 +44,23 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import re
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-BUCKET = "fbuild"
-REGION = "sfo3"
+try:
+    from ci import artifact_backend as ab
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import artifact_backend as ab
+
+BUCKET = ab.DEFAULT_BUCKET
+REGION = ab.DO_SPACES_REGION
 ENDPOINT = f"https://{REGION}.digitaloceanspaces.com"
 PUBLIC_BASE = f"https://{BUCKET}.{REGION}.digitaloceanspaces.com"
 SCHEMA = "https://zackees.github.io/manifest.json/v1/manifest.schema.json"
@@ -178,6 +186,8 @@ def build_component(
     entry: dict,
     slices: dict[str, dict],
     whole_url: str,
+    *,
+    whole_key_path: str | None = None,
 ) -> dict:
     """One shard component: the mirrored asset plus its per-chip slices.
 
@@ -192,16 +202,19 @@ def build_component(
     if not whole_url:
         raise ValueError("the whole archive must be mirrored before it is listed")
     urls = [whole_url, entry["url"]]
+    asset: dict[str, Any] = {
+        "filename": Path(str(entry["url"])).name,
+        "size_bytes": entry["size"],
+        "sha256": entry["sha256"],
+        "urls": urls,
+        "slices": slices,
+    }
+    if whole_key_path:
+        asset["key"] = whole_key_path
     return {
         "id": f"{toolchain}/{version}/{host}",
         "required": False,
-        "asset": {
-            "filename": Path(str(entry["url"])).name,
-            "size_bytes": entry["size"],
-            "sha256": entry["sha256"],
-            "urls": urls,
-            "slices": slices,
-        },
+        "asset": asset,
     }
 
 
@@ -257,8 +270,8 @@ def register(shard_path: Path, index_path: Path, component: dict) -> dict:
     index = json.loads(index_path.read_text())
     if index.get("kind") != "Index":
         raise ValueError(f"{index_path} is not an Index document")
-    shard_path.write_text(text)
-    index["tools"][OWNER] = {
+    shard_path.write_text(text, encoding="utf-8")
+    new_entry = {
         "descriptor": {
             "url": f"shards/{shard_path.name}",
             "sha256": sha256_hex(payload),
@@ -266,7 +279,12 @@ def register(shard_path: Path, index_path: Path, component: dict) -> dict:
         },
         "kind_hint": "data",
     }
-    index_path.write_text(json.dumps(index, indent=1) + "\n")
+    if index.get("tools", {}).get(OWNER) != new_entry:
+        index["serial"] = ab.next_manifest_serial(index.get("serial"))
+    index["tools"][OWNER] = new_entry
+    index_path.write_text(
+        json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     return {
         "shard": str(shard_path),
         "sha256": sha256_hex(payload),
@@ -307,11 +325,36 @@ def check(shard_path: Path, index_path: Path) -> dict:
     }
 
 
-def upload(s3, path: Path, key: str) -> None:
-    """Upload one object and prove a client can see exactly those bytes."""
-    s3.upload_file(str(path), BUCKET, key)
-    s3.put_object_acl(Bucket=BUCKET, Key=key, ACL="public-read")
-    head = s3.head_object(Bucket=BUCKET, Key=key)
+def upload(
+    s3: Any,
+    path: Path,
+    key: str,
+    backend: ab.ArtifactBackend | None = None,
+) -> None:
+    """Upload one object and prove a client can see exactly those bytes.
+
+    On backends without per-object ACLs (e.g. Cloudflare R2), ``put_object_acl``
+    is skipped because R2 returns ``501 NotImplemented`` (FastLED/fbuild#2239).
+    """
+    resolved = backend or ab.resolve_backend(
+        "do-spaces",
+        bucket=BUCKET,
+        region=REGION,
+        endpoint_url=ENDPOINT,
+        public_base=PUBLIC_BASE,
+    )
+    extra = ab.build_upload_extra_args(resolved)
+    sig = inspect.signature(s3.upload_file)
+    accepts_extra = "ExtraArgs" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if extra and accepts_extra:
+        s3.upload_file(str(path), resolved.bucket, key, ExtraArgs=extra)
+    else:
+        s3.upload_file(str(path), resolved.bucket, key)
+    if resolved.acl and hasattr(s3, "put_object_acl"):
+        s3.put_object_acl(Bucket=resolved.bucket, Key=key, ACL=resolved.acl)
+    head = s3.head_object(Bucket=resolved.bucket, Key=key)
     size = head["ContentLength"] if isinstance(head, dict) else head.content_length
     if size != path.stat().st_size:
         raise ValueError(
@@ -319,17 +362,21 @@ def upload(s3, path: Path, key: str) -> None:
         )
 
 
-def client(credentials: Path):
+def client(
+    credentials: Path | None,
+    backend: ab.ArtifactBackend | None = None,
+):
     """boto3 is imported here so this module stays importable without it."""
-    import boto3
-
-    creds = json.loads(credentials.read_text())
-    return boto3.client(
-        "s3",
-        region_name=REGION,
+    resolved = backend or ab.resolve_backend(
+        "do-spaces",
+        bucket=BUCKET,
+        region=REGION,
         endpoint_url=ENDPOINT,
-        aws_access_key_id=creds["access_key"],
-        aws_secret_access_key=creds["secret_key"],
+        public_base=PUBLIC_BASE,
+        credentials_path=credentials,
+    )
+    return ab.make_s3_client(
+        resolved, ab.load_credentials(credentials, backend_name=resolved.name)
     )
 
 
@@ -367,6 +414,7 @@ def publish(
     chips: tuple[str, ...] = (),
     level: int = 19,
     run_slicer: Callable[[Path, tuple[str, ...], Path, int], dict] = slice_tree,
+    backend: ab.ArtifactBackend | None = None,
 ) -> dict:
     """Upload the slices, verify them, then make them resolvable."""
     version, hosts = load_hosts(metadata, toolchain, version_name)
@@ -378,15 +426,28 @@ def publish(
     if slices_dir is None:
         raise ValueError("--slices-dir is required so the uploaded files can be found")
     published = {
-        record["chip"]: _uploaded(s3, slices_dir, record, version, host, toolchain)
+        record["chip"]: _uploaded(
+            s3, slices_dir, record, version, host, toolchain, backend=backend
+        )
         for record in slices["slices"]
     }
     if archive is None:
         raise ValueError(
             "--archive is required: the whole bundle must be mirrored first"
         )
-    whole_url = _mirror_whole(s3, archive, entry, version, host, toolchain)
-    component = build_component(toolchain, version, host, entry, published, whole_url)
+    whole_obj_key = whole_key(version, host, Path(str(entry["url"])).name, toolchain)
+    whole_url = _mirror_whole(
+        s3, archive, entry, version, host, toolchain, backend=backend
+    )
+    component = build_component(
+        toolchain,
+        version,
+        host,
+        entry,
+        published,
+        whole_url,
+        whole_key_path=whole_obj_key,
+    )
     registered = register(shard_path, index_path, component)
     return {
         "component": component["id"],
@@ -399,13 +460,22 @@ def publish(
 
 
 def _uploaded(
-    s3, slices_dir: Path, record: dict, version: str, host: str, toolchain: str
+    s3,
+    slices_dir: Path,
+    record: dict,
+    version: str,
+    host: str,
+    toolchain: str,
+    *,
+    backend: ab.ArtifactBackend | None = None,
 ) -> dict:
     """Upload one slice and describe it the way the shard must list it."""
     key = slice_key(version, host, record["chip"], record, toolchain)
-    upload(s3, slices_dir / record["name"], key)
+    upload(s3, slices_dir / record["name"], key, backend=backend)
+    public_base = (backend.public_base if backend else PUBLIC_BASE).rstrip("/")
     return {
-        "url": f"{PUBLIC_BASE}/{key}",
+        "key": key,
+        "url": f"{public_base}/{key}",
         "sha256": record["sha256"],
         "size": record["size_bytes"],
         "format": "tar.zst",
@@ -413,7 +483,14 @@ def _uploaded(
 
 
 def _mirror_whole(
-    s3, archive: Path, entry: dict, version: str, host: str, toolchain: str
+    s3,
+    archive: Path,
+    entry: dict,
+    version: str,
+    host: str,
+    toolchain: str,
+    *,
+    backend: ab.ArtifactBackend | None = None,
 ) -> str:
     """Mirror the vendor archive, refusing bytes the metadata does not pin."""
     if (
@@ -422,8 +499,9 @@ def _mirror_whole(
     ):
         raise ValueError(f"{archive} does not match the metadata pins for {host}")
     key = whole_key(version, host, Path(str(entry["url"])).name, toolchain)
-    upload(s3, archive, key)
-    return f"{PUBLIC_BASE}/{key}"
+    upload(s3, archive, key, backend=backend)
+    public_base = (backend.public_base if backend else PUBLIC_BASE).rstrip("/")
+    return f"{public_base}/{key}"
 
 
 def main() -> None:
@@ -457,7 +535,18 @@ def main() -> None:
     parser.add_argument("--shard", type=Path, required=True)
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument(
-        "--credentials", type=Path, help="do-spaces JSON with access_key/secret_key"
+        "--backend",
+        default=None,
+        help="artifact backend preset (r2, do-spaces, or custom; env FBUILD_ARTIFACT_BACKEND)",
+    )
+    parser.add_argument("--bucket", default=None)
+    parser.add_argument("--region", default=None)
+    parser.add_argument("--endpoint", default=None)
+    parser.add_argument("--public-base", default=None)
+    parser.add_argument(
+        "--credentials",
+        type=Path,
+        help="JSON or .env credentials file (R2, Spaces, or Cloudflare agent.env)",
     )
     parser.add_argument(
         "--check", action="store_true", help="verify the committed shard and Index only"
@@ -468,7 +557,7 @@ def main() -> None:
         return
     missing = [
         name
-        for name in ("metadata", "toolchain", "host", "credentials", "archive")
+        for name in ("metadata", "toolchain", "host", "archive")
         if getattr(args, name) is None
     ]
     if missing:
@@ -482,13 +571,21 @@ def main() -> None:
     slices = None
     if args.slices_dir is not None:
         slices = json.loads((args.slices_dir / "slices.json").read_text())
+    backend = ab.resolve_backend(
+        args.backend,
+        bucket=args.bucket,
+        region=args.region,
+        endpoint_url=args.endpoint,
+        public_base=args.public_base,
+        credentials_path=args.credentials,
+    )
     result = publish(
         json.loads(args.metadata.read_text()),
         args.toolchain,
         args.host,
         args.shard,
         args.index,
-        client(args.credentials),
+        client(args.credentials, backend=backend),
         version_name=args.version_name,
         slices=slices,
         slices_dir=out_dir,
@@ -496,6 +593,7 @@ def main() -> None:
         tree=args.tree,
         chips=chips,
         level=args.level,
+        backend=backend,
     )
     print(json.dumps(result, indent=2))
 

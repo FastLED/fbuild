@@ -175,7 +175,10 @@ def slice_archive(
         scratch = Path(tmp)
         if source.startswith(("https://", "http://")):
             archive = scratch / PurePosixPath(source.split("?")[0]).name
-            with urllib.request.urlopen(source) as src, archive.open("wb") as dst:
+            req = urllib.request.Request(
+                source, headers={"User-Agent": "fbuild-slice-esp-libs/1"}
+            )
+            with urllib.request.urlopen(req, timeout=600) as src, archive.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
         else:
             archive = Path(source)

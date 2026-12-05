@@ -27,6 +27,32 @@ ETag, and a bare re-run keeps the version the shards already carry
 (FastLED/fbuild#1825).
 
 ```bash
-uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --credentials <spaces-credentials.json>
-uvx --from git+https://github.com/zackees/manifest.json manifest-validate site/mirror/manifest.json site/mirror/shards/*.json
+uv run --no-project --with boto3 python ci/gen_mirror_manifest.py --backend r2 --credentials ~/.config/cloudflare/agent.env
+uv run --no-project --with boto3 python ci/sync_artifact_backend.py verify \
+    --src-backend do-spaces --src-credentials ~/.config/do-spaces/credentials.json \
+    --dst-backend r2 --dst-credentials ~/.config/cloudflare/agent.env \
+    --manifest site/mirror/manifest.json
 ```
+
+### Schema compatibility note
+
+`site/mirror/manifest.json` carries two fbuild Decision 3 / Decision 5 top-level
+extensions — `serial` (monotonic anti-rollback counter) and `mirrors[]`
+(ordered storage backends: Cloudflare R2 primary, DigitalOcean Spaces fallback)
+— and `@esp-libs` / `@esp-toolchain` shards carry `Asset.slices` / `Asset.key`.
+Because the upstream `zackees/manifest.json` v1 JSON Schema sets
+`additionalProperties: false` on `Index` and `Asset`, strict `manifest-validate`
+validates owner shards (`site/mirror/shards/[0-9a-f]*.json`) while rejecting
+`manifest.json` until those fields are upstreamed into `manifest.schema.json`:
+
+```bash
+uvx --from git+https://github.com/zackees/manifest.json manifest-validate site/mirror/shards/[0-9a-f]*.json
+```
+
+### R2 public-bucket note (`_state/manifest.db*`)
+
+Cloudflare R2's managed public domain (`pub-*.r2.dev`) exposes every object in
+bucket `fbuild` (unlike DigitalOcean Spaces' per-object private ACLs). The
+internal mirror state database `_state/manifest.db` (and its `.bak-*` snapshots)
+contains only public PlatformIO registry inventory (`packages`, `files`, `meta`
+— zero credentials or secrets) and is uploaded with `Cache-Control: no-store`.

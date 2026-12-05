@@ -92,6 +92,8 @@ fail coverage. This policy is tracked in [#1698](https://github.com/FastLED/fbui
 
 ## Contents
 
+- **`artifact_backend.py`** -- Shared S3-compatible artifact backend configuration (`r2`, `do-spaces`, or custom S3 endpoints) used by `gen_mirror_manifest.py`, `publish_esp_slices.py`, `publish_toolchain_slices.py`, `ci/mirror/`, and `sync_artifact_backend.py` (FastLED/fbuild#2239). Centralizes endpoint/region/public base URL, skips `PutObjectAcl` / `ACL="public-read"` on Cloudflare R2 (which returns `501 NotImplemented`), sets `Cache-Control: public, max-age=31536000, immutable` on write-once-read-many artifacts, and configures R2-safe botocore checksum settings. Tested by `test_artifact_backend.py`.
+- **`sync_artifact_backend.py`** -- Cross-backend datalake parity verifier (`verify`), incremental S3-to-S3 copier (`sync`), Cloudflare R2 Super Slurper job launcher/poller (`slurper`), and `site/mirror/manifest.json` `mirrors[]` / `serial` updater (`set-mirrors`). Tested by `test_sync_artifact_backend.py`.
 - **`build_backend.py`** -- The in-tree PEP 517/660 backend that every `pip install .`
   and `uv sync` goes through (`build-backend` in `pyproject.toml`): runs
   `soldr cargo build` for `fbuild-cli`, `fbuild-daemon` and the PyO3 `_native`

@@ -12,6 +12,10 @@ use sha2::{Digest, Sha256};
 
 use crate::http;
 
+#[path = "downloader_attempt_error.rs"]
+mod attempt_error;
+use attempt_error::*;
+
 /// Number of complete GET attempts before giving up on a transient failure.
 /// The retry boundary covers both request setup and response-body transfer.
 const MAX_ATTEMPTS: u32 = 5;
@@ -58,6 +62,9 @@ struct RetryTiming {
     max_attempts: u32,
     /// Ceiling on any single scheduled wait.
     max_wait: Duration,
+    /// Optional streaming byte cap; aborts immediately if a mirror advertises
+    /// or sends more bytes than expected (FastLED/fbuild#2241).
+    max_bytes: Option<u64>,
 }
 
 impl RetryTiming {
@@ -66,7 +73,20 @@ impl RetryTiming {
         backoffs: RETRY_BACKOFFS,
         max_attempts: MAX_ATTEMPTS,
         max_wait: DEFAULT_MAX_WAIT,
+        max_bytes: None,
     };
+
+    /// Fast failover budget for a non-final mirror candidate (Decision 5: 1
+    /// attempt before failing over to the next mirror).
+    fn fast_failover(mut self) -> Self {
+        self.max_attempts = 1;
+        self
+    }
+
+    fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
+    }
 
     /// [`Self::PRODUCTION`] with the operator overrides applied:
     /// `FBUILD_DOWNLOAD_MAX_ATTEMPTS` (1-20) and `FBUILD_DOWNLOAD_MAX_WAIT`
@@ -123,178 +143,6 @@ fn is_transient(err: &reqwest::Error) -> bool {
     // No HTTP status, not classified above → most likely a
     // network-stack transient (DNS, TLS handshake). Retry.
     true
-}
-
-#[derive(Debug)]
-enum DownloadAttemptError {
-    Request(reqwest::Error),
-    /// A non-2xx answer, with the server's `Retry-After` when it sent one and
-    /// the lowercased host that actually answered.
-    ///
-    /// The host is the *responding* one, not the requested one: reqwest
-    /// follows redirects by default and the PlatformIO registry 302s to a CDN,
-    /// so blaming the requested URL would misattribute a CDN's 403 to the
-    /// registry's User-Agent gate.
-    HttpStatus(reqwest::StatusCode, Option<Duration>, Option<String>),
-    Body(reqwest::Error),
-    BodyStalled {
-        filename: String,
-    },
-    /// The part file on disk could not be opened, written, or flushed.
-    PartFile {
-        path: String,
-        error: String,
-    },
-    /// The body ended before the announced length — a dropped connection that
-    /// happened to land on a chunk boundary (FastLED/fbuild#1370).
-    BodyTruncated {
-        got: u64,
-        expected: u64,
-    },
-}
-
-/// 5xx is transient by definition; 429 and 408 explicitly ask for a retry.
-/// Every other 4xx is deterministic and fails fast.
-///
-/// The 6xx range is undefined in HTTP (RFC 9110), and GitHub's release CDN
-/// answers `618` from it during a transient origin failure (#2230): anything
-/// at or above 500 gets the bounded retry budget, only 4xx fails fast.
-fn is_retryable_status(status: reqwest::StatusCode) -> bool {
-    status.as_u16() >= 500
-        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status == reqwest::StatusCode::REQUEST_TIMEOUT
-}
-
-/// `Retry-After` as a delay. Only the delta-seconds form is understood; an
-/// HTTP-date (or garbage) is ignored and the normal backoff applies.
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let secs = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()?;
-    Some(Duration::from_secs(secs))
-}
-
-/// Host that gates downloads on the client's `User-Agent`.
-const PLATFORMIO_DOWNLOAD_HOST: &str = "dl.registry.platformio.org";
-
-/// Extra sentence appended to a bare `HTTP 403` from the PlatformIO registry.
-///
-/// The registry answers any request whose UA does not start with
-/// `PlatformIO/` with `403 This download method is not supported` — not with
-/// anything that reads like a UA problem. A bare "HTTP 403 Forbidden" sent a
-/// whole board matrix red with no hint about where to look
-/// (FastLED/fbuild#1783), so name the gate in the message itself.
-/// The host that answered a request, for [`registry_gate_hint`].
-///
-/// `response.url()` is the *final* URL after any redirects, which is the one
-/// whose 403 we are explaining.
-fn responding_host(response: &reqwest::Response) -> Option<String> {
-    response.url().host_str().map(str::to_string)
-}
-
-/// Keyed on the host that answered, compared whole rather than as a substring:
-/// a CDN that merely carries the registry's name is a different server and
-/// must not collect the hint. Case-insensitively, because DNS hostnames are
-/// (RFC 4343) and we would rather not depend on a caller to normalize.
-fn registry_gate_hint(host: Option<&str>, status: reqwest::StatusCode) -> &'static str {
-    let is_registry = host.is_some_and(|host| host.eq_ignore_ascii_case(PLATFORMIO_DOWNLOAD_HOST));
-    if status == reqwest::StatusCode::FORBIDDEN && is_registry {
-        " — the registry gates downloads on User-Agent and rejects anything \
-         not starting with `PlatformIO/`; check fbuild_core::http::registry_user_agent \
-         is still applied to the shared client (FastLED/fbuild#1783)"
-    } else {
-        ""
-    }
-}
-
-impl DownloadAttemptError {
-    fn is_retryable(&self) -> bool {
-        match self {
-            Self::Request(error) | Self::Body(error) => is_transient(error),
-            // 5xx, plus the two 4xx answers that mean "try again later".
-            Self::HttpStatus(status, ..) => is_retryable_status(*status),
-            Self::BodyStalled { .. } => true,
-            // A truncated body is the failure this retry loop exists for.
-            Self::BodyTruncated { .. } => true,
-            // Local disk trouble will not fix itself by asking the server
-            // again, and retrying would just rewrite the same bytes.
-            Self::PartFile { .. } => false,
-        }
-    }
-
-    /// The server's own `Retry-After`, when this failure carried one.
-    fn retry_after(&self) -> Option<Duration> {
-        match self {
-            Self::HttpStatus(_, after, _) => *after,
-            _ => None,
-        }
-    }
-
-    fn into_fbuild_error(self, url: &str) -> FbuildError {
-        match self {
-            Self::Request(error) => {
-                FbuildError::PackageError(format!("failed to download {}: {}", url, error))
-            }
-            Self::HttpStatus(status, _, host) => FbuildError::PackageError(format!(
-                "download failed for {}: HTTP {}{}",
-                url,
-                status,
-                registry_gate_hint(host.as_deref(), status)
-            )),
-            Self::Body(error) => {
-                FbuildError::PackageError(format!("failed to read response body: {}", error))
-            }
-            Self::BodyStalled { filename } => FbuildError::PackageError(format!(
-                "body read stalled > {}s while downloading {}",
-                CHUNK_READ_TIMEOUT.as_secs(),
-                filename
-            )),
-            Self::PartFile { path, error } => {
-                // A full volume is not a download failure, and retrying it
-                // writes the same bytes again (FastLED/fbuild#1750 item 4).
-                if let Some(signature) = fbuild_core::disk_full::enospc_signature(&error) {
-                    return fbuild_core::disk_full::disk_full_error(
-                        &format!("downloading to {path}"),
-                        signature,
-                    );
-                }
-                FbuildError::PackageError(format!(
-                    "failed to write partial download at {}: {}",
-                    path, error
-                ))
-            }
-            Self::BodyTruncated { got, expected } => FbuildError::PackageError(format!(
-                "download of {} ended early: got {} of {} bytes",
-                url, got, expected
-            )),
-        }
-    }
-}
-
-impl Display for DownloadAttemptError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Request(error) => write!(f, "request error: {error}"),
-            Self::HttpStatus(status, ..) => write!(f, "HTTP {status}"),
-            Self::Body(error) => write!(f, "response body error: {error}"),
-            Self::BodyStalled { filename } => write!(
-                f,
-                "body read stalled > {}s while downloading {}",
-                CHUNK_READ_TIMEOUT.as_secs(),
-                filename
-            ),
-            Self::PartFile { path, error } => {
-                write!(f, "partial-download write error at {path}: {error}")
-            }
-            Self::BodyTruncated { got, expected } => {
-                write!(f, "body ended early: {got} of {expected} bytes")
-            }
-        }
-    }
 }
 
 async fn open_attempt(
@@ -802,65 +650,32 @@ async fn fetch_into_part(
             error: error.to_string(),
         })?;
 
-    let mut downloaded: u64 = if appending { offset } else { 0 };
+    let initial_downloaded: u64 = if appending { offset } else { 0 };
     // `content_length()` on a 206 is what remains, not the whole resource, so
     // the total has to come from Content-Range when resuming — otherwise the
     // percentage the caller renders would restart at 0 on every retry.
-    let total_bytes = total.or_else(|| response.content_length().map(|len| len + downloaded));
-
-    let mut last_report = Instant::now();
-    let mut last_pct: u32 = 0;
-
-    // Set when the body stops arriving. Recorded rather than returned, so the
-    // flush below still runs — see the comment there.
-    let mut body_error: Option<DownloadAttemptError> = None;
-
-    loop {
-        let chunk = match tokio::time::timeout(timing.chunk_read_timeout, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => break,
-            Ok(Err(error)) => {
-                body_error = Some(DownloadAttemptError::Body(error));
-                break;
-            }
-            Err(_) => {
-                body_error = Some(DownloadAttemptError::BodyStalled {
-                    filename: filename.to_string(),
-                });
-                break;
-            }
-        };
-        file.write_all(&chunk)
-            .await
-            .map_err(|error| DownloadAttemptError::PartFile {
-                path: part_path.display().to_string(),
-                error: error.to_string(),
-            })?;
-        downloaded += chunk.len() as u64;
-
-        let elapsed = last_report.elapsed().as_secs();
-        let current_pct = total_bytes
-            .map(|total| {
-                if total > 0 {
-                    (downloaded as f64 / total as f64 * 100.0) as u32
-                } else {
-                    0
-                }
-            })
-            .unwrap_or(0);
-        let pct_jump = current_pct >= last_pct + 10;
-
-        if elapsed >= 15 || pct_jump {
-            let progress = DownloadProgress {
-                downloaded,
-                total_bytes,
-                filename: filename.to_string(),
-            };
-            on_progress(&progress);
-            last_report = Instant::now();
-            last_pct = current_pct;
+    let total_bytes = total.or_else(|| {
+        response
+            .content_length()
+            .map(|len| len + initial_downloaded)
+    });
+    if let (Some(total), Some(limit)) = (total_bytes, timing.max_bytes) {
+        if total > limit {
+            return Err(DownloadAttemptError::BodyTooLarge { got: total, limit });
         }
     }
+
+    let (downloaded, body_error) = stream_response_to_file(
+        &mut response,
+        &mut file,
+        part_path,
+        initial_downloaded,
+        total_bytes,
+        filename,
+        on_progress,
+        timing,
+    )
+    .await?;
 
     // Flush before the caller stats the file to decide whether this attempt
     // made progress — buffered bytes would read as a stall.
@@ -897,6 +712,88 @@ async fn fetch_into_part(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn stream_response_to_file(
+    response: &mut reqwest::Response,
+    file: &mut tokio::fs::File,
+    part_path: &Path,
+    mut downloaded: u64,
+    total_bytes: Option<u64>,
+    filename: &str,
+    on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
+    timing: RetryTiming,
+) -> std::result::Result<(u64, Option<DownloadAttemptError>), DownloadAttemptError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut last_report = Instant::now();
+    let mut last_pct: u32 = 0;
+
+    loop {
+        let chunk = match tokio::time::timeout(timing.chunk_read_timeout, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => return Ok((downloaded, None)),
+            Ok(Err(error)) => return Ok((downloaded, Some(DownloadAttemptError::Body(error)))),
+            Err(_) => {
+                return Ok((
+                    downloaded,
+                    Some(DownloadAttemptError::BodyStalled {
+                        filename: filename.to_string(),
+                    }),
+                ));
+            }
+        };
+        let next_downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if let Some(limit) = timing.max_bytes {
+            if next_downloaded > limit {
+                return Ok((
+                    downloaded,
+                    Some(DownloadAttemptError::BodyTooLarge {
+                        got: next_downloaded,
+                        limit,
+                    }),
+                ));
+            }
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|error| DownloadAttemptError::PartFile {
+                path: part_path.display().to_string(),
+                error: error.to_string(),
+            })?;
+        downloaded = next_downloaded;
+        maybe_report_progress(
+            downloaded,
+            total_bytes,
+            filename,
+            on_progress,
+            &mut last_report,
+            &mut last_pct,
+        );
+    }
+}
+
+fn maybe_report_progress(
+    downloaded: u64,
+    total_bytes: Option<u64>,
+    filename: &str,
+    on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
+    last_report: &mut Instant,
+    last_pct: &mut u32,
+) {
+    let current_pct = total_bytes
+        .filter(|&total| total > 0)
+        .map_or(0, |total| (downloaded as f64 / total as f64 * 100.0) as u32);
+    if last_report.elapsed().as_secs() >= 15 || current_pct >= *last_pct + 10 {
+        on_progress(&DownloadProgress {
+            downloaded,
+            total_bytes,
+            filename: filename.to_string(),
+        });
+        *last_report = Instant::now();
+        *last_pct = current_pct;
+    }
+}
+
 /// Download multiple files in parallel (async).
 ///
 /// Returns paths to all downloaded files. Fails fast on first error.
@@ -922,14 +819,42 @@ pub async fn download_all(urls: &[(&str, &Path)]) -> Result<Vec<PathBuf>> {
     Ok(results)
 }
 
-/// Verify a file's SHA256 checksum.
-pub fn verify_checksum(path: &Path, expected: &str) -> Result<()> {
-    let data = std::fs::read(path)?;
+/// Compute a file's lowercase hex SHA-256 by streaming in fixed 64 KiB chunks
+/// so 100–413 MB archives are never buffered whole in RAM.
+pub(crate) fn sha256_file_streaming(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    hasher.update(&data);
-    let result = hasher.finalize();
-    let actual = hex_encode(&result);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
 
+/// Async counterpart of [`sha256_file_streaming`].
+pub(crate) async fn sha256_file_streaming_async(path: &Path) -> Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+/// Verify a file's SHA256 checksum (streaming, constant memory).
+pub fn verify_checksum(path: &Path, expected: &str) -> Result<()> {
+    let actual = sha256_file_streaming(path)?;
     if actual != expected.to_lowercase() {
         return Err(FbuildError::PackageError(format!(
             "checksum mismatch for {}: expected {}, got {}",
@@ -938,18 +863,12 @@ pub fn verify_checksum(path: &Path, expected: &str) -> Result<()> {
             actual
         )));
     }
-
     Ok(())
 }
 
-/// Async version of verify_checksum (reads file with tokio).
+/// Async version of verify_checksum (streaming, constant memory).
 pub async fn verify_checksum_async(path: &Path, expected: &str) -> Result<()> {
-    let data = tokio::fs::read(path).await?;
-    let mut hasher = Sha256::new();
-    hasher.update(&data);
-    let result = hasher.finalize();
-    let actual = hex_encode(&result);
-
+    let actual = sha256_file_streaming_async(path).await?;
     if actual != expected.to_lowercase() {
         return Err(FbuildError::PackageError(format!(
             "checksum mismatch for {}: expected {}, got {}",
@@ -958,7 +877,6 @@ pub async fn verify_checksum_async(path: &Path, expected: &str) -> Result<()> {
             actual
         )));
     }
-
     Ok(())
 }
 
@@ -975,9 +893,12 @@ mod manifest_tests;
 #[path = "downloader_mirror_tests.rs"]
 mod mirror_tests;
 #[path = "downloader_mirrors.rs"]
-mod mirrors;
-pub(crate) use mirrors::manifest_enabled;
+pub(crate) mod mirrors;
 use mirrors::{download_from_candidates, get_from_candidates, resolve_candidates};
+pub(crate) use mirrors::{
+    download_verified_candidates, download_verified_candidates_with_progress,
+    download_whole_streaming_candidates, manifest_enabled,
+};
 
 #[cfg(test)]
 #[path = "downloader_tests.rs"]
@@ -994,3 +915,7 @@ mod gate_tests;
 #[cfg(test)]
 #[path = "downloader_cdn_status_tests.rs"]
 mod cdn_status_tests;
+
+#[cfg(test)]
+#[path = "backend_switch_tests.rs"]
+mod backend_switch_tests;
