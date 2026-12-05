@@ -121,6 +121,33 @@ class ArtifactBackendTests(unittest.TestCase):
                 ab.Credentials("tid-1", expected_secret),
             )
 
+    def test_load_credentials_selects_pair_for_requested_backend(self) -> None:
+        env = {
+            "R2_ACCESS_KEY_ID": "RAK",
+            "R2_SECRET_ACCESS_KEY": "RSK",
+            "AWS_ACCESS_KEY_ID": "DAK",
+            "AWS_SECRET_ACCESS_KEY": "DSK",
+        }
+        self.assertEqual(
+            ab.load_credentials(env=env, backend_name="r2"), ab.Credentials("RAK", "RSK")
+        )
+        self.assertEqual(
+            ab.load_credentials(env=env, backend_name="do-spaces"),
+            ab.Credentials("DAK", "DSK"),
+        )
+        # Generic credentials still win for any backend.
+        generic = {**env, "access_key": "GAK", "secret_key": "GSK"}
+        self.assertEqual(
+            ab.load_credentials(env=generic, backend_name="do-spaces"),
+            ab.Credentials("GAK", "GSK"),
+        )
+        # A Spaces backend with only R2_* keys still falls back to them.
+        only_r2 = {"R2_ACCESS_KEY_ID": "RAK", "R2_SECRET_ACCESS_KEY": "RSK"}
+        self.assertEqual(
+            ab.load_credentials(env=only_r2, backend_name="do-spaces"),
+            ab.Credentials("RAK", "RSK"),
+        )
+
     def test_r2_backend_requires_endpoint_or_account_id(self) -> None:
         with self.assertRaises(ValueError):
             ab.resolve_backend("r2", env={})

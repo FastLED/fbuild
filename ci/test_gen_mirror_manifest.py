@@ -207,6 +207,25 @@ class TestVersion(unittest.TestCase):
                 {"own/pkg/tool/1.0/a.tar.gz": gen.RecordedObject(5, None, "deadbeef")},
             )
 
+    def test_committed_shard_prefix_is_read_back_from_existing_shards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            (out_dir / "shards").mkdir()
+            key = "own/pkg/tool/1.0/a b.tar.gz"
+            r2 = "https://pub-example.r2.dev/"
+            with mock.patch.object(gen, "BUCKET", r2):
+                asset = gen.asset_of(key, 5, "dead", [])
+            shard = {"components": [{"id": key, "asset": asset}]}
+            (out_dir / "shards" / "0123456789abcdef.json").write_text(json.dumps(shard))
+            # A fresh process defaults BUCKET to Spaces; the committed R2
+            # prefix must still be recovered.
+            self.assertEqual(gen.committed_shard_prefix(out_dir), r2)
+
+    def test_committed_shard_prefix_is_none_without_shards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "shards").mkdir()
+            self.assertIsNone(gen.committed_shard_prefix(Path(tmp)))
+
 
 class TestIncrementalHash(unittest.TestCase):
     def run_hash_missing(self, objects: dict, known: dict, state: Path) -> dict:

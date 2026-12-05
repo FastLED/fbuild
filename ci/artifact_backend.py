@@ -280,15 +280,25 @@ def cloudflare_token_to_s3_credentials(
     return Credentials(access_key_id=resolved_id, secret_access_key=secret)
 
 
+_R2_PAIR = ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+_AWS_PAIR = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+
+
 def _creds_from_mapping(
-    data: Mapping[str, Any], *, allow_cloudflare_token: bool = True
+    data: Mapping[str, Any],
+    *,
+    allow_cloudflare_token: bool = True,
+    prefer_aws: bool = False,
 ) -> Credentials | None:
+    # Provider-specific pairs are ordered by the requested backend so an
+    # environment holding both R2_* and AWS_* (Spaces) keys hands each
+    # endpoint its own pair (#2263).
+    provider_pairs = (_AWS_PAIR, _R2_PAIR) if prefer_aws else (_R2_PAIR, _AWS_PAIR)
     pairs = (
         ("access_key", "secret_key"),
         ("access_key_id", "secret_access_key"),
         ("accessKeyId", "secretAccessKey"),
-        ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"),
-        ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+        *provider_pairs,
     )
     for ak_field, sk_field in pairs:
         ak = data.get(ak_field)
@@ -318,6 +328,7 @@ def load_credentials(
         "cloudflare-r2",
         "cloudflare",
     )
+    prefer_aws = not allow_cf
     if credentials_path is not None:
         text = credentials_path.read_text(encoding="utf-8")
         parsed: Mapping[str, Any]
@@ -325,13 +336,17 @@ def load_credentials(
             parsed = json.loads(text)
         else:
             parsed = parse_env_file(credentials_path)
-        creds = _creds_from_mapping(parsed, allow_cloudflare_token=allow_cf)
+        creds = _creds_from_mapping(
+            parsed, allow_cloudflare_token=allow_cf, prefer_aws=prefer_aws
+        )
         if creds is not None:
             return creds
         raise ValueError(
             f"{credentials_path}: no recognized access/secret key fields found"
         )
-    creds = _creds_from_mapping(env_map, allow_cloudflare_token=allow_cf)
+    creds = _creds_from_mapping(
+        env_map, allow_cloudflare_token=allow_cf, prefer_aws=prefer_aws
+    )
     if creds is not None:
         return creds
     raise ValueError(

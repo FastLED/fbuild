@@ -287,6 +287,25 @@ def load_existing(out_dir: Path) -> dict[str, RecordedObject]:
     return known
 
 
+def committed_shard_prefix(out_dir: Path) -> str | None:
+    """The bucket URL prefix the committed shards already point at, or ``None``.
+
+    Read back from the first asset so a later run in a fresh process keeps
+    the backend the shards were published against instead of resetting to
+    the process-default bucket (#2263)."""
+    for shard in generated_shards(out_dir):
+        for component in json.loads(shard.read_text()).get("components", []):
+            asset = component.get("asset")
+            urls = asset.get("urls") if isinstance(asset, dict) else None
+            if not urls:
+                continue
+            tail = quote(component["id"], safe="/")
+            first = urls[0]
+            if isinstance(first, str) and first.endswith(tail) and len(first) > len(tail):
+                return first[: -len(tail)]
+    return None
+
+
 def today_version(now: float | None = None) -> str:
     """The stamp for shards whose content changed: the UTC date, ``YYYY.MM.DD``."""
     return time.strftime("%Y.%m.%d", time.gmtime(now))
@@ -825,8 +844,13 @@ def main() -> int:
         BUCKET = args.shard_public_base.rstrip("/") + "/"
     elif args.public_base:
         BUCKET = backend.public_base.rstrip("/") + "/"
-    elif not (args.out_dir / "shards").is_dir():
-        BUCKET = backend.public_base.rstrip("/") + "/"
+    else:
+        committed = (
+            committed_shard_prefix(args.out_dir)
+            if (args.out_dir / "shards").is_dir()
+            else None
+        )
+        BUCKET = committed or backend.public_base.rstrip("/") + "/"
     mirrors = [parse_mirror_spec(spec) for spec in args.mirror] if args.mirror else None
 
     s3 = s3_client(args.credentials, backend=backend)

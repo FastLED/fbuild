@@ -549,6 +549,14 @@ def render_service_unit(
         "auto" if mirror._is_r2_backend(eff_backend) and raw_region == "sfo3" else raw_region,
     )
     eff_endpoint = (endpoint if endpoint is not None else BUCKET_ENDPOINT).strip()
+    if not eff_endpoint and mirror._is_r2_backend(eff_backend):
+        # The local client also honours R2_ENDPOINT (env or creds file); the
+        # droplet unit only reads FBUILD_MIRROR_ENDPOINT, so forward it (#2263).
+        eff_endpoint = (
+            mirror._creds_env_map(CREDS).get("R2_ENDPOINT")
+            or os.environ.get("R2_ENDPOINT")
+            or ""
+        ).strip()
     eff_creds_remote = _validate_unit_value("FBUILD_MIRROR_CREDS", creds_remote)
     env_lines = [
         "Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
