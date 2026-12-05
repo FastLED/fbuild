@@ -18,3 +18,19 @@ Run:
 ```bash
 soldr cargo bench -p fbuild-header-scan --bench scan_throughput
 ```
+
+## Recorded baseline
+
+First capture on a real host (2026-12-05, Linux x86_64, 16 cores, 1-min
+loadavg 3.4, `origin/main` `70cb5416`, `soldr cargo bench`). Criterion, 100
+samples:
+
+| fixture | time (median) | throughput |
+| --- | --- | --- |
+| tiny (~64 B) | 877 ns | 376 MiB/s |
+| medium (100 KB) | 250 µs | 390 MiB/s |
+| large (2 MB) | 5.36 ms | 373 MiB/s |
+
+Throughput is flat across sizes and ~7.5x the ≥ 50 MB/s P-03 floor, so the
+per-call overhead (tiny) is negligible and a regression in the large case is
+a real scanner slowdown.
