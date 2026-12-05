@@ -42,6 +42,9 @@ struct IndexMeta {
     serial: Option<u64>,
     #[serde(default)]
     source_url: Option<String>,
+    /// SHA-256 of the Index body these validators describe (#2263).
+    #[serde(default)]
+    body_sha256: Option<String>,
 }
 #[derive(Deserialize)]
 struct Tool {
@@ -208,18 +211,20 @@ impl Reader {
             return cached;
         }
         let prev_meta = read_index_meta(path);
-        let min_serial = prev_meta.serial.or_else(|| {
-            cached
-                .as_deref()
-                .and_then(parse_index)
-                .and_then(|i| i.serial)
-        });
+        // `max`, not preference: a stale sidecar must never lower the floor
+        // below the cached body's own serial (#2263).
+        let min_serial = prev_meta
+            .serial
+            .max(cached.as_deref().and_then(index_serial));
+        let cached_sha = cached.as_deref().map(sha256);
 
         for url in &self.sources {
-            let cond = cached
-                .as_ref()
-                .filter(|_| prev_meta.source_url.as_deref() == Some(url.as_str()))
-                .map(|_| &prev_meta);
+            // Validators are replayed only to the source that issued them and
+            // only while they still describe the body on disk (#2263).
+            let cond = (prev_meta.source_url.as_deref() == Some(url.as_str())
+                && cached_sha.is_some()
+                && prev_meta.body_sha256 == cached_sha)
+                .then_some(&prev_meta);
             match self.fetch_index_conditional(url, cond, min_serial).await {
                 IndexFetch::Fresh {
                     bytes,
@@ -227,19 +232,16 @@ impl Reader {
                     etag,
                     last_modified,
                 } => {
-                    if write_atomic(path, &bytes) {
-                        write_index_meta(
-                            path,
-                            &IndexMeta {
-                                etag,
-                                last_modified,
-                                serial: serial.or(min_serial),
-                                source_url: Some(url.clone()),
-                            },
-                        );
-                    }
-                    return Some(bytes);
+                    let meta = IndexMeta {
+                        etag,
+                        last_modified,
+                        serial: serial.max(min_serial),
+                        source_url: Some(url.clone()),
+                        body_sha256: Some(sha256(&bytes)),
+                    };
+                    return Some(commit_index(path, bytes, &meta));
                 }
+                IndexFetch::NotModified { .. } if cond.is_none() => {}
                 IndexFetch::NotModified {
                     etag,
                     last_modified,
@@ -253,6 +255,7 @@ impl Reader {
                                 last_modified: last_modified.or(prev_meta.last_modified),
                                 serial: min_serial,
                                 source_url: Some(url.clone()),
+                                body_sha256: prev_meta.body_sha256.clone(),
                             },
                         );
                         return Some(bytes);
@@ -462,6 +465,31 @@ fn header_str(
         .filter(|s| !s.is_empty())
 }
 
+fn index_serial(bytes: &[u8]) -> Option<u64> {
+    parse_index(bytes).and_then(|index| index.serial)
+}
+
+/// Publish a freshly fetched Index unless a concurrent refresh already
+/// committed a newer serial; in that case return the newer document (#2263).
+/// The check and the replace happen under one process-wide lock so two
+/// refreshes that both started from the same floor cannot reorder.
+fn commit_index(path: &Path, bytes: Vec<u8>, meta: &IndexMeta) -> Vec<u8> {
+    static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = std::fs::read(path)
+        .ok()
+        .filter(|b| b.len() <= LIMIT && parse_index(b).is_some())
+    {
+        if index_serial(&current) > meta.serial.max(index_serial(&bytes)) {
+            return current;
+        }
+    }
+    if write_atomic(path, &bytes) {
+        write_index_meta(path, meta);
+    }
+    bytes
+}
+
 fn read_index_meta(path: &Path) -> IndexMeta {
     std::fs::read(path.with_extension("meta.json"))
         .ok()
@@ -519,4 +547,80 @@ pub(super) fn allowed_url(url: &str) -> bool {
                 || (u.scheme() == "http"
                     && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
     })
+}
+
+#[cfg(test)]
+mod serial_tests {
+    //! #2263: rollback floor, body-bound validators, and commit ordering.
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn index(serial: u64) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "kind": "Index", "schema_version": 1, "serial": serial, "tools": {}
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn stale_sidecar_neither_lowers_floor_nor_replays_validators() {
+        let saw_inm = Arc::new(AtomicUsize::new(0));
+        let saw = saw_inm.clone();
+        let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+            let saw = saw.clone();
+            async move {
+                use axum::response::IntoResponse;
+                if headers.contains_key(axum::http::header::IF_NONE_MATCH) {
+                    saw.fetch_add(1, Ordering::SeqCst);
+                    return axum::http::StatusCode::NOT_MODIFIED.into_response();
+                }
+                ([(axum::http::header::ETAG, "\"e5\"")], index(5)).into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/manifest.json", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let reader = Reader::new(temp.path(), vec![url.clone()], reqwest::Client::new());
+        let path = reader.index_cache();
+        std::fs::create_dir_all(path.as_path().parent().unwrap()).unwrap();
+        // Body 6 committed, sidecar still describes an older body at serial 5.
+        std::fs::write(path.as_path(), index(6)).unwrap();
+        write_index_meta(
+            path.as_path(),
+            &IndexMeta {
+                etag: Some("\"e5\"".into()),
+                serial: Some(5),
+                source_url: Some(url),
+                body_sha256: Some(sha256(&index(5))),
+                ..IndexMeta::default()
+            },
+        );
+        let got = reader.load_index(path.as_path(), Duration::ZERO).await.unwrap();
+        assert_eq!(index_serial(&got), Some(6), "serial 5 must not replace 6");
+        assert_eq!(saw_inm.load(Ordering::SeqCst), 0, "mismatched validators sent");
+        task.abort();
+    }
+
+    #[test]
+    fn commit_keeps_a_newer_concurrently_accepted_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("index.json");
+        let meta = |serial| IndexMeta {
+            serial: Some(serial),
+            ..IndexMeta::default()
+        };
+        assert_eq!(commit_index(&path, index(7), &meta(7)), index(7));
+        // A slower refresh that started from floor 5 must not overwrite 7.
+        assert_eq!(commit_index(&path, index(6), &meta(6)), index(7));
+        assert_eq!(std::fs::read(&path).unwrap(), index(7));
+        // A newer document still wins.
+        assert_eq!(commit_index(&path, index(8), &meta(8)), index(8));
+        assert_eq!(std::fs::read(&path).unwrap(), index(8));
+    }
 }
