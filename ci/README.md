@@ -51,6 +51,32 @@ the terminal Bosn reports. The migration is tracked in
 [FastLED/fbuild#1635](https://github.com/FastLED/fbuild/issues/1635) and
 [FastLED/fbuild#1643](https://github.com/FastLED/fbuild/issues/1643).
 
+## Measured cost of the `lint` lane
+
+`ci.local_gate --lane lint` runs `soldr lint rust --cross-dylint`: formatting,
+Clippy for the host plus all eight triples in `[workspace.metadata.soldr].targets`,
+and Dylint per target. Fleet policy RUST-033 (FastLED/fbuild#1793 cell 6) keeps
+the lane opt-in until a warm run is measured at `<= max(30 s, 10 % of cold)`.
+Measured 2026-12-05 on a 16-core Linux host (load 1.4-3.7 during the warm runs)
+at `origin/main bf4d1baa`, with `SOLDR_CACHE_DIR` pointed at an empty root so the
+cold run could not hit the shared 13 GB zccache:
+
+| case | wall clock | share of cold |
+|---|---|---|
+| cold: fresh worktree, empty zccache, first-time toolchain/syslib/dylint-nightly fetch | 2110 s | 100 % |
+| warm: one-line edit in a leaf crate (one crate rechecks) | 524 s | 24.9 % |
+| warm: one-line edit in a wide-fanout crate (`fbuild-paths`) | 1146 s | 54.3 % |
+
+Both warm cases miss the bound (211 s at this cold) — by 2.5x and 5.4x — so the
+lane stays opt-in and `ci.local_gate` keeps `lane == "lint"`. The floor is
+structural, not a caching defect: eight cross-target Clippy passes plus a
+per-target Dylint library build cost ~8 min even when a leaf edit invalidates a
+single crate, and an edit to a core crate re-fingerprints the workspace for
+every target. Meeting a 10 % warm bound needs the lane split (host-only by
+default, cross targets behind their own flag) or a Dylint library build that
+survives a source change; until then, quote these numbers instead of assuming a
+warm cache makes the lane cheap.
+
 ## Optional local proof and repository copies
 
 Bosn freezes source into a separate Git snapshot so concurrent edits cannot change
