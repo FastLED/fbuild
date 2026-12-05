@@ -261,6 +261,21 @@ pub(super) async fn resolve_candidates(url: &str) -> Candidates {
     }
 }
 
+/// Operator mirror candidates for `url` in attempt order when
+/// `FBUILD_DOWNLOAD_MIRRORS` is set (which also disables manifest lookup),
+/// so callers that bypass [`resolve_candidates`] still honour it (#2263).
+pub(crate) fn operator_candidate_urls(url: &str) -> Option<Vec<String>> {
+    std::env::var(MIRRORS_ENV).ok()?;
+    let candidates = resolve_with_mirrors(url, None, &[]);
+    Some(
+        candidates
+            .order
+            .iter()
+            .map(|&i| candidates.urls[i].clone())
+            .collect(),
+    )
+}
+
 /// Built-in mirror templates, prefixed with any Index-declared `mirrors[]`.
 /// Returns empty when `FBUILD_ARTIFACT_MIRRORS` is explicitly set to empty.
 fn default_mirror_templates(index_mirrors: &[String]) -> Vec<String> {

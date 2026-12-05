@@ -412,9 +412,22 @@ impl FetchRequest<'_> {
     }
 }
 
+/// Whole-bundle candidates: operator mirrors (`FBUILD_DOWNLOAD_MIRRORS`, which
+/// disables manifest lookup) first resolved like `download_file` did, then the
+/// selection's own URLs not already listed (#2263).
+pub(crate) fn whole_download_urls(selected: &Selection) -> Vec<String> {
+    let mut candidates =
+        downloader::mirrors::operator_candidate_urls(&selected.url).unwrap_or_default();
+    for url in std::iter::once(&selected.url).chain(&selected.fallback_urls) {
+        if !candidates.contains(url) {
+            candidates.push(url.clone());
+        }
+    }
+    candidates
+}
+
 async fn download_whole_candidates(selected: &Selection, scratch: &Path) -> Result<NormalizedPath> {
-    let mut candidates = vec![selected.url.clone()];
-    candidates.extend(selected.fallback_urls.iter().cloned());
+    let candidates = whole_download_urls(selected);
     let filename = selected
         .url
         .rsplit('/')

@@ -872,3 +872,35 @@ async fn verified_download_falls_back_to_tripped_candidate() {
     assert_eq!(bad_hits.load(Ordering::SeqCst), 1, "untripped tried first");
     assert_eq!(good_hits.load(Ordering::SeqCst), 1);
 }
+
+/// #2263: whole-bundle downloads honour `FBUILD_DOWNLOAD_MIRRORS` even though
+/// it disables manifest lookup, keeping the vendor URL as a candidate.
+#[tokio::test]
+async fn whole_bundle_urls_apply_operator_mirrors() {
+    let _guard = network_test_guard().await;
+    let vendor = "https://github.com/espressif/esp32-arduino-libs/releases/download/x/libs.zip";
+    let selected = crate::variants::Selection {
+        url: vendor.to_string(),
+        fallback_urls: Vec::new(),
+        slice: None,
+        chip: None,
+        checksum: None,
+    };
+    {
+        let _unset = ScopedEnv::unset(MIRRORS_ENV);
+        assert_eq!(
+            crate::variants::whole_download_urls(&selected),
+            vec![vendor.to_string()]
+        );
+    }
+    let _mirrors = ScopedEnv::set(MIRRORS_ENV, "https://operator.example/{filename}");
+    let _first = ScopedEnv::set(MIRROR_FIRST_ENV, "1");
+    let urls = crate::variants::whole_download_urls(&selected);
+    assert_eq!(
+        urls,
+        vec![
+            "https://operator.example/libs.zip".to_string(),
+            vendor.to_string()
+        ]
+    );
+}
