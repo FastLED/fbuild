@@ -404,7 +404,6 @@ impl FetchRequest<'_> {
                 &slice.sha256,
             )
             .await?
-            .into_path_buf()
         } else {
             download_whole_candidates(selected, scratch.path()).await?
         };
@@ -413,10 +412,7 @@ impl FetchRequest<'_> {
     }
 }
 
-async fn download_whole_candidates(
-    selected: &Selection,
-    scratch: &Path,
-) -> Result<std::path::PathBuf> {
+async fn download_whole_candidates(selected: &Selection, scratch: &Path) -> Result<NormalizedPath> {
     let mut candidates = vec![selected.url.clone()];
     candidates.extend(selected.fallback_urls.iter().cloned());
     let filename = selected
@@ -432,7 +428,6 @@ async fn download_whole_candidates(
         selected.checksum.as_deref(),
     )
     .await
-    .map(NormalizedPath::into_path_buf)
 }
 
 fn verify(path: &Path, slice: Option<&SliceEntry>) -> Result<()> {
