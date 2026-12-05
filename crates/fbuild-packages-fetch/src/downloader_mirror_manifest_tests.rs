@@ -225,8 +225,8 @@ fn committed_toolchain_shard_resolves_the_esp32s3_slice() {
     // document is held to.
     assert_eq!(entry.urls.len(), 2);
     assert!(
-        entry.urls[0].starts_with("https://fbuild.sfo3."),
-        "{:?}",
+        super::manifest::extract_bucket_key_from_url(&entry.urls[0]).is_some(),
+        "urls[0] must point at an allowlisted artifact bucket: {:?}",
         entry.urls
     );
     assert_eq!(entry.urls[1], VENDOR_XTENSA);
@@ -237,8 +237,8 @@ fn committed_toolchain_shard_resolves_the_esp32s3_slice() {
         .expect("esp32s3 slice");
     assert_eq!(slice.format, "tar.zst");
     assert!(
-        slice.url.starts_with("https://fbuild.sfo3."),
-        "{}",
+        super::manifest::extract_bucket_key_from_url(&slice.url).is_some(),
+        "slice.url must point at an allowlisted artifact bucket: {}",
         slice.url
     );
     assert!(slice.size > 0);
@@ -844,129 +844,5 @@ async fn candidates_never_include_platformio_mirrors() {
     }
 }
 
-// ------------------------------------------------------- published documents
-
-fn site_mirror() -> fbuild_core::path::NormalizedPath {
-    fbuild_core::path::NormalizedPath::new(env!("CARGO_MANIFEST_DIR")).join("../../site/mirror")
-}
-
-/// The committed index and shards (what Pages serves) pass this reader's
-/// validation: every shard hashes to its descriptor, and every entry puts
-/// the bucket first with a sha256.
-#[tokio::test]
-async fn committed_manifest_is_accepted_and_prefers_the_bucket() {
-    let _guard = network_test_guard().await;
-    let _m = ScopedEnv::unset(MIRRORS_ENV);
-    let _f = ScopedEnv::unset(MIRROR_FIRST_ENV);
-    let bytes = std::fs::read(site_mirror().join("manifest.json").as_path()).unwrap();
-    let m = MirrorManifest::parse(&bytes).expect("site/mirror/manifest.json must validate");
-    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let tools = doc["tools"].as_object().expect("an Index");
-    assert!(tools.contains_key("platformio"));
-    let mut checked = 0;
-    for owner in tools.keys() {
-        let shard_ref = m.shard_ref(owner).unwrap();
-        let shard_bytes = std::fs::read(site_mirror().join(&shard_ref.url).as_path()).unwrap();
-        assert_eq!(sha_hex(&shard_bytes), shard_ref.sha256, "{owner}");
-        assert_eq!(shard_bytes.len() as u64, shard_ref.size_bytes, "{owner}");
-        let shard_doc: serde_json::Value = serde_json::from_slice(&shard_bytes).unwrap();
-        let shard = MirrorManifest::parse(&shard_bytes).unwrap();
-        for component in shard_doc["components"].as_array().unwrap() {
-            let urls: Vec<&str> = component["asset"]["urls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|u| u.as_str().unwrap())
-                .collect();
-            assert!(urls[0].starts_with("https://fbuild.sfo3.digitaloceanspaces.com/"));
-            // Registry shards pair the bucket copy with the PlatformIO vendor
-            // URL. The prebuilt ESP libs shard pairs it with the upstream
-            // GitHub release instead, and carries additive per-chip slices.
-            if urls
-                .iter()
-                .any(|u| u.contains("dl.registry.platformio.org"))
-            {
-                assert!(urls[1].starts_with("https://dl.registry.platformio.org/download/"));
-            }
-            let c = resolve_with(urls[1], shard.lookup(urls[1]));
-            assert_eq!(c.urls[c.order[0]], urls[0]);
-            assert!(c.mirror_sha256.is_some());
-            checked += 1;
-        }
-    }
-    assert!(checked > 1000, "only {checked} entries");
-}
-
-/// Live: the published index is reachable and its platformio shard verifies.
-#[tokio::test]
-#[ignore = "network: fetches https://fastled.github.io/fbuild/mirror/manifest.json"]
-async fn published_manifest_resolves_live() {
-    let vendor = "https://dl.registry.platformio.org/download/platformio/tool/framework-arduino-avr/5.4.0/framework-arduino-avr-5.4.0.tar.gz";
-    for source in super::manifest::manifest_urls() {
-        let m = load_with(
-            &test_client(),
-            std::slice::from_ref(&source),
-            None,
-            CACHE_TTL,
-        )
-        .await
-        .unwrap_or_else(|| panic!("{source} did not serve a valid manifest"));
-        let entry = found(&m, vendor, Some("platformio")).await;
-        assert!(entry.urls[0].starts_with("https://fbuild.sfo3.digitaloceanspaces.com/"));
-        assert!(entry.sha256.is_some());
-    }
-}
-
-// ------------------------------------------------- #1825 item 4: shardless
-
-/// An owner the Index lists but whose shard cannot be loaded is told apart
-/// from an owner it does not list at all, so the download path can prefer the
-/// vendor over unverified bucket bytes (FastLED/fbuild#1825).
-#[tokio::test]
-async fn entry_lookup_tells_an_unavailable_shard_from_an_unlisted_owner() {
-    let _guard = network_test_guard().await;
-    let shard = doc(&component(
-        &[BUCKET, VENDOR],
-        &format!(r#","sha256":"{HELLO_SHA}""#),
-    ));
-    let (sources, _) = sharded("o", &shard, vec![http_ok(&shard)]).await;
-    let m = load_with(&test_client(), &sources, None, CACHE_TTL)
-        .await
-        .unwrap();
-    assert!(
-        matches!(
-            m.entry_lookup(VENDOR, Some("o")).await,
-            EntryLookup::Found(_)
-        ),
-        "the shard lists the URL"
-    );
-    // Listed owner, URL absent from its shard; and owners the Index omits.
-    assert!(matches!(
-        m.entry_lookup(OTHER, Some("o")).await,
-        EntryLookup::NotListed
-    ));
-    assert!(matches!(
-        m.entry_lookup(VENDOR, Some("other")).await,
-        EntryLookup::NotListed
-    ));
-    assert!(matches!(
-        m.entry_lookup(VENDOR, None).await,
-        EntryLookup::NotListed
-    ));
-
-    // A shard the Index lists but nobody serves is Unavailable, not NotListed.
-    for served in [DOWN, http_ok("<html>")] {
-        let (sources, _) = sharded("o", &shard, vec![served]).await;
-        let m = load_with(&test_client(), &sources, None, CACHE_TTL)
-            .await
-            .unwrap();
-        assert!(
-            matches!(
-                m.entry_lookup(VENDOR, Some("o")).await,
-                EntryLookup::Unavailable
-            ),
-            "a served {served:?} shard must report the owner as unavailable"
-        );
-        assert!(!listed(&m, VENDOR, Some("o")).await);
-    }
-}
+#[path = "downloader_mirror_manifest_published_tests.rs"]
+mod published;

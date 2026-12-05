@@ -118,8 +118,34 @@ pub fn valid_sha(value: &str) -> bool {
 #[cfg(test)]
 mod tests;
 
+/// Bucket object key for a prebuilt archive: preserves a published Decision-2
+/// `v1/...` path when present on `asset.urls`, otherwise falls back to the
+/// local identity layout `prebuilt/<fw>/<ver>/<arch>/fp-<sha16>/<filename>`.
+fn prebuilt_object_key(asset: &Asset, query: &Query, prefix: &str) -> String {
+    for url in &asset.urls {
+        if let Some(key) = crate::downloader::manifest::extract_bucket_key_from_url(url) {
+            if key.starts_with("v1/") && crate::downloader::manifest::is_safe_relative_path(&key) {
+                return key;
+            }
+        }
+        if let Ok(parsed) = reqwest::Url::parse(url) {
+            let trimmed = parsed.path().trim_start_matches('/');
+            if trimmed.starts_with("v1/")
+                && crate::downloader::manifest::is_safe_relative_path(trimmed)
+            {
+                return trimmed.to_string();
+            }
+        }
+    }
+    format!(
+        "prebuilt/{}/{}/{}/fp-{}/{}",
+        query.framework, query.version, query.arch, prefix, asset.filename
+    )
+}
+
 /// Explicit operator mirrors precede published mirrors by default. An empty
-/// override disables published mirrors; prebuilt archives have no vendor URL.
+/// (or separator-only) override disables published mirrors; prebuilt archives
+/// have no vendor URL. Duplicate URLs are deduplicated preserving order.
 pub fn operator_urls(
     asset: &Asset,
     query: &Query,
@@ -127,21 +153,21 @@ pub fn operator_urls(
     mirror_first: bool,
 ) -> Vec<String> {
     let Some(value) = overrides else {
-        return asset.urls.clone();
+        return dedup_urls(asset.urls.clone());
     };
-    if value.trim().is_empty() {
+    let entries: Vec<&str> = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if entries.is_empty() {
         return Vec::new();
     }
     let Some(prefix) = query.fp.get(..16) else {
         return Vec::new();
     };
-    let path = format!(
-        "prebuilt/{}/{}/{}/fp-{}/{}",
-        query.framework, query.version, query.arch, prefix, asset.filename
-    );
-    let mut operators: Vec<_> = value
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
+    let path = prebuilt_object_key(asset, query, prefix);
+    let mut operators: Vec<String> = entries
+        .into_iter()
         .map(|base| {
             if base.contains("{path}") || base.contains("{filename}") {
                 base.replace("{path}", &path)
@@ -154,14 +180,24 @@ pub fn operator_urls(
     let mut published = asset.urls.clone();
     if mirror_first {
         operators.extend(published);
-        operators
+        dedup_urls(operators)
     } else {
         if published.is_empty() {
-            return operators;
+            return dedup_urls(operators);
         }
         let first = published.remove(0);
         operators.extend(published);
         operators.insert(0, first);
-        operators
+        dedup_urls(operators)
     }
+}
+
+fn dedup_urls(urls: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(urls.len());
+    for url in urls {
+        if !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
 }

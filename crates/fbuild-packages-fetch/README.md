@@ -10,7 +10,9 @@ Extracted from `fbuild-packages` for compile parallelism (FastLED/fbuild#1008 Ph
 |---|---|
 | `FBUILD_DOWNLOAD_MAX_ATTEMPTS` | Attempts per URL, clamped to 1-20 (default 5). For streaming downloads it bounds *consecutive attempts that make no progress*: an attempt that advances the partial file resets the count (a separate 40-attempt ceiling remains), so `1` does not disable resuming a download that is making headway. |
 | `FBUILD_DOWNLOAD_MAX_WAIT` | Ceiling in seconds on any single *scheduled* backoff (default 60). A server's `Retry-After` is not bound by it (only by the separate 120 s cap). |
-| `FBUILD_DOWNLOAD_MIRRORS` | Comma/whitespace separated mirrors. Each is a base URL (the file name is appended) or a template containing `{filename}` or `{path}`. **Unset** means fbuild's own bucket, `https://fbuild.sfo3.digitaloceanspaces.com/{path}`, for PlatformIO registry and GitHub downloads (FastLED/fbuild#1806); set it to replace that list, or to an empty string to opt out. Downloaded bytes are still checked against the caller's SHA-256. |
+| `FBUILD_DOWNLOAD_MIRRORS` | Comma/whitespace separated mirrors. Each is a base URL (the file name is appended) or a template containing `{filename}` or `{path}`. **Unset** means fbuild's built-in mirrors — Cloudflare R2 (`https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev/{path}`) first, falling back to DigitalOcean Spaces (`https://fbuild.sfo3.digitaloceanspaces.com/{path}`) — for PlatformIO registry and mirrored vendor downloads (FastLED/fbuild#1806, #2239); set it to replace that list, or to an empty string to opt out. Downloaded bytes are still checked against the caller's SHA-256. |
+| `FBUILD_ARTIFACT_MIRRORS` | Comma/whitespace separated mirror base URLs replacing the Index's `mirrors[]` array (allowlist-checked; empty disables Index-driven mirror expansion; FastLED/fbuild#2239). |
+| `FBUILD_MIRROR_MANIFEST_TTL_SECS` | Overrides the manifest fresh cache TTL in seconds (default `300`, 5 minutes). |
 | `FBUILD_DOWNLOAD_MIRROR_FIRST` | Truthy (anything but empty, `0`, `false`) tries every mirror *before* the primary URL; falsy tries the primary first. The primary is always in the list, so a mirror missing the file still falls through. Unset means mirror-first for the built-in bucket and primary-first for mirrors you configured. |
 
 `{path}` is the key a mirror bucket stores the file under:
@@ -76,9 +78,19 @@ the normal precedence applies.
 | `FBUILD_MIRROR_MANIFEST_URL` | Manifest source(s), comma/whitespace separated. Empty disables the manifest. Default: the Pages URL, then the raw file on `main`. |
 
 The manifest is fetched once per process (10 s budget per source) and cached
-under `<cache root>/mirror-manifest/` for 24 h. If the server is down or serves
+under `<cache root>/mirror-manifest/` with a 5-minute fresh TTL (`CACHE_TTL`,
+overridable via `FBUILD_MIRROR_MANIFEST_TTL_SECS`), conditional GET
+(`If-None-Match` / `If-Modified-Since` -> `304 Not Modified`), monotonic
+`serial` rollback rejection, and one-shot miss-triggered revalidation when a
+lookup misses against a cached manifest older than 60 s (FastLED/fbuild#2239).
+Top-level `mirrors[]` entries on the `Index` document steer downloads (regular
+packages, per-chip slices, and prebuilt core archives) across allowlisted
+artifact backends (`*.r2.dev`, `*.digitaloceanspaces.com`, `artifacts.fbuild.dev`,
+etc.) without rewriting the 8,000+ shards; malformed mirror entries are dropped
+individually, and a mirror host that fails 3 consecutive times in a process is
+skipped by a per-process circuit breaker. If the server is down or serves
 an invalid document, fbuild uses the stale cache; with no cache, it uses the
-built-in rule. One invalid entry (non-HTTPS URL, duplicate URL, bad sha256,
+built-in rule. One invalid asset entry (non-HTTPS URL, duplicate URL, bad sha256,
 wrong `kind`/`schema_version`, unsafe shard path) rejects the whole document.
 A body over 8 MiB is also rejected. Downloads to the loopback host never
 consult the manifest.

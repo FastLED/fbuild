@@ -431,3 +431,55 @@ fn a_short_asset_name_is_untouched() {
     assert_eq!(sanitized("prebuilt.tar.zst"), "prebuilt.tar.zst");
     assert_eq!(sanitized("..danger/../x.zip"), "x.zip");
 }
+
+/// #2263: a tripped source is kept as a last resort, tried only after the
+/// untripped sources fail to produce a verified asset.
+#[tokio::test]
+async fn a_tripped_source_is_tried_last_instead_of_dropped() {
+    let bytes = body(2000);
+    let (good_url, good, good_task) = server(Plan::new(&bytes)).await;
+    let (bad_url, bad, bad_task) = server(Plan {
+        corrupt: true,
+        ..Plan::new(&bytes)
+    })
+    .await;
+    let breaker = crate::downloader::mirrors::circuit_breaker();
+    for _ in 0..crate::downloader::mirrors::CIRCUIT_BREAKER_THRESHOLD {
+        breaker.record_failure(&good_url);
+    }
+    assert!(breaker.is_tripped(&good_url));
+    let temp = tempfile::tempdir().unwrap();
+    let mut spec = asset(&good_url, &bytes);
+    spec.urls.push(bad_url);
+    let artifact = fetcher(temp.path()).fetch(&spec).await.unwrap();
+    assert_eq!(std::fs::read(artifact.path.as_path()).unwrap(), bytes);
+    assert_eq!(artifact.url.as_deref(), Some(good_url.as_str()));
+    assert!(
+        bad.count.load(Ordering::SeqCst) >= 1,
+        "untripped tried first"
+    );
+    assert_eq!(good.count.load(Ordering::SeqCst), 1);
+    bad_task.abort();
+    good_task.abort();
+}
+
+/// #2263: remote failures feed the breaker; a 404, our own 416 and local
+/// disk errors do not.
+#[test]
+fn only_source_faults_count_against_the_breaker() {
+    let status = |status| FetchError::Status {
+        path: "u".into(),
+        status,
+    };
+    assert!(counts_against_source(&status(500)));
+    assert!(!counts_against_source(&status(404)));
+    assert!(!counts_against_source(&status(416)));
+    assert!(counts_against_source(&FetchError::Transport {
+        path: "u".into(),
+        error: "body stalled".into(),
+    }));
+    assert!(!counts_against_source(&FetchError::Disk {
+        path: "p".into(),
+        error: "No space left on device".into(),
+    }));
+}

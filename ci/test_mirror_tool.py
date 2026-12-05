@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import shutil
 import sqlite3
@@ -101,8 +102,28 @@ class FetchOneTest(unittest.TestCase):
         self.assertEqual(len(s3.uploads), 1)
         _, bucket, key, extra, data = s3.uploads[0]
         self.assertEqual((bucket, key, data), (mirror.BUCKET, KEY, body))
-        self.assertEqual(extra, {"ACL": "public-read"})
+        self.assertEqual(
+            extra,
+            {
+                "ACL": "public-read",
+                "CacheControl": mirror.CACHE_CONTROL,
+            },
+        )
         self.assertEqual(leftovers, [], "the temp download must be removed")
+
+    def test_r2_mode_omits_acl_and_keeps_cache_control(self) -> None:
+        body = b"r2 archive bytes"
+        sha = hashlib.sha256(body).hexdigest()
+        prev_acl = mirror.USE_ACL
+        mirror.USE_ACL = False
+        try:
+            result, s3, _ = fetch([FakeResponse(200, body)], sha, len(body))
+        finally:
+            mirror.USE_ACL = prev_acl
+        self.assertEqual(result, ("done", None, len(body)))
+        extra = s3.uploads[0][3]
+        self.assertNotIn("ACL", extra)
+        self.assertEqual(extra["CacheControl"], mirror.CACHE_CONTROL)
 
     def test_size_disagreement_is_recorded_as_metadata(self) -> None:
         body = b"abc"
@@ -1038,3 +1059,55 @@ class BackupRetentionTest(unittest.TestCase):
         for extra in (["--since", "2026-10-01"], ["--package", "a/b/c"]):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):
                 update.parse_args(["--prune-backups", "2", *extra])
+
+
+class R2BackendMirrorOpsTests(unittest.TestCase):
+    """#2241: rotate.py systemd unit + mirror.py Cloudflare agent.env support."""
+
+    def test_render_service_unit_forwards_r2_backend_env(self) -> None:
+        unit = rotate.render_service_unit(
+            "PlatformIO/6.2.0 (fbuild-mirror)",
+            bucket="fbuild",
+            region="sfo3",
+            backend="r2",
+            endpoint="https://acct123.r2.cloudflarestorage.com",
+            creds_remote="/etc/fbuild-mirror/creds.env",
+            account_id="acct123",
+            no_acl="1",
+            cache_control="public, max-age=31536000, immutable",
+        )
+        self.assertIn("Environment=FBUILD_ARTIFACT_BACKEND=r2", unit)
+        self.assertIn("Environment=FBUILD_MIRROR_REGION=auto", unit)
+        self.assertIn('Environment="FBUILD_MIRROR_ENDPOINT=https://acct123.r2.cloudflarestorage.com"', unit)
+        self.assertIn("Environment=CLOUDFLARE_ACCOUNT_ID=acct123", unit)
+        self.assertIn("Environment=FBUILD_MIRROR_CREDS=/etc/fbuild-mirror/creds.env", unit)
+
+    def test_render_service_unit_forwards_r2_endpoint_env(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"R2_ENDPOINT": "https://ep.r2.cloudflarestorage.com", "CLOUDFLARE_ACCOUNT_ID": ""},
+        ), mock.patch.object(rotate, "CREDS", Path("/nonexistent/creds.json")):
+            unit = rotate.render_service_unit(
+                "ua", bucket="fbuild", region="auto", backend="r2", endpoint=""
+            )
+        self.assertIn(
+            'Environment="FBUILD_MIRROR_ENDPOINT=https://ep.r2.cloudflarestorage.com"', unit
+        )
+
+    def test_mirror_loads_cloudflare_agent_env_and_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            creds = Path(tmp) / "agent.env"
+            creds.write_text(
+                "export CLOUDFLARE_ACCOUNT_ID=acct999 # prod\n"
+                "CLOUDFLARE_TOKEN_ID=tid-abc\n"
+                "CLOUDFLARE_API_TOKEN=secret-tok\n",
+                encoding="utf-8",
+            )
+            region, endpoint = mirror._resolve_s3_endpoint(
+                creds_path=creds, backend="r2", region="sfo3", endpoint=""
+            )
+            self.assertEqual(region, "auto")
+            self.assertEqual(endpoint, "https://acct999.r2.cloudflarestorage.com")
+            ak, sk = mirror._load_s3_credentials(creds, backend="r2")
+            self.assertEqual(ak, "tid-abc")
+            self.assertEqual(sk, hashlib.sha256(b"secret-tok").hexdigest())

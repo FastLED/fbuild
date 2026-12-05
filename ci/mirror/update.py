@@ -249,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     status = publish(db_path, read, user_agent)
     print(
         "next: uv run --no-project --with boto3 python ci/gen_mirror_manifest.py"
-        f" --credentials {rotate.CREDS} (then --check) and commit site/mirror/"
+        f" --backend {rotate.BUCKET_BACKEND} --credentials {rotate.CREDS}"
+        " (then --check) and commit site/mirror/"
     )
     return status
 

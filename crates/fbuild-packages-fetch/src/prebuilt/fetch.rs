@@ -51,6 +51,12 @@ pub enum FetchError {
     TooLarge { declared: u64, limit: u64 },
     #[error("transport failure on {path}: {error}")]
     Transport { path: String, error: String },
+    /// The source answered with a status the ladder cannot use.
+    #[error("HTTP {status} from {path}")]
+    Status { path: String, status: u16 },
+    /// A local filesystem failure: never the source's fault.
+    #[error("local disk failure on {path}: {error}")]
+    Disk { path: String, error: String },
     #[error("no source produced a verified asset: {last_error}")]
     Exhausted { last_error: String },
 }
@@ -157,7 +163,11 @@ impl Fetcher {
         let partial = self.dest.join(format!(".{}.partial", asset.sha256));
         let sidecar = self.dest.join(format!(".{}.partial.json", asset.sha256));
         let mut last_error = String::from("asset names no usable https source");
-        for url in asset.urls.iter().filter(|url| allowed_url(url)) {
+        let breaker = crate::downloader::mirrors::circuit_breaker();
+        let allowed: Vec<&String> = asset.urls.iter().filter(|url| allowed_url(url)).collect();
+        let candidates =
+            crate::downloader::mirrors::tripped_last(allowed, |url| breaker.is_tripped(url));
+        for url in candidates {
             for fresh in [false, true] {
                 if fresh {
                     remove(&partial).await;
@@ -169,6 +179,9 @@ impl Fetcher {
                     self.resume_or_start(url, asset, &partial, &sidecar).await
                 };
                 if let Err(error) = attempt {
+                    if counts_against_source(&error) {
+                        breaker.record_failure(url);
+                    }
                     last_error = format!("{url}: {error}");
                     continue;
                 }
@@ -179,6 +192,7 @@ impl Fetcher {
                             .await
                             .map_err(|error| self.io(&final_path, error))?;
                         remove(&sidecar).await;
+                        breaker.record_success(url);
                         return Ok(Artifact {
                             path: final_path,
                             url: Some(url.clone()),
@@ -190,6 +204,7 @@ impl Fetcher {
                         // partial; only a clean restart can cure it.
                         remove(&partial).await;
                         remove(&sidecar).await;
+                        breaker.record_failure(url);
                         last_error = format!("{url}: body did not match {}", asset.sha256);
                     }
                 }
@@ -304,15 +319,15 @@ impl Fetcher {
             416 => {
                 remove(partial).await;
                 remove(sidecar).await;
-                return Err(FetchError::Transport {
+                return Err(FetchError::Status {
                     path: url.to_owned(),
-                    error: "416 range not satisfiable; partial discarded".into(),
+                    status: 416,
                 });
             }
             other => {
-                return Err(FetchError::Transport {
+                return Err(FetchError::Status {
                     path: url.to_owned(),
-                    error: format!("unexpected status {other}"),
+                    status: other,
                 });
             }
         };
@@ -443,10 +458,25 @@ impl Fetcher {
     }
 
     fn io(&self, path: &NormalizedPath, error: std::io::Error) -> FetchError {
-        FetchError::Transport {
+        FetchError::Disk {
             path: path.display_slash(),
             error: error.to_string(),
         }
+    }
+}
+
+/// Whether a failed attempt is the source's fault and should feed the mirror
+/// circuit breaker (#2263): network errors, stalls, bad bodies and non-404
+/// statuses do; a per-object 404, a 416 on our own stale partial, and local
+/// disk failures do not.
+pub(super) fn counts_against_source(error: &FetchError) -> bool {
+    match error {
+        FetchError::Status { status, .. } => !matches!(status, 404 | 416),
+        FetchError::Disk { .. } => false,
+        FetchError::Transport { .. }
+        | FetchError::Exhausted { .. }
+        | FetchError::Invalid(_)
+        | FetchError::TooLarge { .. } => true,
     }
 }
 

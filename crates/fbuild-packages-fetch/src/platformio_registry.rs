@@ -188,20 +188,22 @@ impl RegistryClient {
     }
 
     async fn index(&self) -> Result<Arc<MirrorManifest>, RegistryError> {
-        self.manifest
-            .get_or_init(|| async {
-                match &self.index {
-                    IndexSource::Published => published_manifest().await,
-                    IndexSource::At(url) => {
-                        load_with(&self.client, std::slice::from_ref(url), None, CACHE_TTL)
-                            .await
-                            .map(Arc::new)
-                    }
-                }
-            })
-            .await
-            .clone()
-            .ok_or_else(|| RegistryError::IndexUnavailable(self.index.describe().to_string()))
+        let manifest = match &self.index {
+            // Delegate directly to the TTL-aware process manifest cache so
+            // long-lived `fbuild-daemon` instances pick up manifest refreshes
+            // and backend switchovers without restart (FastLED/fbuild#2241).
+            IndexSource::Published => published_manifest().await,
+            IndexSource::At(url) => self
+                .manifest
+                .get_or_init(|| async {
+                    load_with(&self.client, std::slice::from_ref(url), None, CACHE_TTL)
+                        .await
+                        .map(Arc::new)
+                })
+                .await
+                .clone(),
+        };
+        manifest.ok_or_else(|| RegistryError::IndexUnavailable(self.index.describe().to_string()))
     }
 
     /// Resolve through a host-specific on-disk metadata lock. Check/dry-run

@@ -326,6 +326,12 @@ class ServedBinTests(unittest.TestCase):
             bench.served_bin("https://fbuild.sfo3.digitaloceanspaces.com/a/b.tar.zst"),
             "fbuild.sfo3.digitaloceanspaces.com",
         )
+        self.assertEqual(
+            bench.served_bin(
+                "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev/v1/a/b.tar.zst"
+            ),
+            "pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev",
+        )
 
     def test_cache_and_source_are_their_own_bins(self) -> None:
         self.assertEqual(bench.served_bin(bench.CACHE_SOURCE), "cache")

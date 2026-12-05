@@ -2,8 +2,11 @@
 //! Shares the local-server helpers of [`super::tests`].
 
 use super::mirrors::{
-    Candidates, DEFAULT_MIRROR, MIRROR_FIRST_ENV, MIRRORS_ENV, attempt_order, candidate_urls,
-    mirror_first_requested, mirror_path, registry_owner, resolve_unverified, resolve_with,
+    CIRCUIT_BREAKER_THRESHOLD, Candidates, DEFAULT_MIRROR, DEFAULT_MIRRORS, DO_SPACES_MIRROR,
+    MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_MIRROR, attempt_order, candidate_urls,
+    download_from_candidates_with_breaker, download_verified_candidates_with,
+    get_from_candidates_with_breaker, mirror_first_requested, mirror_path, registry_owner,
+    resolve_unverified, resolve_with, resolve_with_mirrors, tripped_last,
 };
 use super::tests::{
     FAST_RETRY_TIMING, complete_response, network_test_guard, run_flaky_server, test_client,
@@ -305,18 +308,23 @@ async fn unset_env_prefers_the_built_in_bucket_for_a_mirrored_vendor_host() {
     let _guard = network_test_guard().await;
     let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
-    let bucket = DEFAULT_MIRROR.trim_end_matches("{path}");
+    let r2 = R2_MIRROR.trim_end_matches("{path}");
+    let spaces = DO_SPACES_MIRROR.trim_end_matches("{path}");
     assert_eq!(
         resolve_with(ARM_TARBALL, None),
         Candidates::new(
-            vec![ARM_TARBALL.to_string(), format!("{bucket}{ARM_BUCKET_KEY}"),],
+            vec![
+                ARM_TARBALL.to_string(),
+                format!("{r2}{ARM_BUCKET_KEY}"),
+                format!("{spaces}{ARM_BUCKET_KEY}"),
+            ],
             true
         )
     );
-    // The vendor outranks the bucket when the operator says so.
+    // The vendor outranks the buckets when the operator says so.
     {
         let _vendor_first = ScopedEnv::set(MIRROR_FIRST_ENV, "0");
-        assert_eq!(resolve_with(ARM_TARBALL, None).order, vec![0, 1]);
+        assert_eq!(resolve_with(ARM_TARBALL, None).order, vec![0, 1, 2]);
     }
     // An explicitly empty mirror list opts out of the bucket entirely.
     {
@@ -350,7 +358,8 @@ async fn unset_env_prefers_the_built_in_bucket_for_mirrored_hosts() {
     let _guard = network_test_guard().await;
     let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
-    let bucket = DEFAULT_MIRROR.trim_end_matches("{path}");
+    let r2 = R2_MIRROR.trim_end_matches("{path}");
+    let spaces = DO_SPACES_MIRROR.trim_end_matches("{path}");
 
     let registry = "https://dl.registry.platformio.org/download/platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz";
     assert_eq!(
@@ -358,7 +367,8 @@ async fn unset_env_prefers_the_built_in_bucket_for_mirrored_hosts() {
         Candidates::new(
             vec![
                 registry.to_string(),
-                format!("{bucket}platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz"),
+                format!("{r2}platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz"),
+                format!("{spaces}platformio/platform/espressif32/6.5.0/espressif32-6.5.0.tar.gz"),
             ],
             true
         )
@@ -386,7 +396,9 @@ async fn env_overrides_the_built_in_bucket() {
         let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
         let _first = ScopedEnv::set(MIRROR_FIRST_ENV, "0");
         let candidates = resolve_with(registry, None);
-        assert_eq!(candidates.order, vec![0, 1], "{candidates:?}");
+        assert_eq!(candidates.order, vec![0, 1, 2], "{candidates:?}");
+        assert_eq!(DEFAULT_MIRRORS.len(), 2);
+        assert_eq!(DEFAULT_MIRROR, R2_MIRROR);
     }
     let _mirrors = ScopedEnv::set(MIRRORS_ENV, "");
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
@@ -404,7 +416,8 @@ async fn an_unavailable_owner_shard_prefers_the_vendor_over_unverified_bucket_by
     let _guard = network_test_guard().await;
     let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
     let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
-    let bucket = DEFAULT_MIRROR.trim_end_matches("{path}");
+    let r2 = R2_MIRROR.trim_end_matches("{path}");
+    let spaces = DO_SPACES_MIRROR.trim_end_matches("{path}");
     let registry = "https://dl.registry.platformio.org/download/o/tool/t/1.0/t-1.0.tar.gz";
 
     let declined = resolve_unverified(registry);
@@ -413,13 +426,14 @@ async fn an_unavailable_owner_shard_prefers_the_vendor_over_unverified_bucket_by
         Candidates::new(
             vec![
                 registry.to_string(),
-                format!("{bucket}o/tool/t/1.0/t-1.0.tar.gz"),
+                format!("{r2}o/tool/t/1.0/t-1.0.tar.gz"),
+                format!("{spaces}o/tool/t/1.0/t-1.0.tar.gz"),
             ],
             false
         ),
-        "vendor first, bucket last"
+        "vendor first, buckets last"
     );
-    assert_eq!(declined.order, vec![0, 1]);
+    assert_eq!(declined.order, vec![0, 1, 2]);
     assert_eq!(
         declined.mirror_sha256, None,
         "no shard means nothing verified the bucket bytes"
@@ -434,7 +448,7 @@ async fn an_unavailable_owner_shard_prefers_the_vendor_over_unverified_bucket_by
 
     // An operator who asked for mirror-first keeps that order.
     let _first = ScopedEnv::set(MIRROR_FIRST_ENV, "1");
-    assert_eq!(resolve_unverified(registry).order, vec![1, 0]);
+    assert_eq!(resolve_unverified(registry).order, vec![1, 2, 0]);
 }
 
 /// `{filename}`, bare bases and `{path}` coexist, and the mirror order given
@@ -641,4 +655,271 @@ async fn variant_manifest_respects_operator_mirror_opt_out() {
         let _mirrors = ScopedEnv::set(MIRRORS_ENV, configured);
         assert!(!super::manifest_enabled(vendor));
     }
+}
+
+/// Index `mirrors[]` steer downloads to a new artifact backend (such as R2)
+/// ahead of the shard's embedded bucket URL without rewriting 8,000+ shards
+/// (FastLED/fbuild#2239, Decision 5).
+#[tokio::test]
+async fn index_mirrors_prepend_r2_ahead_of_shard_bucket_without_rewriting_shards() {
+    let _guard = network_test_guard().await;
+    let _mirrors = ScopedEnv::unset(MIRRORS_ENV);
+    let _first = ScopedEnv::unset(MIRROR_FIRST_ENV);
+    let vendor = "https://dl.registry.platformio.org/download/fastled/library/FastLED/3.10.0/FastLED-3.10.0.tar.gz";
+    let spaces = "https://fbuild.sfo3.digitaloceanspaces.com/fastled/library/FastLED/3.10.0/FastLED-3.10.0.tar.gz";
+    let r2_base = "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev";
+    let entry = super::manifest::MirrorEntry {
+        id: Some("fastled/library/FastLED/3.10.0/FastLED-3.10.0.tar.gz".into()),
+        key: None,
+        systems: Vec::new(),
+        urls: vec![spaces.to_string(), vendor.to_string()],
+        sha256: Some("a".repeat(64)),
+        yanked: false,
+        slices: None,
+    };
+    let candidates = resolve_with_mirrors(vendor, Some(&entry), &[r2_base.to_string()]);
+    assert_eq!(
+        candidates.urls[candidates.order[0]],
+        format!("{r2_base}/fastled/library/FastLED/3.10.0/FastLED-3.10.0.tar.gz")
+    );
+    assert_eq!(candidates.urls[candidates.order[1]], spaces);
+    assert_eq!(candidates.urls[candidates.order[2]], vendor);
+}
+
+/// Three consecutive failures on a mirror host trip its circuit breaker so
+/// subsequent downloads in the same process skip it immediately (Decision 5).
+#[tokio::test]
+async fn circuit_breaker_skips_mirror_after_three_consecutive_failures() {
+    let _guard = network_test_guard().await;
+    let down =
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let bad_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let bad = run_constant_server(down, bad_hits.clone()).await;
+    let good_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let good = run_constant_server(complete_response(), good_hits.clone()).await;
+
+    let breaker = MirrorCircuitBreaker::new();
+    let single_attempt = RetryTiming {
+        max_attempts: 1,
+        ..FAST_RETRY_TIMING
+    };
+    let candidates = Candidates {
+        urls: vec![
+            format!("http://127.0.0.1:{good}/vendor.bin"),
+            format!("http://127.0.0.1:{bad}/mirror.bin"),
+        ],
+        order: vec![1, 0],
+        mirror_sha256: None,
+    };
+    for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
+        let bytes =
+            get_from_candidates_with_breaker(&test_client(), &candidates, single_attempt, &breaker)
+                .await
+                .expect("primary succeeds after bad mirror fails");
+        assert_eq!(bytes, b"hello");
+    }
+    assert_eq!(
+        bad_hits.load(Ordering::SeqCst),
+        CIRCUIT_BREAKER_THRESHOLD as usize
+    );
+    // Next fetch skips the tripped mirror host completely (0 new hits on bad).
+    let bytes =
+        get_from_candidates_with_breaker(&test_client(), &candidates, single_attempt, &breaker)
+            .await
+            .expect("primary serves without probing tripped mirror");
+    assert_eq!(bytes, b"hello");
+    assert_eq!(
+        bad_hits.load(Ordering::SeqCst),
+        CIRCUIT_BREAKER_THRESHOLD as usize
+    );
+    assert_eq!(
+        good_hits.load(Ordering::SeqCst),
+        (CIRCUIT_BREAKER_THRESHOLD + 1) as usize
+    );
+}
+
+/// Verified candidate downloads stream to disk, reject a corrupt mirror, and
+/// fail over cleanly to the next healthy mirror (FastLED/fbuild#2239).
+#[tokio::test]
+async fn download_verified_candidates_fails_over_on_corrupt_or_500_mirror() {
+    let _guard = network_test_guard().await;
+    let corrupt = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nwrong";
+    let bad_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let bad = run_constant_server(corrupt, bad_hits.clone()).await;
+    let good_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let good = run_constant_server(complete_response(), good_hits.clone()).await;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let breaker = MirrorCircuitBreaker::new();
+    let single_attempt = RetryTiming {
+        max_attempts: 1,
+        ..FAST_RETRY_TIMING
+    };
+    // sha256("hello")
+    let hello_sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let path = download_verified_candidates_with(
+        &test_client(),
+        &[
+            format!("http://127.0.0.1:{bad}/slice.tar.zst"),
+            format!("http://127.0.0.1:{good}/slice.tar.zst"),
+        ],
+        "slice.tar.zst",
+        dir.path(),
+        5,
+        hello_sha,
+        single_attempt,
+        &breaker,
+    )
+    .await
+    .expect("second mirror should serve verified bytes");
+    assert_eq!(std::fs::read(path.as_path()).unwrap(), b"hello");
+    assert_eq!(bad_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(good_hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn tripped_last_keeps_order_within_groups() {
+    let order = tripped_last(vec![3, 1, 4, 2, 5], |n| n % 2 == 1);
+    assert_eq!(order, vec![4, 2, 3, 1, 5]);
+    // All tripped: every candidate is still probed in original order.
+    assert_eq!(tripped_last(vec![1, 3], |_| true), vec![1, 3]);
+}
+
+fn trip(breaker: &MirrorCircuitBreaker, url: &str) {
+    for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
+        breaker.record_failure(url);
+    }
+    assert!(breaker.is_tripped(url));
+}
+
+/// #2263: a tripped mirror is retried as a last resort when the vendor and
+/// every untripped candidate fail, in both buffered and streaming loops.
+#[tokio::test]
+async fn tripped_mirror_is_last_resort_when_vendor_fails() {
+    let _guard = network_test_guard().await;
+    let down = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let vendor = run_constant_server(down, std::sync::Arc::new(AtomicUsize::new(0))).await;
+    let mirror_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let mirror = run_constant_server(complete_response(), mirror_hits.clone()).await;
+    let candidates = Candidates {
+        urls: vec![
+            format!("http://127.0.0.1:{vendor}/vendor.bin"),
+            format!("http://127.0.0.1:{mirror}/mirror.bin"),
+        ],
+        order: vec![0, 1],
+        mirror_sha256: None,
+    };
+    let breaker = MirrorCircuitBreaker::with_cooldown(Duration::from_secs(600));
+    let timing = RetryTiming {
+        max_attempts: 1,
+        ..FAST_RETRY_TIMING
+    };
+    trip(&breaker, &candidates.urls[1]);
+    let bytes = get_from_candidates_with_breaker(&test_client(), &candidates, timing, &breaker)
+        .await
+        .expect("tripped mirror must be probed after the vendor fails");
+    assert_eq!(bytes, b"hello");
+
+    trip(&breaker, &candidates.urls[1]);
+    let tmp = tempfile::tempdir().unwrap();
+    download_from_candidates_with_breaker(
+        &test_client(),
+        &candidates,
+        tmp.path(),
+        &mut |_p: &DownloadProgress| {},
+        timing,
+        &breaker,
+    )
+    .await
+    .expect("streaming loop must also fall back to the tripped mirror");
+    assert_eq!(
+        std::fs::read(tmp.path().join("vendor.bin")).unwrap(),
+        b"hello"
+    );
+    assert_eq!(mirror_hits.load(Ordering::SeqCst), 2);
+}
+
+/// #2263: verified (slice) downloads try untripped candidates first, then
+/// fall back to a tripped one instead of failing.
+#[tokio::test]
+async fn verified_download_falls_back_to_tripped_candidate() {
+    use sha2::{Digest, Sha256};
+    let _guard = network_test_guard().await;
+    let missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let bad_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let bad = run_constant_server(missing, bad_hits.clone()).await;
+    let good_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let good = run_constant_server(complete_response(), good_hits.clone()).await;
+    let good_url = format!("http://127.0.0.1:{good}/s.bin");
+    let breaker = MirrorCircuitBreaker::with_cooldown(Duration::from_secs(600));
+    trip(&breaker, &good_url);
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = format!("{:x}", Sha256::digest(b"hello"));
+    let path = download_verified_candidates_with(
+        &test_client(),
+        &[good_url, format!("http://127.0.0.1:{bad}/s.bin")],
+        "s.bin",
+        tmp.path(),
+        5,
+        &sha,
+        RetryTiming {
+            max_attempts: 1,
+            ..FAST_RETRY_TIMING
+        },
+        &breaker,
+    )
+    .await
+    .expect("tripped candidate is the last resort");
+    assert_eq!(std::fs::read(path.as_path()).unwrap(), b"hello");
+    assert_eq!(bad_hits.load(Ordering::SeqCst), 1, "untripped tried first");
+    assert_eq!(good_hits.load(Ordering::SeqCst), 1);
+}
+
+/// #2263: whole-bundle downloads honour `FBUILD_DOWNLOAD_MIRRORS` even though
+/// it disables manifest lookup, keeping the vendor URL as a candidate.
+#[tokio::test]
+async fn whole_bundle_urls_apply_operator_mirrors() {
+    let _guard = network_test_guard().await;
+    let vendor = "https://github.com/espressif/esp32-arduino-libs/releases/download/x/libs.zip";
+    let selected = crate::variants::Selection {
+        url: vendor.to_string(),
+        fallback_urls: Vec::new(),
+        slice: None,
+        chip: None,
+        checksum: None,
+    };
+    {
+        let _unset = ScopedEnv::unset(MIRRORS_ENV);
+        assert_eq!(
+            crate::variants::whole_download_urls(&selected),
+            vec![vendor.to_string()]
+        );
+    }
+    let _mirrors = ScopedEnv::set(MIRRORS_ENV, "https://operator.example/{filename}");
+    let _first = ScopedEnv::set(MIRROR_FIRST_ENV, "1");
+    let urls = crate::variants::whole_download_urls(&selected);
+    assert_eq!(
+        urls,
+        vec![
+            "https://operator.example/libs.zip".to_string(),
+            vendor.to_string()
+        ]
+    );
+}
+
+/// #2263: the last untripped candidate keeps the full retry budget when only
+/// tripped last-resort candidates follow it.
+#[test]
+fn last_untripped_candidate_keeps_full_retry_budget() {
+    use super::mirrors::uses_fast_failover;
+    // [healthy, tripped]: healthy gets full budget, tripped (last) too.
+    assert!(!uses_fast_failover(0, 2, 1));
+    assert!(!uses_fast_failover(1, 2, 1));
+    // [a, b, tripped]: a fails over fast, b keeps full budget.
+    assert!(uses_fast_failover(0, 3, 2));
+    assert!(!uses_fast_failover(1, 3, 2));
+    // All untripped / all tripped: only the final candidate is full.
+    assert!(uses_fast_failover(0, 2, 2));
+    assert!(uses_fast_failover(0, 2, 0));
+    assert!(!uses_fast_failover(1, 2, 0));
 }

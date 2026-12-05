@@ -2,10 +2,11 @@
 //!
 //! Integration tests compile the library without `cfg(test)`, so the manifest
 //! path is live. The manifest URL is served locally; the slices it names are
-//! absolute URLs on the fbuild Spaces bucket. Run with the manifest server up:
+//! absolute URLs on the fbuild artifact bucket (R2 primary / Spaces fallback).
+//! Run with the manifest server up:
 //!
 //!     FBUILD_MIRROR_MANIFEST_URL=http://127.0.0.1:8899/manifest.json \
-//!         cargo test -p fbuild-packages-fetch --test slice_pilot -- --ignored
+//!         soldr cargo test -p fbuild-packages --test it slice_pilot -- --ignored
 
 const VENDOR: &str =
     "https://github.com/espressif/arduino-esp32/releases/download/3.3.5/esp32-3.3.5-libs.tar.xz";
@@ -13,7 +14,7 @@ const SLICE_BYTES: u64 = 39_790_521;
 const WHOLE_BYTES: u64 = 271_802_544;
 
 #[tokio::test]
-#[ignore = "network: downloads a real slice from the fbuild Spaces bucket"]
+#[ignore = "network: downloads a real slice from the fbuild artifact bucket"]
 async fn pilot_fetches_the_chip_slice_not_the_whole_bundle() {
     let manifest = std::env::var("FBUILD_MIRROR_MANIFEST_URL").unwrap_or_default();
     assert!(
@@ -48,7 +49,7 @@ async fn pilot_fetches_the_chip_slice_not_the_whole_bundle() {
 /// `ensure_libs` passes them. Proves the production path selects the chip
 /// slice for the version a current platform manifest resolves.
 #[tokio::test]
-#[ignore = "network: downloads a real slice from the fbuild Spaces bucket"]
+#[ignore = "network: downloads a real slice from the fbuild artifact bucket"]
 async fn pilot_pioarduino_3_3_12_selects_the_chip_slice() {
     const VENDOR_3_3_12: &str = "https://github.com/espressif/arduino-esp32/releases/download/3.3.12/esp32-core-3.3.12-libs.tar.xz";
     const SLICE_3_3_12_S3: u64 = 72_335_469;
