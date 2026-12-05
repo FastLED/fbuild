@@ -601,9 +601,16 @@ mod serial_tests {
                 ..IndexMeta::default()
             },
         );
-        let got = reader.load_index(path.as_path(), Duration::ZERO).await.unwrap();
+        let got = reader
+            .load_index(path.as_path(), Duration::ZERO)
+            .await
+            .unwrap();
         assert_eq!(index_serial(&got), Some(6), "serial 5 must not replace 6");
-        assert_eq!(saw_inm.load(Ordering::SeqCst), 0, "mismatched validators sent");
+        assert_eq!(
+            saw_inm.load(Ordering::SeqCst),
+            0,
+            "mismatched validators sent"
+        );
         task.abort();
     }
 

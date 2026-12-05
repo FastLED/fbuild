@@ -454,7 +454,10 @@ async fn a_tripped_source_is_tried_last_instead_of_dropped() {
     let artifact = fetcher(temp.path()).fetch(&spec).await.unwrap();
     assert_eq!(std::fs::read(artifact.path.as_path()).unwrap(), bytes);
     assert_eq!(artifact.url.as_deref(), Some(good_url.as_str()));
-    assert!(bad.count.load(Ordering::SeqCst) >= 1, "untripped tried first");
+    assert!(
+        bad.count.load(Ordering::SeqCst) >= 1,
+        "untripped tried first"
+    );
     assert_eq!(good.count.load(Ordering::SeqCst), 1);
     bad_task.abort();
     good_task.abort();

@@ -286,11 +286,7 @@ pub(super) async fn load_document_network(
         cached_manifest.as_ref().and_then(MirrorManifest::serial),
         prev_meta.serial,
     );
-    let cached_body_sha = cached_manifest
-        .as_ref()
-        .and(cache)
-        .and_then(|c| std::fs::read(c).ok())
-        .map(|bytes| sha256_hex(&bytes));
+    let cached_body_sha = cached_body_sha256(cache, cached_manifest.is_some());
 
     for source in sources {
         // Only send ETag / Last-Modified back to the same source URL that issued
@@ -304,25 +300,15 @@ pub(super) async fn load_document_network(
                 last_modified,
             }) => {
                 manifest.resolved_base = Some(source.clone());
-                if let Some(cache) = cache {
-                    if write_cache(cache, &bytes) {
-                        write_cache(&cache.with_extension("source-url"), source.as_bytes());
-                        write_meta(
-                            cache,
-                            &CacheMeta {
-                                etag,
-                                last_modified,
-                                serial: serial_floor(manifest.serial, cached_serial),
-                                source_url: Some(source.clone()),
-                                body_sha256: Some(sha256_hex(&bytes)),
-                            },
-                        );
-                    }
-                }
+                let meta = CacheMeta {
+                    etag,
+                    last_modified,
+                    serial: serial_floor(manifest.serial, cached_serial),
+                    source_url: Some(source.clone()),
+                    body_sha256: Some(sha256_hex(&bytes)),
+                };
+                persist_fresh(cache, source, &bytes, &meta);
                 return Some(*manifest);
-            }
-            Ok(ConditionalFetch::NotModified { .. }) if cond_meta.is_none() => {
-                tracing::warn!("mirror manifest {source}: HTTP 304 to an unconditional request");
             }
             Ok(ConditionalFetch::NotModified {
                 etag,
@@ -330,19 +316,14 @@ pub(super) async fn load_document_network(
             }) => {
                 if let Some(mut manifest) = cached_manifest {
                     manifest.resolved_base = Some(source.clone());
-                    if let Some(cache) = cache {
-                        touch_cache_mtime(cache);
-                        write_meta(
-                            cache,
-                            &CacheMeta {
-                                etag: etag.or(prev_meta.etag),
-                                last_modified: last_modified.or(prev_meta.last_modified),
-                                serial: serial_floor(manifest.serial, cached_serial),
-                                source_url: Some(source.clone()),
-                                body_sha256: prev_meta.body_sha256.clone(),
-                            },
-                        );
-                    }
+                    let meta = CacheMeta {
+                        etag: etag.or(prev_meta.etag),
+                        last_modified: last_modified.or(prev_meta.last_modified),
+                        serial: serial_floor(manifest.serial, cached_serial),
+                        source_url: Some(source.clone()),
+                        body_sha256: prev_meta.body_sha256.clone(),
+                    };
+                    refresh_not_modified(cache, &meta);
                     return Some(manifest);
                 }
                 tracing::warn!("mirror manifest {source}: HTTP 304 without a cached document");
@@ -351,6 +332,31 @@ pub(super) async fn load_document_network(
         }
     }
     None
+}
+
+/// A `304` revalidated the cached body: bump its mtime and record validators.
+fn refresh_not_modified(cache: Option<&Path>, meta: &CacheMeta) {
+    if let Some(cache) = cache {
+        touch_cache_mtime(cache);
+        write_meta(cache, meta);
+    }
+}
+
+/// Write a freshly fetched body, then the meta that describes it.
+fn persist_fresh(cache: Option<&Path>, source: &str, bytes: &[u8], meta: &CacheMeta) {
+    let Some(cache) = cache else {
+        return;
+    };
+    if write_cache(cache, bytes) {
+        write_cache(&cache.with_extension("source-url"), source.as_bytes());
+        write_meta(cache, meta);
+    }
+}
+
+/// SHA-256 of the cached body on disk, when a valid cached document exists.
+fn cached_body_sha256(cache: Option<&Path>, has_manifest: bool) -> Option<String> {
+    let cache = cache.filter(|_| has_manifest)?;
+    std::fs::read(cache).ok().map(|bytes| sha256_hex(&bytes))
 }
 
 pub(super) fn touch_cache_mtime(path: &Path) {
@@ -380,6 +386,10 @@ pub(super) async fn fetch_conditional(
     let etag = header_string(response.headers(), reqwest::header::ETAG);
     let last_modified = header_string(response.headers(), reqwest::header::LAST_MODIFIED);
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        // A 304 only revalidates the body our validators describe (#2263).
+        if prev_meta.is_none() {
+            return Err("HTTP 304 to an unconditional request".to_string());
+        }
         return Ok(ConditionalFetch::NotModified {
             etag,
             last_modified,

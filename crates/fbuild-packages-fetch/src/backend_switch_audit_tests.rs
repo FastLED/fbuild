@@ -448,7 +448,9 @@ async fn manifest_cache_floor_is_max_serial_and_validators_bind_to_body() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = tmp.path().join("manifest.json");
     let sources = std::slice::from_ref(&url);
-    let m = load_with(&test_client(), sources, Some(&cache), CACHE_TTL).await.unwrap();
+    let m = load_with(&test_client(), sources, Some(&cache), CACHE_TTL)
+        .await
+        .unwrap();
     assert_eq!(m.serial(), Some(7));
 
     // Simulate body 7 written but meta left at an older revision.
@@ -478,6 +480,10 @@ async fn manifest_cache_floor_is_max_serial_and_validators_bind_to_body() {
         .await
         .unwrap();
     assert_eq!(m.serial(), Some(8));
-    assert_eq!(saw_inm.load(Ordering::SeqCst), 1, "bound validators replayed");
+    assert_eq!(
+        saw_inm.load(Ordering::SeqCst),
+        1,
+        "bound validators replayed"
+    );
     task.abort();
 }

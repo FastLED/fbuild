@@ -5,8 +5,8 @@ use super::mirrors::{
     CIRCUIT_BREAKER_THRESHOLD, Candidates, DEFAULT_MIRROR, DEFAULT_MIRRORS, DO_SPACES_MIRROR,
     MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_MIRROR, attempt_order, candidate_urls,
     download_from_candidates_with_breaker, download_verified_candidates_with,
-    get_from_candidates_with_breaker, mirror_first_requested, tripped_last,
-    mirror_path, registry_owner, resolve_unverified, resolve_with, resolve_with_mirrors,
+    get_from_candidates_with_breaker, mirror_first_requested, mirror_path, registry_owner,
+    resolve_unverified, resolve_with, resolve_with_mirrors, tripped_last,
 };
 use super::tests::{
     FAST_RETRY_TIMING, complete_response, network_test_guard, run_flaky_server, test_client,
@@ -797,8 +797,7 @@ fn trip(breaker: &MirrorCircuitBreaker, url: &str) {
 #[tokio::test]
 async fn tripped_mirror_is_last_resort_when_vendor_fails() {
     let _guard = network_test_guard().await;
-    let down =
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let down = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let vendor = run_constant_server(down, std::sync::Arc::new(AtomicUsize::new(0))).await;
     let mirror_hits = std::sync::Arc::new(AtomicUsize::new(0));
     let mirror = run_constant_server(complete_response(), mirror_hits.clone()).await;
@@ -833,7 +832,10 @@ async fn tripped_mirror_is_last_resort_when_vendor_fails() {
     )
     .await
     .expect("streaming loop must also fall back to the tripped mirror");
-    assert_eq!(std::fs::read(tmp.path().join("vendor.bin")).unwrap(), b"hello");
+    assert_eq!(
+        std::fs::read(tmp.path().join("vendor.bin")).unwrap(),
+        b"hello"
+    );
     assert_eq!(mirror_hits.load(Ordering::SeqCst), 2);
 }
 
