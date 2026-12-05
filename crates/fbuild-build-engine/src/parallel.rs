@@ -225,11 +225,7 @@ pub async fn compile_sources_parallel_shared(
                         &fbuild_paths::get_cache_root(),
                     )
                     .unwrap_or_else(|| {
-                        format!(
-                            "compilation failed for {}:\n{}",
-                            source.display(),
-                            result.stderr
-                        )
+                        compile_failure_message(&source, result.exit_code, &result.stderr)
                     }),
                 ),
                 Err(e) => Err(e.to_string()),
@@ -266,6 +262,26 @@ pub async fn compile_sources_parallel_shared(
     Ok(ParallelCompileResult { objects, warnings })
 }
 
+/// The report for a compile that failed.
+///
+/// A compiler the cache killed has no diagnostics to show: zccache forwards the
+/// kill as `-137` with a fault note (FastLED/fbuild#1630), so the exit code is
+/// the only remaining evidence. Name the signal instead of printing a bare
+/// "compilation failed" with nothing under it.
+fn compile_failure_message(source: &Path, exit_code: i32, stderr: &str) -> String {
+    let mut message = format!("compilation failed for {}:", source.display());
+    let detail = stderr.trim();
+    if !detail.is_empty() {
+        message.push('\n');
+        message.push_str(detail);
+    }
+    if let Some(kill) = fbuild_core::termination::host_termination(exit_code) {
+        message.push_str("\nthe compiler ");
+        message.push_str(&kill.log_line());
+    }
+    message
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +306,30 @@ mod tests {
     fn test_effective_jobs_default() {
         let jobs = effective_jobs(None);
         assert!(jobs >= 2);
+    }
+
+    /// A compile the cache killed must say so: zccache hands back `-137`
+    /// (SIGKILL in its `-(128+N)` encoding) with a fault note instead of
+    /// rustc diagnostics, and the report used to drop the code entirely
+    /// (FastLED/fbuild#1630).
+    #[test]
+    fn a_killed_compile_names_the_signal() {
+        let message = compile_failure_message(Path::new("src/main.ino.cpp"), -137, "");
+        assert!(message.contains("SIGKILL (signal 9)"), "{message}");
+        assert!(
+            message.contains("not a source or compiler error"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_compile_failure_is_unchanged() {
+        let message = compile_failure_message(Path::new("src/main.ino.cpp"), 1, "error: ';'");
+        assert!(
+            message.contains("compilation failed for src/main.ino.cpp"),
+            "{message}"
+        );
+        assert!(!message.contains("SIGKILL"), "{message}");
     }
 
     /// Records in-flight compiles and each compile's start/end instants.

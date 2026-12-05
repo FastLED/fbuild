@@ -11,10 +11,13 @@
 //! kill exactly this way, so a kill must say so — signal name, the fact that it
 //! was not an exit status, and where to look next ([`KILL_HINT`]).
 //!
-//! Two exit-code conventions reach us and both are recognised:
+//! Three exit-code conventions reach us and all are recognised:
 //! - `-signal`, what [`crate::subprocess::ToolOutput`] carries on Unix;
 //! - `128 + signal`, what a shell or a tool that shells out reports (137 for
-//!   SIGKILL), which is what zccache forwards for a killed child.
+//!   SIGKILL);
+//! - `-(128 + signal)`, what the embedded compile cache forwards for a killed
+//!   child (SIGKILL arrives as `-137`, not `-9`). Reading every negative code
+//!   as `-signal` would name "signal 137".
 //!
 //! Windows reports `-1` for any abnormal exit (`status.code().unwrap_or(-1)`)
 //! and keeps no signal number, so [`termination`] answers `None` there: naming
@@ -59,6 +62,9 @@ pub struct Termination {
     pub signal: i32,
     /// True when the code was `128 + signal` rather than `-signal`.
     pub via_shell_code: bool,
+    /// True when the code was `-(128 + signal)` — the embedded compile cache's
+    /// encoding, where a SIGKILL arrives as `-137` instead of `-9`.
+    pub negated_shell_code: bool,
 }
 
 impl Termination {
@@ -82,6 +88,8 @@ impl Termination {
     pub fn log_line(self) -> String {
         let convention = if self.via_shell_code {
             " by shell convention 128+signal"
+        } else if self.negated_shell_code {
+            " by the embedded cache encoding -(128+signal)"
         } else {
             ""
         };
@@ -98,10 +106,22 @@ pub fn termination(exit_code: i32, is_unix_host: bool) -> Option<Termination> {
         return None;
     }
     if exit_code < 0 {
-        let signal = -exit_code;
-        return (signal > 0).then_some(Termination {
-            signal,
+        let code = -exit_code;
+        // `-(128+N)` is the embedded compile cache's encoding of a signal kill,
+        // mirroring the shell's `128+N` in the negative direction. Signal
+        // numbers are 1..=64, so 129..=192 can only be that encoding; anything
+        // else negative is the plain `-signal` form.
+        if (129..=192).contains(&code) {
+            return Some(Termination {
+                signal: code - 128,
+                via_shell_code: false,
+                negated_shell_code: true,
+            });
+        }
+        return (code > 0).then_some(Termination {
+            signal: code,
             via_shell_code: false,
+            negated_shell_code: false,
         });
     }
     // 128+N is the shell convention. 129..=192 keeps the range to real signals
@@ -110,6 +130,7 @@ pub fn termination(exit_code: i32, is_unix_host: bool) -> Option<Termination> {
         return Some(Termination {
             signal: exit_code - 128,
             via_shell_code: true,
+            negated_shell_code: false,
         });
     }
     None
@@ -180,6 +201,30 @@ mod tests {
         let termination = host_termination(output.exit_code).expect("classifies");
         assert_eq!(termination.name(), Some("SIGKILL"));
         assert_eq!(termination.label(), "SIGKILL (signal 9)");
+    }
+
+    /// The embedded compile cache encodes a signal kill as `-(128 + signal)`
+    /// (zccache `platform::process::exit`), so a SIGKILL reaches the build
+    /// pipeline as `-137`, not `-9`. Reading every negative code as `-signal`
+    /// would name "signal 137" and hide the kill (FastLED/fbuild#1630).
+    #[test]
+    fn negated_shell_codes_name_the_true_signal() {
+        let kill = termination(-137, true).expect("-137 is SIGKILL in the -(128+N) convention");
+        assert_eq!(kill.signal, 9);
+        assert_eq!(kill.name(), Some("SIGKILL"));
+        assert_eq!(kill.label(), "SIGKILL (signal 9)");
+        assert!(kill.negated_shell_code);
+        assert!(!kill.via_shell_code);
+        assert!(
+            kill.log_line().contains("-(128+signal)"),
+            "{}",
+            kill.log_line()
+        );
+    }
+
+    #[test]
+    fn a_negated_shell_code_is_still_a_kill_on_windows() {
+        assert_eq!(termination(-137, false), None);
     }
 
     #[test]
