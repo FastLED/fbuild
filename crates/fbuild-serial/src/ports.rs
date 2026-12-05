@@ -26,6 +26,7 @@
 //! functions.
 
 use fbuild_core::platform::device::{DevNodeObservation, SerialPortFacts, SerialPortTypeFacts};
+use std::path::Path;
 
 // The neutral fact records keep their historical caller-facing paths
 // (`fbuild_serial::ports::UsbProblemDevice` etc.) — fbuild-deploy and the
@@ -263,15 +264,56 @@ fn enrich_with_sysfs_health(ports: &mut [DetectedPort]) {
     let Some(root) = crate::sysfs_usb::live_root() else {
         return;
     };
+    // One walk for every port. Re-scanning the tree per port turned this into
+    // one full string-descriptor read per device *per port*, and any device
+    // that answers slowly stalls each of those reads for ~1.8-2.8 s
+    // (FastLED/fbuild#2260).
+    let devices = crate::sysfs_usb::scan_usb_devices(&root);
     for port in ports.iter_mut() {
         let Some(tty_name) = port.info.port_name.strip_prefix("/dev/") else {
             continue;
         };
-        let health = crate::sysfs_usb::health_for_tty_from_root(&root, tty_name);
+        let health = crate::sysfs_usb::health_for_tty(&devices, tty_name);
         if health != PortHealth::Unknown {
             port.health = health;
         }
     }
+}
+
+/// The USB serial ttys a `-p ser=<serial>` selector can resolve, from a
+/// metadata-only sysfs walk over `root` (FastLED/fbuild#2260).
+///
+/// [`available_ports`] asks `serialport`, which on Linux walks through
+/// libudev and fetches the `product`/`manufacturer` string descriptors of
+/// every USB device in the tree — one control transfer each, hubs and
+/// non-serial functions included. One device that answers slowly stalls the
+/// whole call by the kernel's transfer timeout (measured 1.78 s and 2.75 s,
+/// intermittently, on this host), which is the ~2.5 s band `-p ser=` showed
+/// while an explicit `-p /dev/ttyACMn` (no enumeration at all) stayed fast.
+/// Resolving a serial number needs none of those strings, so the selector
+/// resolves against this list instead.
+pub fn serial_selector_candidates(root: &Path) -> Vec<DetectedPort> {
+    crate::sysfs_usb::serial_ttys_from_root(root)
+        .into_iter()
+        .map(|facts| DetectedPort {
+            info: serialport::SerialPortInfo {
+                port_name: format!("/dev/{}", facts.tty),
+                port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                    vid: facts.vendor_id.unwrap_or(0),
+                    pid: facts.product_id.unwrap_or(0),
+                    serial_number: facts.usb_serial,
+                    manufacturer: None,
+                    product: None,
+                    interface: None,
+                }),
+            },
+            health: facts.health,
+            instance_id: None,
+            parent_instance_id: None,
+            ancestor_instance_ids: Vec::new(),
+            location_paths: Vec::new(),
+        })
+        .collect()
 }
 
 /// Best-effort enumeration of healthy Pico SDK application reset interfaces.

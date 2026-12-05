@@ -77,9 +77,30 @@ pub fn resolve_port_arg(port: Option<String>) -> fbuild_core::Result<Option<Stri
     let Some(serial) = port.as_deref().and_then(serial_selector) else {
         return Ok(port);
     };
+    // Linux fast path (FastLED/fbuild#2260): the full enumeration asks
+    // libudev for every USB device's product/manufacturer string descriptors,
+    // and one slowly-answering device stalls it for seconds. Resolving from a
+    // metadata-only sysfs walk needs none of them. Only an unambiguous,
+    // healthy match short-circuits, so every other outcome — no match,
+    // ambiguous, known-unhealthy, no sysfs — falls through to the full
+    // enumeration and reports exactly as it did before.
+    if let Some(root) = crate::sysfs_usb::live_root() {
+        if let Some(resolved) = resolve_serial_via_sysfs(&root, serial) {
+            tracing::debug!("port_selector: resolved ser={serial} to {resolved} via sysfs");
+            return Ok(Some(resolved));
+        }
+    }
     let ports = available_ports()
         .map_err(|e| FbuildError::SerialError(format!("failed to enumerate serial ports: {e}")))?;
     resolve_serial(serial, &ports).map(Some)
+}
+
+/// Resolve `serial` from a metadata-only sysfs walk over `root`.
+///
+/// `Some(node)` only for an unambiguous, selectable match; everything else is
+/// `None` so the caller keeps the full enumeration path and its diagnostics.
+fn resolve_serial_via_sysfs(root: &std::path::Path, serial: &str) -> Option<String> {
+    resolve_serial(serial, &crate::ports::serial_selector_candidates(root)).ok()
 }
 
 /// Whether `port` is a Unix device node (`/dev/...`) confirmed not to exist.
@@ -484,5 +505,58 @@ mod tests {
             .to_string();
         assert!(err.contains("no serial ports detected"), "{err}");
         assert!(err.contains("--port"), "{err}");
+    }
+
+    // ---- #2260: sysfs fast path -----------------------------------------
+
+    fn write_attr(path: &std::path::Path, value: &str) {
+        std::fs::write(path, value).expect("write fixture attribute");
+    }
+
+    /// `name` = a `/sys/bus/usb/devices`-style directory such as `1-1.2`.
+    fn sysfs_tty_device(root: &std::path::Path, name: &str, serial: &str, tty: &str) {
+        let device = root.join(name);
+        std::fs::create_dir_all(&device).expect("mkdir device");
+        write_attr(&device.join("idVendor"), "303a");
+        write_attr(&device.join("idProduct"), "1001");
+        write_attr(&device.join("serial"), serial);
+        write_attr(&device.join("bConfigurationValue"), "1");
+        write_attr(&device.join("authorized"), "1");
+        let iface = device.join(format!("{name}:1.0"));
+        std::fs::create_dir_all(iface.join("driver")).expect("mkdir driver");
+        std::fs::create_dir_all(iface.join("tty").join(tty)).expect("mkdir tty");
+        write_attr(&iface.join("bInterfaceClass"), "02");
+    }
+
+    #[test]
+    fn sysfs_fast_path_resolves_a_serial_to_its_tty_node() {
+        let root = tempfile::TempDir::new().expect("tempdir");
+        sysfs_tty_device(root.path(), "1-1.2", "8C:BF:EA:CF:87:B4", "ttyACM1");
+
+        // No `product`/`manufacturer` attribute exists in this fixture.
+        assert_eq!(
+            resolve_serial_via_sysfs(root.path(), "8c:bf:ea:cf:87:b4").as_deref(),
+            Some("/dev/ttyACM1")
+        );
+        // Anything unresolved falls through to the full enumeration.
+        assert_eq!(resolve_serial_via_sysfs(root.path(), "nope"), None);
+        let empty = tempfile::TempDir::new().expect("tempdir");
+        assert_eq!(
+            resolve_serial_via_sysfs(empty.path(), "8C:BF:EA:CF:87:B4"),
+            None
+        );
+    }
+
+    #[test]
+    fn sysfs_fast_path_declines_an_ambiguous_or_unhealthy_endpoint() {
+        let duplicate = tempfile::TempDir::new().expect("tempdir");
+        sysfs_tty_device(duplicate.path(), "1-1.2", "DUP", "ttyACM1");
+        sysfs_tty_device(duplicate.path(), "1-1.3", "DUP", "ttyACM2");
+        assert_eq!(resolve_serial_via_sysfs(duplicate.path(), "DUP"), None);
+
+        let unhealthy = tempfile::TempDir::new().expect("tempdir");
+        sysfs_tty_device(unhealthy.path(), "1-1.2", "SN-1", "ttyACM1");
+        write_attr(&unhealthy.path().join("1-1.2").join("authorized"), "0");
+        assert_eq!(resolve_serial_via_sysfs(unhealthy.path(), "SN-1"), None);
     }
 }

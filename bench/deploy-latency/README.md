@@ -262,3 +262,32 @@ Practical consequences:
   stable number; `-p ser=` is the convenient form, not the quiet one.
 - A slow single trial is a connect/reset outlier: the flash never moved, so
   it is not the diff, not the image and not the daemon.
+
+### Where the `-p ser=` settle lives (2026-12-05, fixed)
+
+`strace -T` over repeated `fbuild reset -p ser=…` localised the slow band to a
+**single sysfs attribute read on a device that carries no tty at all** — the
+hub the board hangs off:
+
+```
+read(9, "1\n", 4096) = 2 <2.479339>   # /sys/bus/usb/devices/5-2.1/bConfigurationValue
+```
+
+Three slow trials out of 23 stalled 1.89/1.99/2.30 s on that one read (the
+tree also carries hubs with no serial function). So the settle is not the flash,
+not the daemon and not the CDC re-enumeration itself: while a sibling child is
+mid-enumeration the USB core's device lock makes *any* attribute read of an
+unrelated device on the bus block, and the selector's port list was reading
+every device's attributes plus its `product`/`manufacturer` string descriptors.
+
+The selector now walks only devices that expose a tty interface (decided from
+directory metadata, never a sysfs `read`), so an unrelated device is never
+touched. Same host, same board, interleaved:
+
+| binary | trials | slow (>1 s) | range |
+|---|---|---|---|
+| before | 25 | 5 (2.05, 2.35, 2.57, 2.68, 2.83 s) | 0.27-2.83 s |
+| after | 35 | 0 | 0.17-0.41 s |
+
+The stall is intermittent by nature, so record the trial count with any claim
+about it; a single fast run proves nothing. FastLED/fbuild#2260.
