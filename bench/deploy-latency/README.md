@@ -165,3 +165,37 @@ inside a 6 s read window (median deploy 5.40 s). Warm framework cache made the
 builds fast (8 MB variant 11.2 s, 4 MB variant 5.6 s), so the refusal cost is
 still a preflight number, not a flash number. The toolchain prints its own
 `esptool.py` deprecation notice; that line comes from esptool, not fbuild.
+
+## Spread of a single deploy (2026-12-05)
+
+The table above has one row per trial, which invites reading a single slow
+trial as a regression. It is not: repeated deploys of the **same image with
+the same binary** spread by ~1.8 s. Captured 2026-12-05 on `origin/main`
+`b4e9c29c` (release binaries from that commit), ESP32-C6FH4 (4 MB) on
+`/dev/ttyACM1`, USB serial `8C:BF:EA:CF:87:B4`, `esp32c6_4mb` image
+288,896 B, host load 2.9-6.4 on 16 cores, **12 consecutive trials**:
+
+| statistic | value |
+|---|---|
+| fastest / slowest | 5.13 s / 7.05 s |
+| median | 6.91 s |
+| trials under 6 s | 6 |
+| refusals (`esp32c6_8mb`) | 1.73 s, exit 1, nothing written |
+| every trial | exit 0, exactly 3x `Hash of data verified.` |
+
+The spread is **outside** the flash write: comparing the fastest and a
+slowest trial, esptool's own phases are identical (bootloader 0.3 s at
+510-519 kbit/s, firmware 2.1 s at 1089-1093 kbit/s). The ~1.8 s excess sits
+in the port/reset path around esptool, so it is host/USB-CDC behaviour, not
+flash throughput or a code change — `crates/fbuild-deploy/src/esp32` has
+**zero commits** between the 2026-11-11 archived row and `b4e9c29c`.
+
+Consequences when quoting a number:
+
+- Quote the **median of several trials** with its spread, never a single
+  trial, and never compare against another day's row.
+- The 2026-11-11 row (5.38 s) is a **different image** (277,186 B) on a
+  different host state; treat it as history, not as a baseline to regress
+  against.
+- A deploy is only a regression if the *median* moves beyond the observed
+  spread on the same day, same image and same binary.
