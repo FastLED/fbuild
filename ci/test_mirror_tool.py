@@ -104,10 +104,8 @@ class FetchOneTest(unittest.TestCase):
         self.assertEqual((bucket, key, data), (mirror.BUCKET, KEY, body))
         self.assertEqual(
             extra,
-            {
-                "ACL": "public-read",
-                "CacheControl": mirror.CACHE_CONTROL,
-            },
+            # R2 is the default backend (#2262); it has no per-object ACLs.
+            {"CacheControl": mirror.CACHE_CONTROL},
         )
         self.assertEqual(leftovers, [], "the temp download must be removed")
 

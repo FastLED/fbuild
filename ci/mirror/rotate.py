@@ -69,7 +69,7 @@ SSH_OPTS = [
 
 BUCKET = os.environ.get("FBUILD_MIRROR_BUCKET", "fbuild")
 BUCKET_REGION = os.environ.get("FBUILD_MIRROR_REGION", "sfo3")
-BUCKET_BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "do-spaces").strip().lower()
+BUCKET_BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "r2").strip().lower()
 BUCKET_ENDPOINT = os.environ.get("FBUILD_MIRROR_ENDPOINT", "").strip()
 STATE_PREFIX = "_state/"
 # Also read by ci/gen_mirror_manifest.py (its STATE_DB_KEY).
@@ -83,7 +83,15 @@ LOCAL_DIR = Path(
 SCRIPT = Path(mirror.__file__).resolve()
 CREDS = Path(
     os.environ.get(
-        "FBUILD_MIRROR_CREDS", str(Path.home() / ".config/do-spaces/credentials.json")
+        "FBUILD_MIRROR_CREDS",
+        str(
+            Path.home()
+            / (
+                ".config/cloudflare/agent.env"
+                if BUCKET_BACKEND == "r2"
+                else ".config/do-spaces/credentials.json"
+            )
+        ),
     )
 )
 STATUS = LOCAL_DIR / "rotation-status.json"

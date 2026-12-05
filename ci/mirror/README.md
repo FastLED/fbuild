@@ -107,9 +107,9 @@ Cloudflare `agent.env` with `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`).
 
 | Variable | Used by | Default |
 |---|---|---|
-| `FBUILD_ARTIFACT_BACKEND` | all | `do-spaces` (set `r2` for Cloudflare R2; forwarded to droplets by `rotate.py`) |
+| `FBUILD_ARTIFACT_BACKEND` | all | `r2` (Cloudflare R2, the primary since FastLED/fbuild#2262; set `do-spaces` for the fallback bucket; forwarded to droplets by `rotate.py`) |
 | `FBUILD_MIRROR_UA` | all | production UA for the checkout's version (`update.py`); required for `rotate.py` |
-| `FBUILD_MIRROR_CREDS` | all | `~/.config/do-spaces/credentials.json` (or `~/.config/cloudflare/agent.env` for R2) |
+| `FBUILD_MIRROR_CREDS` | all | `~/.config/cloudflare/agent.env` for R2 (`~/.config/do-spaces/credentials.json` for `do-spaces`) |
 | `FBUILD_MIRROR_WORKDIR` | rotate, update | `~/.local/state/fbuild-mirror` (status file, `rotation-work/`, `update-work/`) |
 | `FBUILD_MIRROR_SSH_KEY_ID` | rotate | required: the DigitalOcean SSH key id (`doctl compute ssh-key list`) |
 | `FBUILD_MIRROR_SSH_KEY` | rotate | `~/.ssh/id_rsa` |

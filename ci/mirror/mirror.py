@@ -133,7 +133,7 @@ REFUSED_FILE = STATE_DIR / "registry_refused"
 EXIT_REFUSED = 3
 BUCKET = os.environ.get("FBUILD_MIRROR_BUCKET", "fbuild")
 REGION = os.environ.get("FBUILD_MIRROR_REGION", "sfo3")
-BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "do-spaces").strip().lower()
+BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "r2").strip().lower()
 ENDPOINT = os.environ.get("FBUILD_MIRROR_ENDPOINT", "").strip()
 USE_ACL = (
     os.environ.get("FBUILD_MIRROR_NO_ACL", "").strip().lower()

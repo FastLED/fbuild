@@ -477,7 +477,7 @@ def resolve_backend(
     """Resolve an :class:`ArtifactBackend` from explicit args, creds file, env, and presets."""
     env_map = _merge_backend_env(env, credentials_path)
     backend_name = (
-        name or env_map.get("FBUILD_ARTIFACT_BACKEND") or "do-spaces"
+        name or env_map.get("FBUILD_ARTIFACT_BACKEND") or "r2"
     ).strip().lower()
     (
         canonical_name,
