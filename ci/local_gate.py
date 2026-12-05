@@ -362,6 +362,10 @@ def main() -> None:
     # Opt-in for now: the cold run is expensive, and GATE-007's cache key only
     # skips a byte-identical tree. Promote to `lane in (None, "lint")` once a
     # warm run is measured at <= max(30 s, 10% of cold) per fleet policy RUST-033.
+    # Measured 2026-12-05 (FastLED/fbuild#1793 cell 6): cold 2110 s, warm 524 s
+    # after a leaf-crate edit and 1146 s after a core-crate edit, so the bound is
+    # not met and the lane stays opt-in. Numbers and the structural reason are in
+    # ci/README.md, "Measured cost of the `lint` lane".
     if lane == "lint":
         run_lint()
     if (
