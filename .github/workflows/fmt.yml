@@ -53,7 +53,7 @@ jobs:
           ref: ${{ inputs.ref || github.event.pull_request.head.sha }}
       - name: Setup soldr
         id: setup-soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab
         with:
           cache-key-suffix: fmt-fmt
           cache: true
