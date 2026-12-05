@@ -51,6 +51,12 @@ pub enum FetchError {
     TooLarge { declared: u64, limit: u64 },
     #[error("transport failure on {path}: {error}")]
     Transport { path: String, error: String },
+    /// The source answered with a status the ladder cannot use.
+    #[error("HTTP {status} from {path}")]
+    Status { path: String, status: u16 },
+    /// A local filesystem failure: never the source's fault.
+    #[error("local disk failure on {path}: {error}")]
+    Disk { path: String, error: String },
     #[error("no source produced a verified asset: {last_error}")]
     Exhausted { last_error: String },
 }
@@ -173,14 +179,10 @@ impl Fetcher {
                     self.resume_or_start(url, asset, &partial, &sidecar).await
                 };
                 if let Err(error) = attempt {
-                    let msg = error.to_string();
-                    if !matches!(error, FetchError::Transport { .. })
-                        && !msg.contains("HTTP 404")
-                        && !msg.contains("404 Not Found")
-                    {
+                    if counts_against_source(&error) {
                         breaker.record_failure(url);
                     }
-                    last_error = format!("{url}: {msg}");
+                    last_error = format!("{url}: {error}");
                     continue;
                 }
                 match self.verified(&partial, asset).await {
@@ -317,15 +319,15 @@ impl Fetcher {
             416 => {
                 remove(partial).await;
                 remove(sidecar).await;
-                return Err(FetchError::Transport {
+                return Err(FetchError::Status {
                     path: url.to_owned(),
-                    error: "416 range not satisfiable; partial discarded".into(),
+                    status: 416,
                 });
             }
             other => {
-                return Err(FetchError::Transport {
+                return Err(FetchError::Status {
                     path: url.to_owned(),
-                    error: format!("unexpected status {other}"),
+                    status: other,
                 });
             }
         };
@@ -456,10 +458,25 @@ impl Fetcher {
     }
 
     fn io(&self, path: &NormalizedPath, error: std::io::Error) -> FetchError {
-        FetchError::Transport {
+        FetchError::Disk {
             path: path.display_slash(),
             error: error.to_string(),
         }
+    }
+}
+
+/// Whether a failed attempt is the source's fault and should feed the mirror
+/// circuit breaker (#2263): network errors, stalls, bad bodies and non-404
+/// statuses do; a per-object 404, a 416 on our own stale partial, and local
+/// disk failures do not.
+pub(super) fn counts_against_source(error: &FetchError) -> bool {
+    match error {
+        FetchError::Status { status, .. } => !matches!(status, 404 | 416),
+        FetchError::Disk { .. } => false,
+        FetchError::Transport { .. }
+        | FetchError::Exhausted { .. }
+        | FetchError::Invalid(_)
+        | FetchError::TooLarge { .. } => true,
     }
 }
 

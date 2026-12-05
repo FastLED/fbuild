@@ -115,7 +115,7 @@ pub(crate) fn canonicalize_mirror_base(base_url: &str) -> Option<String> {
 /// (omitted), and remaining entries are stably sorted by descending `weight`.
 pub(crate) fn parse_mirror_entries(raw: &[serde_json::Value]) -> Vec<MirrorBackend> {
     let mut out = Vec::new();
-    for entry in raw {
+    for (position, entry) in raw.iter().enumerate() {
         let Some(obj) = entry.as_object() else {
             tracing::warn!("dropping non-object mirrors[] entry");
             continue;
@@ -125,7 +125,8 @@ pub(crate) fn parse_mirror_entries(raw: &[serde_json::Value]) -> Vec<MirrorBacke
             continue;
         };
         let Some(canonical) = canonicalize_mirror_base(base_url) else {
-            tracing::warn!("dropping disallowed mirror base_url {base_url:?}");
+            // Never log the URL itself: it may carry a signed token (#2263).
+            tracing::warn!("dropping mirrors[{position}]: base_url is not an allowed mirror");
             continue;
         };
         let weight = obj
@@ -175,13 +176,16 @@ pub(crate) fn effective_mirrors_for(declared: &[MirrorBackend]) -> Vec<String> {
 
 pub(crate) fn parse_artifact_mirrors_env(value: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for raw in value.split(|c: char| c == ',' || c.is_whitespace()) {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
+    let entries = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty());
+    for (position, trimmed) in entries.enumerate() {
         let Some(canonical) = canonicalize_mirror_base(trimmed) else {
-            tracing::warn!("ignoring disallowed {ARTIFACT_MIRRORS_ENV} entry {raw:?}");
+            // Position and reason only: the entry may carry a signed token.
+            tracing::warn!(
+                "ignoring {ARTIFACT_MIRRORS_ENV} entry #{position}: not an allowed mirror base"
+            );
             continue;
         };
         if !out.iter().any(|existing| existing == &canonical) {
@@ -241,12 +245,16 @@ pub(crate) fn extract_bucket_key_with_mirrors(url: &str, mirrors: &[String]) -> 
         return None;
     }
     let canonical_url = parsed.as_str();
-    for base in mirrors {
-        let prefix = format!("{}/", base.trim_end_matches('/'));
-        if let Some(rest) = canonical_url.strip_prefix(&prefix) {
-            let trimmed = rest.trim_start_matches('/');
-            return is_safe_relative_path(trimmed).then(|| trimmed.to_string());
-        }
+    // Longest matching base wins so nested bases on one origin (`/store` and
+    // `/store/ns`) yield the key relative to the most specific one (#2263).
+    let longest = mirrors
+        .iter()
+        .map(|base| format!("{}/", base.trim_end_matches('/')))
+        .filter(|prefix| canonical_url.starts_with(prefix.as_str()))
+        .max_by_key(String::len);
+    if let Some(prefix) = longest {
+        let trimmed = canonical_url[prefix.len()..].trim_start_matches('/');
+        return is_safe_relative_path(trimmed).then(|| trimmed.to_string());
     }
     if parsed.scheme() != "https" {
         return None;

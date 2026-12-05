@@ -84,10 +84,11 @@ impl ProcessManifestCache {
         }
         let loaded = load_with(client, sources, cache, ttl).await.map(Arc::new);
         let mut guard = self.state.write().await;
+        let loaded = keep_highest_serial(guard.as_ref(), sources, loaded);
         *guard = Some(CachedManifestEntry {
             manifest: loaded.clone(),
             sources: sources.to_vec(),
-            fetched_at: Instant::now(),
+            fetched_at: entry_fetched_at(cache, ttl),
         });
         loaded
     }
@@ -112,6 +113,42 @@ impl ProcessManifestCache {
             return Some(entry.manifest.clone());
         }
         None
+    }
+}
+
+/// Never let a refresh lower the serial this process already accepted for the
+/// same sources: a lagging source or a stale disk fallback keeps the active
+/// document, while a strictly newer or equal serial replaces it (#2263).
+fn keep_highest_serial(
+    active: Option<&CachedManifestEntry>,
+    sources: &[String],
+    loaded: Option<Arc<MirrorManifest>>,
+) -> Option<Arc<MirrorManifest>> {
+    let Some(current) = active
+        .filter(|entry| entry.sources == sources)
+        .and_then(|entry| entry.manifest.clone())
+    else {
+        return loaded;
+    };
+    match &loaded {
+        Some(next) if next.serial() >= current.serial() => loaded,
+        _ => Some(current),
+    }
+}
+
+/// When the in-memory entry's TTL window starts: a disk hit keeps only the
+/// disk entry's remaining freshness instead of a brand-new TTL (#2263). A
+/// network fetch or revalidation just rewrote/touched the file, so its age
+/// is ~0; a stale fallback (age >= ttl) starts a full window so an outage
+/// does not refetch on every call.
+fn entry_fetched_at(cache: Option<&Path>, ttl: Duration) -> Instant {
+    let now = Instant::now();
+    let age = cache
+        .and_then(|c| std::fs::metadata(c).and_then(|m| m.modified()).ok())
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok());
+    match age {
+        Some(age) if age < ttl => now.checked_sub(age).unwrap_or(now),
+        _ => now,
     }
 }
 
@@ -227,7 +264,17 @@ pub(super) fn write_meta(cache: &Path, meta: &CacheMeta) {
 }
 
 pub(super) fn read_cache_from(cache: &Path, sources: &[String]) -> Option<MirrorManifest> {
-    let mut manifest = read_cache(cache)?;
+    read_cache_with_digest(cache, sources).map(|(manifest, _)| manifest)
+}
+
+/// The cached document plus the SHA-256 of the exact bytes it was parsed
+/// from, so validators are matched against that body, not a later one (#2263).
+pub(super) fn read_cache_with_digest(
+    cache: &Path,
+    sources: &[String],
+) -> Option<(MirrorManifest, String)> {
+    let bytes = std::fs::read(cache).ok()?;
+    let mut manifest = parse_cached(cache, &bytes)?;
     let meta = read_meta(cache);
     manifest.resolved_base = meta
         .source_url
@@ -237,7 +284,7 @@ pub(super) fn read_cache_from(cache: &Path, sources: &[String]) -> Option<Mirror
                 .ok()
                 .filter(|base| sources.contains(base))
         });
-    Some(manifest)
+    Some((manifest, sha256_hex(&bytes)))
 }
 
 pub(super) enum ConditionalFetch {
@@ -280,13 +327,16 @@ pub(super) async fn load_document_network(
     sources: &[String],
     cache: Option<&Path>,
 ) -> Option<MirrorManifest> {
-    let cached_manifest = cache.and_then(|c| read_cache_from(c, sources));
+    let (cached_manifest, cached_body_sha) =
+        match cache.and_then(|c| read_cache_with_digest(c, sources)) {
+            Some((manifest, sha)) => (Some(manifest), Some(sha)),
+            None => (None, None),
+        };
     let prev_meta = cache.map(read_meta).unwrap_or_default();
     let cached_serial = serial_floor(
         cached_manifest.as_ref().and_then(MirrorManifest::serial),
         prev_meta.serial,
     );
-    let cached_body_sha = cached_body_sha256(cache, cached_manifest.is_some());
 
     for source in sources {
         // Only send ETag / Last-Modified back to the same source URL that issued
@@ -307,8 +357,7 @@ pub(super) async fn load_document_network(
                     source_url: Some(source.clone()),
                     body_sha256: Some(sha256_hex(&bytes)),
                 };
-                persist_fresh(cache, source, &bytes, &meta);
-                return Some(*manifest);
+                return Some(commit_fresh(cache, source, &bytes, *manifest, &meta));
             }
             Ok(ConditionalFetch::NotModified {
                 etag,
@@ -342,21 +391,35 @@ fn refresh_not_modified(cache: Option<&Path>, meta: &CacheMeta) {
     }
 }
 
-/// Write a freshly fetched body, then the meta that describes it.
-fn persist_fresh(cache: Option<&Path>, source: &str, bytes: &[u8], meta: &CacheMeta) {
+/// Commit a freshly fetched body and its meta under one process-wide lock
+/// shared by every refresh path (TTL refresh and miss revalidation), checking
+/// the floor *current at commit time*: if another refresh already stored a
+/// newer serial, keep and return that document instead (#2263).
+fn commit_fresh(
+    cache: Option<&Path>,
+    source: &str,
+    bytes: &[u8],
+    manifest: MirrorManifest,
+    meta: &CacheMeta,
+) -> MirrorManifest {
+    static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Some(cache) = cache else {
-        return;
+        return manifest;
     };
+    let _guard = COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = read_cache(cache) {
+        let floor = serial_floor(current.serial, read_meta(cache).serial);
+        if floor > manifest.serial {
+            let mut current = current;
+            current.resolved_base = manifest.resolved_base.clone();
+            return current;
+        }
+    }
     if write_cache(cache, bytes) {
         write_cache(&cache.with_extension("source-url"), source.as_bytes());
         write_meta(cache, meta);
     }
-}
-
-/// SHA-256 of the cached body on disk, when a valid cached document exists.
-fn cached_body_sha256(cache: Option<&Path>, has_manifest: bool) -> Option<String> {
-    let cache = cache.filter(|_| has_manifest)?;
-    std::fs::read(cache).ok().map(|bytes| sha256_hex(&bytes))
+    manifest
 }
 
 pub(super) fn touch_cache_mtime(path: &Path) {
@@ -476,7 +539,11 @@ pub(crate) fn backdate_cache_for_test(path: &Path, age: Duration) {
 
 pub(super) fn read_cache(path: &Path) -> Option<MirrorManifest> {
     let bytes = std::fs::read(path).ok()?;
-    match MirrorManifest::parse(&bytes) {
+    parse_cached(path, &bytes)
+}
+
+fn parse_cached(path: &Path, bytes: &[u8]) -> Option<MirrorManifest> {
+    match MirrorManifest::parse(bytes) {
         Ok(manifest) => Some(manifest),
         Err(error) => {
             tracing::warn!(
@@ -508,5 +575,81 @@ pub(super) fn write_cache(path: &Path, bytes: &[u8]) -> bool {
             );
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod serial_commit_tests {
+    //! #2263: in-memory floor, disk TTL carry-over, and commit-time floor.
+    use super::*;
+
+    fn doc(serial: u64) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "kind": "Index", "schema_version": 1, "serial": serial, "tools": {}
+        }))
+        .unwrap()
+    }
+
+    fn manifest(serial: u64) -> MirrorManifest {
+        MirrorManifest::parse(&doc(serial)).unwrap()
+    }
+
+    #[test]
+    fn active_serial_is_a_floor_for_refreshes() {
+        let sources = vec!["https://a.example/manifest.json".to_string()];
+        let entry = CachedManifestEntry {
+            manifest: Some(Arc::new(manifest(7))),
+            sources: sources.clone(),
+            fetched_at: Instant::now(),
+        };
+        let pick = |loaded: Option<u64>| {
+            keep_highest_serial(
+                Some(&entry),
+                &sources,
+                loaded.map(|n| Arc::new(manifest(n))),
+            )
+            .and_then(|m| m.serial())
+        };
+        assert_eq!(pick(Some(6)), Some(7), "lagging source keeps 7");
+        assert_eq!(pick(None), Some(7), "outage keeps 7");
+        assert_eq!(pick(Some(8)), Some(8), "newer replaces");
+        // A different source list is a different cache: no floor carried.
+        let other = vec!["https://b.example/manifest.json".to_string()];
+        let got = keep_highest_serial(Some(&entry), &other, Some(Arc::new(manifest(6))));
+        assert_eq!(got.and_then(|m| m.serial()), Some(6));
+    }
+
+    #[test]
+    fn disk_hit_keeps_only_its_remaining_ttl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("m.json");
+        std::fs::write(&cache, doc(1)).unwrap();
+        let ttl = Duration::from_secs(300);
+        backdate_cache_for_test(&cache, Duration::from_secs(290));
+        let elapsed = entry_fetched_at(Some(&cache), ttl).elapsed();
+        assert!(elapsed >= Duration::from_secs(289), "{elapsed:?}");
+        // A stale fallback starts a full window rather than refetching forever.
+        backdate_cache_for_test(&cache, Duration::from_secs(900));
+        assert!(entry_fetched_at(Some(&cache), ttl).elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn commit_keeps_a_newer_serial_already_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("m.json");
+        let meta = |serial| CacheMeta {
+            serial: Some(serial),
+            ..CacheMeta::default()
+        };
+        let src = "https://a.example/manifest.json";
+        let got = commit_fresh(Some(&cache), src, &doc(7), manifest(7), &meta(7));
+        assert_eq!(got.serial, Some(7));
+        // A slower refresh that started from an older floor must not win.
+        let got = commit_fresh(Some(&cache), src, &doc(6), manifest(6), &meta(6));
+        assert_eq!(got.serial, Some(7));
+        assert_eq!(read_cache(&cache).unwrap().serial, Some(7));
+        let got = commit_fresh(Some(&cache), src, &doc(8), manifest(8), &meta(8));
+        assert_eq!(got.serial, Some(8));
+        assert_eq!(read_cache(&cache).unwrap().serial, Some(8));
     }
 }

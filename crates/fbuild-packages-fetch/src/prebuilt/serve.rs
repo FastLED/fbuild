@@ -92,7 +92,10 @@ pub async fn serve(cache_root: &Path, query: &Query, asset: &Asset, fetcher: &Fe
 fn worth_retrying(error: &ObtainError) -> bool {
     match error {
         ObtainError::Fetch(error) => match error {
-            FetchError::Transport { .. } | FetchError::Exhausted { .. } => true,
+            FetchError::Transport { .. }
+            | FetchError::Status { .. }
+            | FetchError::Disk { .. }
+            | FetchError::Exhausted { .. } => true,
             FetchError::Invalid(_) | FetchError::TooLarge { .. } => false,
         },
         ObtainError::Extract(error) => match error {

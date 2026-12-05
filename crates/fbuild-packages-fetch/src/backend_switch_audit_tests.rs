@@ -51,8 +51,9 @@ fn mirror_base_rejects_backslash_bypass_bad_ports_and_traversal() {
     assert!(!is_safe_relative_path("v1/a%2fb"));
 }
 
-#[test]
-fn percent25_and_percent20_real_shards_preserve_exact_wire_encoding_on_r2() {
+#[tokio::test]
+async fn percent25_and_percent20_real_shards_preserve_exact_wire_encoding_on_r2() {
+    let _guard = network_test_guard().await;
     let _m = ScopedEnv::unset(MIRRORS_ENV);
     let _a = ScopedEnv::unset(ARTIFACT_MIRRORS_ENV);
     let _f = ScopedEnv::unset(MIRROR_FIRST_ENV);
@@ -330,8 +331,9 @@ async fn daemon_process_cache_refreshes_after_ttl_and_recovers_from_outage() {
     task.abort();
 }
 
-#[test]
-fn artifact_mirrors_empty_opt_out_and_empty_base_absolute_slice_url() {
+#[tokio::test]
+async fn artifact_mirrors_empty_opt_out_and_empty_base_absolute_slice_url() {
+    let _guard = network_test_guard().await;
     let _m = ScopedEnv::unset(MIRRORS_ENV);
     let _a = ScopedEnv::set(ARTIFACT_MIRRORS_ENV, "");
     let _f = ScopedEnv::unset(MIRROR_FIRST_ENV);
@@ -486,4 +488,22 @@ async fn manifest_cache_floor_is_max_serial_and_validators_bind_to_body() {
         "bound validators replayed"
     );
     task.abort();
+}
+
+/// #2263: nested mirror bases on one origin extract the key relative to the
+/// longest matching base, whatever order they are configured in.
+#[test]
+fn bucket_key_uses_longest_matching_mirror_base() {
+    use crate::downloader::manifest::extract_bucket_key_with_mirrors;
+    let url = "http://127.0.0.1:9/store/ns/pkg.tar.zst";
+    for mirrors in [
+        ["http://127.0.0.1:9/store", "http://127.0.0.1:9/store/ns"],
+        ["http://127.0.0.1:9/store/ns", "http://127.0.0.1:9/store"],
+    ] {
+        let mirrors: Vec<String> = mirrors.iter().map(|m| m.to_string()).collect();
+        assert_eq!(
+            extract_bucket_key_with_mirrors(url, &mirrors),
+            Some("pkg.tar.zst".to_string())
+        );
+    }
 }

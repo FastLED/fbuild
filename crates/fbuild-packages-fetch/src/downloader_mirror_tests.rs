@@ -906,3 +906,20 @@ async fn whole_bundle_urls_apply_operator_mirrors() {
         ]
     );
 }
+
+/// #2263: the last untripped candidate keeps the full retry budget when only
+/// tripped last-resort candidates follow it.
+#[test]
+fn last_untripped_candidate_keeps_full_retry_budget() {
+    use super::mirrors::uses_fast_failover;
+    // [healthy, tripped]: healthy gets full budget, tripped (last) too.
+    assert!(!uses_fast_failover(0, 2, 1));
+    assert!(!uses_fast_failover(1, 2, 1));
+    // [a, b, tripped]: a fails over fast, b keeps full budget.
+    assert!(uses_fast_failover(0, 3, 2));
+    assert!(!uses_fast_failover(1, 3, 2));
+    // All untripped / all tripped: only the final candidate is full.
+    assert!(uses_fast_failover(0, 2, 2));
+    assert!(uses_fast_failover(0, 2, 0));
+    assert!(!uses_fast_failover(1, 2, 0));
+}

@@ -261,11 +261,19 @@ async fn conditional_get_sends_if_none_match_and_keeps_cache_on_304() {
         .expect("first fetch");
     assert_eq!(first.serial(), Some(3));
 
-    // Expire cache so next load revalidates conditionally.
+    // Expire cache so next load revalidates conditionally. Backdating lets
+    // the mtime prove the 304 was accepted, not a stale-cache fallback.
+    crate::downloader::manifest::backdate_cache_for_test(&cache, Duration::from_secs(3600));
+    let backdated = std::fs::metadata(&cache).unwrap().modified().unwrap();
     let second = load_with(&test_client(), &sources, Some(&cache), Duration::ZERO)
         .await
         .expect("304 should retain cached manifest");
     assert_eq!(second.serial(), Some(3));
+    let renewed = std::fs::metadata(&cache).unwrap().modified().unwrap();
+    assert!(
+        renewed > backdated,
+        "the accepted 304 must renew the cache mtime"
+    );
     let req2 = server.await.unwrap();
     assert!(
         req2.to_ascii_lowercase().contains("if-none-match: \"v3\""),

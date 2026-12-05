@@ -856,7 +856,12 @@ pub(super) async fn download_streaming_candidates_with(
     }
     // Tripped mirrors are retried last rather than dropped; when all are
     // tripped every candidate is still probed in order.
-    let to_try = tripped_last(urls.iter().collect(), |url| breaker.is_tripped(url));
+    let ranked = tripped_last(
+        urls.iter().map(|u| (u, breaker.is_tripped(u))).collect(),
+        |&(_, tripped)| tripped,
+    );
+    let active = ranked.iter().filter(|&&(_, tripped)| !tripped).count();
+    let to_try: Vec<&String> = ranked.into_iter().map(|(url, _)| url).collect();
 
     let target = NormalizedPath::new(dest_dir).join(filename);
     let part = dest_dir.join(format!("{filename}.part"));
@@ -864,7 +869,7 @@ pub(super) async fn download_streaming_candidates_with(
     let total = to_try.len();
 
     for (idx, url) in to_try.into_iter().enumerate() {
-        let mut candidate_timing = if idx + 1 < total {
+        let mut candidate_timing = if uses_fast_failover(idx, total, active) {
             timing.fast_failover()
         } else {
             timing
@@ -904,6 +909,14 @@ pub(super) async fn download_streaming_candidates_with(
         errors.len(),
         errors.join("; ")
     )))
+}
+
+/// Whether candidate `idx` (of `total`, the first `active` untripped) gets
+/// the one-attempt fast-failover budget. The last untripped candidate keeps
+/// the full budget when only tripped last-resort candidates follow it, and
+/// the final candidate always does (#2263).
+pub(super) fn uses_fast_failover(idx: usize, total: usize, active: usize) -> bool {
+    idx + 1 < total && idx + 1 != active
 }
 
 #[allow(clippy::too_many_arguments)]

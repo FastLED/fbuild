@@ -462,3 +462,24 @@ async fn a_tripped_source_is_tried_last_instead_of_dropped() {
     bad_task.abort();
     good_task.abort();
 }
+
+/// #2263: remote failures feed the breaker; a 404, our own 416 and local
+/// disk errors do not.
+#[test]
+fn only_source_faults_count_against_the_breaker() {
+    let status = |status| FetchError::Status {
+        path: "u".into(),
+        status,
+    };
+    assert!(counts_against_source(&status(500)));
+    assert!(!counts_against_source(&status(404)));
+    assert!(!counts_against_source(&status(416)));
+    assert!(counts_against_source(&FetchError::Transport {
+        path: "u".into(),
+        error: "body stalled".into(),
+    }));
+    assert!(!counts_against_source(&FetchError::Disk {
+        path: "p".into(),
+        error: "No space left on device".into(),
+    }));
+}
