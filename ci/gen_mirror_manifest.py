@@ -171,7 +171,7 @@ def s3_client(
         bucket=BUCKET_NAME,
         region=REGION,
     )
-    creds = ab.load_credentials(credentials)
+    creds = ab.load_credentials(credentials, backend_name=resolved.name)
     return ab.make_s3_client(resolved, creds)
 
 

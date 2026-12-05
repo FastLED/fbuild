@@ -181,6 +181,10 @@ def parse_mirror_spec(spec: str) -> dict[str, Any]:
     return {"id": mirror_id, "base_url": canonical, "weight": weight}
 
 
+# The Rust reader parses `weight` as `u32`; publish only that range (#2263).
+MAX_MIRROR_WEIGHT = 2**32 - 1
+
+
 def validate_mirrors(mirrors: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Validate and canonicalize a non-empty list of ``mirrors[]`` entries."""
     if not mirrors:
@@ -198,7 +202,11 @@ def validate_mirrors(mirrors: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if canonical in seen_urls:
             raise ValueError(f"duplicate mirror base_url {canonical!r}")
         weight = entry.get("weight", 100)
-        if isinstance(weight, bool) or not isinstance(weight, int) or weight < 0:
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, int)
+            or not 0 <= weight <= MAX_MIRROR_WEIGHT
+        ):
             raise ValueError(f"mirror {mirror_id!r} has invalid weight {weight!r}")
         seen_ids.add(mirror_id)
         seen_urls.add(canonical)

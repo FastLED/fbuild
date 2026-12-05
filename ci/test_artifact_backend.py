@@ -148,6 +148,13 @@ class ArtifactBackendTests(unittest.TestCase):
             ab.Credentials("RAK", "RSK"),
         )
 
+    def test_validate_mirrors_rejects_weight_outside_u32(self) -> None:
+        base = {"id": "r2", "base_url": ab.R2_PUBLIC_BASE}
+        ok = ab.validate_mirrors([{**base, "weight": ab.MAX_MIRROR_WEIGHT}])
+        self.assertEqual(ok[0]["weight"], 2**32 - 1)
+        with self.assertRaises(ValueError):
+            ab.validate_mirrors([{**base, "weight": 2**32}])
+
     def test_r2_backend_requires_endpoint_or_account_id(self) -> None:
         with self.assertRaises(ValueError):
             ab.resolve_backend("r2", env={})
