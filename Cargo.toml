@@ -221,9 +221,16 @@ running-process = { version = "=4.10.21", default-features = false, features = [
 # version in another resolves BOTH into the link, which is the same
 # duplicate-symbol failure the running-process note above describes.
 #
-# The pin includes the destination-write retries needed for #1757. Keep
-# the embedded backend current with the artifact checkpoint fix for #1866.
-zccache = { version = "=1.15.22", git = "https://github.com/forge-ci/zccache", rev = "f13b3d12cc5a0c02028b0c8dc638ad2270cf8ddd" }
+# The pin includes the destination-write retries needed for #1757.
+# 1.15.22 carried the artifact-checkpoint flush fix for #1866 (failure 1).
+# 1.15.23 carries the second half: the lock-holder watchdog now REPORTS an
+# overdue spawn/materialization hold instead of aborting the daemon process
+# (upstream forge-ci/zccache 645b00ac, with the ZCCACHE_LOCK_WATCHDOG /
+# SOLDR_LOCK_WATCHDOG=off operator kill switch). 1.15.24/1.15.25 are
+# deliberately NOT taken here: they change cache-key semantics
+# (ZCCACHE_SCOPE per-scope stores, ZCCACHE_SHARED_DIR) and belong in their
+# own audited change.
+zccache = { version = "=1.15.23", git = "https://github.com/forge-ci/zccache", rev = "9d3dcb0e059143d2e3775ee5a87970ceb38b79d7" }
 
 [profile.dev]
 debug = "line-tables-only"
