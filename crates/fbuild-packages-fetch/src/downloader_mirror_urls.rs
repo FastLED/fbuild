@@ -6,6 +6,7 @@ use super::*;
 /// Exact hosts allowed as `mirrors[]` / `FBUILD_ARTIFACT_MIRRORS` origins.
 pub(super) const ALLOWED_MIRROR_EXACT_HOSTS: &[&str] = &[
     "fastled.github.io",
+    "fbuild.zachvorhies.com",
     "github.com",
     "objects.githubusercontent.com",
     "raw.githubusercontent.com",

@@ -29,8 +29,12 @@ pub(crate) const MIRROR_FIRST_ENV: &str = "FBUILD_DOWNLOAD_MIRROR_FIRST";
 pub(super) const MIRRORS_ENV: &str = "FBUILD_DOWNLOAD_MIRRORS";
 
 /// Primary public artifact mirror (Cloudflare R2 `fbuild` bucket — free egress,
-/// FastLED/fbuild#2239). Object keys are [`mirror_path`]s.
-pub(super) const R2_MIRROR: &str = "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev/{path}";
+/// FastLED/fbuild#2239), served from its custom domain (FastLED/fbuild#2262).
+/// Object keys are [`mirror_path`]s.
+pub(super) const R2_MIRROR: &str = "https://fbuild.zachvorhies.com/{path}";
+
+/// Same R2 bucket via its rate-limited `r2.dev` endpoint; fallback only.
+pub(super) const R2_DEV_MIRROR: &str = "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev/{path}";
 
 /// Secondary built-in artifact mirror (DigitalOcean Spaces `fbuild`, `sfo3`),
 /// kept as failover behind R2 (FastLED/fbuild#1806, #2239).
@@ -42,7 +46,7 @@ pub(super) const DEFAULT_MIRROR: &str = R2_MIRROR;
 
 /// Ordered built-in mirrors used when `FBUILD_DOWNLOAD_MIRRORS` is unset and
 /// no manifest `mirrors[]` entry overrides them.
-pub(crate) const DEFAULT_MIRRORS: &[&str] = &[R2_MIRROR, DO_SPACES_MIRROR];
+pub(crate) const DEFAULT_MIRRORS: &[&str] = &[R2_MIRROR, R2_DEV_MIRROR, DO_SPACES_MIRROR];
 
 /// Consecutive host-level failures before a mirror host is tripped
 /// (Decision 5, FastLED/fbuild#2239).

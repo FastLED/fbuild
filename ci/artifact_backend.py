@@ -42,6 +42,7 @@ ALLOWED_MIRROR_EXACT_HOSTS: frozenset[str] = frozenset(
     {
         "artifacts.fbuild.dev",
         "fastled.github.io",
+        "fbuild.zachvorhies.com",
         "github.com",
         "objects.githubusercontent.com",
         "raw.githubusercontent.com",
@@ -61,12 +62,16 @@ DO_SPACES_REGION = "sfo3"
 DO_SPACES_ENDPOINT = f"https://{DO_SPACES_REGION}.digitaloceanspaces.com"
 DO_SPACES_PUBLIC_BASE = "https://fbuild.sfo3.digitaloceanspaces.com"
 
-R2_PUBLIC_BASE = "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev"
+# Production custom domain on the R2 `fbuild` bucket (FastLED/fbuild#2262);
+# `r2.dev` stays as a rate-limited fallback for clients predating it.
+R2_PUBLIC_BASE = "https://fbuild.zachvorhies.com"
+R2_DEV_PUBLIC_BASE = "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev"
 DEFAULT_BUCKET = "fbuild"
 
 # Ordered mirrors written into `site/mirror/manifest.json` (Decision 5).
 DEFAULT_INDEX_MIRRORS: tuple[dict[str, Any], ...] = (
     {"id": "r2", "base_url": R2_PUBLIC_BASE, "weight": 100},
+    {"id": "r2-dev", "base_url": R2_DEV_PUBLIC_BASE, "weight": 75},
     {"id": "do-sfo3", "base_url": DO_SPACES_PUBLIC_BASE, "weight": 50},
 )
 
