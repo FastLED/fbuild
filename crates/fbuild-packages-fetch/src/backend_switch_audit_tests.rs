@@ -410,3 +410,74 @@ fn prebuilt_operator_urls_deduplicates_and_treats_commas_as_opt_out() {
         ]
     );
 }
+
+/// #2263: a stale meta left by an interrupted write must neither lower the
+/// rollback floor below the cached body's serial nor replay validators that
+/// describe a different body.
+#[tokio::test]
+async fn manifest_cache_floor_is_max_serial_and_validators_bind_to_body() {
+    let _guard = network_test_guard().await;
+    let serial = Arc::new(AtomicUsize::new(7));
+    let saw_inm = Arc::new(AtomicUsize::new(0));
+    let (s, saw) = (serial.clone(), saw_inm.clone());
+    let app = Router::new().route(
+        "/manifest.json",
+        get(move |headers: axum::http::HeaderMap| {
+            let (s, saw) = (s.clone(), saw.clone());
+            async move {
+                if headers.contains_key(axum::http::header::IF_NONE_MATCH) {
+                    saw.fetch_add(1, Ordering::SeqCst);
+                    return StatusCode::NOT_MODIFIED.into_response();
+                }
+                let doc = serde_json::to_vec(&serde_json::json!({
+                    "kind": "Index",
+                    "schema_version": 1,
+                    "serial": s.load(Ordering::SeqCst),
+                    "tools": {}
+                }))
+                .unwrap();
+                (StatusCode::OK, [(axum::http::header::ETAG, "\"e\"")], doc).into_response()
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/manifest.json", l.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(l, app).await;
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("manifest.json");
+    let sources = std::slice::from_ref(&url);
+    let m = load_with(&test_client(), sources, Some(&cache), CACHE_TTL).await.unwrap();
+    assert_eq!(m.serial(), Some(7));
+
+    // Simulate body 7 written but meta left at an older revision.
+    let meta = serde_json::json!({
+        "etag": "\"e\"", "serial": 5, "source_url": url, "body_sha256": "00"
+    });
+    std::fs::write(tmp.path().join("manifest.meta.json"), meta.to_string()).unwrap();
+    serial.store(6, Ordering::SeqCst);
+    let m = load_with(&test_client(), sources, Some(&cache), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(m.serial(), Some(7), "serial 6 must not roll back cached 7");
+    assert_eq!(
+        saw_inm.load(Ordering::SeqCst),
+        0,
+        "validators for a different body must not be sent"
+    );
+
+    // A complete write of 7 still accepts 8, and matching validators are sent.
+    serial.store(8, Ordering::SeqCst);
+    std::fs::remove_file(tmp.path().join("manifest.meta.json")).unwrap();
+    let m = load_with(&test_client(), sources, Some(&cache), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(m.serial(), Some(8));
+    let m = load_with(&test_client(), sources, Some(&cache), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(m.serial(), Some(8));
+    assert_eq!(saw_inm.load(Ordering::SeqCst), 1, "bound validators replayed");
+    task.abort();
+}

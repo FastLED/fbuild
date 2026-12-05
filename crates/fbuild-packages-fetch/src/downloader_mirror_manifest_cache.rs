@@ -183,6 +183,30 @@ pub(super) struct CacheMeta {
     serial: Option<u64>,
     #[serde(default)]
     source_url: Option<String>,
+    /// SHA-256 of the cached body these validators describe (#2263). The
+    /// validators are only replayed when the on-disk body still matches, so
+    /// an interrupted body/meta write can never pair different revisions.
+    #[serde(default)]
+    body_sha256: Option<String>,
+}
+
+/// Highest serial known from the persisted state: the cached body's own
+/// serial and the meta floor. `max`, not preference, so a stale meta left by
+/// a failed write can never lower the rollback floor (#2263).
+pub(super) fn serial_floor(body: Option<u64>, meta: Option<u64>) -> Option<u64> {
+    body.max(meta)
+}
+
+/// Conditional validators for `source`, only when they were issued by that
+/// source *and* describe the body currently on disk.
+fn validators_for<'a>(
+    meta: &'a CacheMeta,
+    source: &str,
+    cached_body_sha: Option<&str>,
+) -> Option<&'a CacheMeta> {
+    let same_source = meta.source_url.as_deref() == Some(source);
+    let same_body = cached_body_sha.is_some() && meta.body_sha256.as_deref() == cached_body_sha;
+    (same_source && same_body).then_some(meta)
 }
 
 pub(super) fn meta_path(cache: &Path) -> NormalizedPath {
@@ -258,17 +282,20 @@ pub(super) async fn load_document_network(
 ) -> Option<MirrorManifest> {
     let cached_manifest = cache.and_then(|c| read_cache_from(c, sources));
     let prev_meta = cache.map(read_meta).unwrap_or_default();
-    let cached_serial = prev_meta
-        .serial
-        .or_else(|| cached_manifest.as_ref().and_then(MirrorManifest::serial));
+    let cached_serial = serial_floor(
+        cached_manifest.as_ref().and_then(MirrorManifest::serial),
+        prev_meta.serial,
+    );
+    let cached_body_sha = cached_manifest
+        .as_ref()
+        .and(cache)
+        .and_then(|c| std::fs::read(c).ok())
+        .map(|bytes| sha256_hex(&bytes));
 
     for source in sources {
         // Only send ETag / Last-Modified back to the same source URL that issued
         // them; cross-source validators can trigger false 304s on fallback mirrors.
-        let cond_meta = cached_manifest
-            .as_ref()
-            .filter(|_| prev_meta.source_url.as_deref() == Some(source.as_str()))
-            .map(|_| &prev_meta);
+        let cond_meta = validators_for(&prev_meta, source, cached_body_sha.as_deref());
         match fetch_conditional(client, source, cond_meta, cached_serial).await {
             Ok(ConditionalFetch::Fresh {
                 bytes,
@@ -285,13 +312,17 @@ pub(super) async fn load_document_network(
                             &CacheMeta {
                                 etag,
                                 last_modified,
-                                serial: manifest.serial.or(cached_serial),
+                                serial: serial_floor(manifest.serial, cached_serial),
                                 source_url: Some(source.clone()),
+                                body_sha256: Some(sha256_hex(&bytes)),
                             },
                         );
                     }
                 }
                 return Some(*manifest);
+            }
+            Ok(ConditionalFetch::NotModified { .. }) if cond_meta.is_none() => {
+                tracing::warn!("mirror manifest {source}: HTTP 304 to an unconditional request");
             }
             Ok(ConditionalFetch::NotModified {
                 etag,
@@ -306,8 +337,9 @@ pub(super) async fn load_document_network(
                             &CacheMeta {
                                 etag: etag.or(prev_meta.etag),
                                 last_modified: last_modified.or(prev_meta.last_modified),
-                                serial: manifest.serial.or(cached_serial),
+                                serial: serial_floor(manifest.serial, cached_serial),
                                 source_url: Some(source.clone()),
+                                body_sha256: prev_meta.body_sha256.clone(),
                             },
                         );
                     }
