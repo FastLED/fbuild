@@ -131,6 +131,25 @@ Every row reported `hit=yes` and both runs exited 0 under
 `--max-warm-ms 50`, so warm 34.5-44.7 ms still clears AC#5 with ~1.1-1.4x
 headroom at the load above. No resolver regression against 2026-11-01.
 
+Captured 2026-12-05 on the same NixOS / 16-core host at fbuild `origin/main`
+`9f474eb2` (zccache pinned `1.15.23` by #2254) against FastLED `main`
+`86e4d73a80`, two consecutive runs of the `--max-warm-ms 50` command above,
+host 1-min load 4.4-7.3/16 (the run box's ambient desktop baseline):
+
+| example       | cold (ms) | warm (ms) | speedup |
+|---------------|----------:|----------:|--------:|
+| Blink         |    87-103 |     34-37 |   2.3-3.0x |
+| Pacifica      |     82-93 |     33-37 |   2.5x  |
+| Animartrix    |    98-102 |     38-39 |   2.6x  |
+| Audio         |     82-84 |     35    |   2.3-2.4x |
+| BlurBenchmark |     84-87 |     36-37 |   2.3-2.4x |
+| Chromancer    |     85-86 |     37    |   2.3x  |
+
+Every row reported `hit=yes` and both runs exited 0 under
+`--max-warm-ms 50`, so warm 33.1-38.6 ms clears AC#5 with ~1.3-1.5x
+headroom at the load above. No resolver regression against 2026-11-01 or
+2026-11-11 (cold is measurably faster, warm overlaps both captures).
+
 ## Curated example set
 
 The harness intentionally runs a small representative subset rather than
