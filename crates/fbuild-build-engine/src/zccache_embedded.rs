@@ -560,4 +560,36 @@ mod materialization_mode_tests {
         let _ = super::probe_delivery_tiers(dir.path());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
+
+    /// #1866 failure 2: zccache 1.15.23 is the first release whose lock-holder
+    /// watchdog REPORTS an overdue spawn/materialization hold instead of
+    /// aborting the process (upstream forge-ci/zccache 645b00ac). A downgrade
+    /// silently reintroduces the mid-build daemon kill, so guard the floor.
+    #[test]
+    fn embedded_zccache_keeps_the_no_abort_lock_watchdog() {
+        fn components(version: &str) -> (u32, u32, u32) {
+            let mut parts = version.split('.').map(|part| {
+                part.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0)
+            });
+            (
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+            )
+        }
+        let version = zccache::core::VERSION;
+        assert!(
+            components(version) >= (1, 15, 23),
+            "embedded zccache {version} predates the no-abort lock watchdog \
+             (1.15.23), which regresses #1866 failure 2"
+        );
+        assert!(
+            components("1.15.22") < (1, 15, 23),
+            "the floor check must reject the still-aborting 1.15.22"
+        );
+    }
 }
