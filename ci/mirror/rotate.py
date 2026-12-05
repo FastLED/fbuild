@@ -139,6 +139,33 @@ def ssh(ip: str, payload: str, *, timeout: int = 600) -> str:
     )
 
 
+def droplet_backend(ip: str) -> str:
+    """The `FBUILD_ARTIFACT_BACKEND` a live droplet's mirror unit uploads to."""
+    out = ssh(
+        ip,
+        "grep -oP '^Environment=FBUILD_ARTIFACT_BACKEND=\\K\\S+' "
+        "/etc/systemd/system/fbuild-mirror.service || echo do-spaces\n",
+        timeout=60,
+    )
+    return out.strip().splitlines()[-1].strip().lower() if out.strip() else "do-spaces"
+
+
+def adoption_mismatch(worker_backend: str, local_backend: str) -> str | None:
+    """Why an existing droplet must not be adopted, or None when it may be.
+
+    A droplet uploading to another backend would mark rows `done` whose objects
+    live only there; snapshotting its DB into this bucket would make later runs
+    skip them for good (FastLED/fbuild#2266 review).
+    """
+    if worker_backend == local_backend:
+        return None
+    return (
+        f"existing droplet uploads to {worker_backend!r} but this run targets "
+        f"{local_backend!r}; destroy it or set FBUILD_ARTIFACT_BACKEND={worker_backend} "
+        "until its objects and state are migrated together"
+    )
+
+
 def droplets() -> list[dict[str, Any]]:
     raw = (
         run(["doctl", "compute", "droplet", "list", "--output", "json"], check=False)
@@ -860,6 +887,11 @@ def main() -> int:
                 log(f"droplet {did} has no public IP yet; waiting")
                 time.sleep(20)
                 continue
+            reason = adoption_mismatch(droplet_backend(ip), BUCKET_BACKEND)
+            if reason is not None:
+                log(reason)
+                write_status(phase="backend-mismatch", droplet_id=did, rotations=rotations)
+                return 2
         else:
             started = _start_droplet(user_agent)
             if started is None:
