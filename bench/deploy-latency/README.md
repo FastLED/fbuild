@@ -199,3 +199,66 @@ Consequences when quoting a number:
   against.
 - A deploy is only a regression if the *median* moves beyond the observed
   spread on the same day, same image and same binary.
+
+### Where the spread lives (2026-12-05)
+
+The 12-trial table above shows a ~1.8 s spread on an unchanged image. This
+block localises it: the spread is the **USB-JTAG connect/reset settle**, not
+the flash write and not a cold daemon.
+
+Same binary (`7c05c044` tree; `git diff b4e9c29c..7c05c044` is this README
+only), same `firmware.bin` 288,896 B as esptool reports it, ESP32-C6 FH4 on
+`/dev/ttyACM1` (`ser=8C:BF:EA:CF:87:B4`), host load 2.6-12.6/16 across the
+runs below.
+
+**1. esptool's own phases are constant.** Extracted from the logs of nine
+deploys spanning the whole 5.2-7.3 s range:
+
+| phase | duration | rate |
+|---|---|---|
+| `bootloader.bin` (19,872 B) | 0.3 s | 501-520 kbit/s |
+| `partitions.bin` (3,072 B) | 0.0 s | 4073-4242 kbit/s |
+| `firmware.bin` (288,896 B) | 2.1 s | 1080-1097 kbit/s |
+| **total esptool writes** | **2.4 s** | |
+
+So ~2.8-4.9 s of every deploy sits outside the write phase, and the write
+phase itself never moves. The remainder is stub upload, erase, the read-back
+`Hash of data verified.`, and the connect/reset path.
+
+**2. The same spread reproduces with no flash at all.** Twelve consecutive
+`fbuild reset -p ser=...` calls, 2 s apart (nothing is written), alternate
+between two modes:
+
+```
+0.29  0.29  2.42  0.37  2.55  0.29  2.95  0.27  2.57  0.28  2.88  0.29  (seconds)
+```
+
+All 12 exit 0. A 2x2 control separates the two candidate causes — the port
+target and the spacing between calls:
+
+| target | spacing | trials | slow (>1 s) | range |
+|---|---|---|---|---|
+| `-p /dev/ttyACM1` (explicit) | 0.3 s | 8 | 0 | 0.16-0.24 s |
+| `-p /dev/ttyACM1` (explicit) | 1.5 s | 8 | 0 | 0.16-0.18 s |
+| `-p ser=8C:BF:…` (selector) | 0.3 s | 8 | 8 | 1.82-3.10 s |
+| `-p ser=8C:BF:…` (selector) | 1.5 s | 8 | 0 | 0.27-0.38 s |
+
+An explicit port path was fast in **16/16** calls; the serial-number selector
+paid ~2.5 s in 12/12 calls at tight spacing. `fbuild --version` runs in
+0.01-0.06 s, so process start is not part of it. The mechanism is consistent
+with the CDC endpoint re-enumerating after the DTR/RTS hard reset
+(`crates/fbuild-serial/src/esp_reset.rs`) and the selector re-scanning sysfs
+while the device is mid-enumeration. Reproducer filed as FastLED/fbuild#2260.
+
+**3. A cold daemon is not a cost.** Six fresh daemon sessions (daemon stopped
+between, 3 deploys each, load 2.6 and 12.3) put the **first** deploy at
+5.17/5.30/5.35/5.87/5.96/6.03 s and later trials anywhere in the same
+5.2-7.3 s band. The daemon spawns, attaches and flashes inside the fastest
+band, so a slow trial is never evidence of a cold daemon.
+
+Practical consequences:
+
+- Compare medians, and pass the **explicit** port path when you need a
+  stable number; `-p ser=` is the convenient form, not the quiet one.
+- A slow single trial is a connect/reset outlier: the flash never moved, so
+  it is not the diff, not the image and not the daemon.
