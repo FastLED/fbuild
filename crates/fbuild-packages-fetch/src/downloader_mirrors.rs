@@ -46,7 +46,7 @@ pub(crate) const DEFAULT_MIRRORS: &[&str] = &[R2_MIRROR, DO_SPACES_MIRROR];
 
 /// Consecutive host-level failures before a mirror host is tripped
 /// (Decision 5, FastLED/fbuild#2239).
-pub(super) const CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
+pub(crate) const CIRCUIT_BREAKER_THRESHOLD: u32 = 3;
 
 /// Cooldown before a tripped mirror host gets a half-open probe request in a
 /// long-lived process such as `fbuild-daemon` (Decision 5: 10 minutes).
@@ -56,6 +56,17 @@ pub(super) const CIRCUIT_BREAKER_COOLDOWN: Duration = Duration::from_secs(10 * 6
 struct HostBreakerState {
     failures: u32,
     tripped_until: Option<Instant>,
+}
+
+/// Stable partition: candidates for which `tripped` is false first, tripped
+/// ones last, keeping the original order within each group. Tripped mirrors
+/// stay as a last resort so a recovered host still in cooldown is probed once
+/// the healthy candidates fail (#2263); when every candidate is tripped this
+/// degenerates to probing all of them in order.
+pub(crate) fn tripped_last<T>(items: Vec<T>, mut tripped: impl FnMut(&T) -> bool) -> Vec<T> {
+    let (mut active, last): (Vec<T>, Vec<T>) = items.into_iter().partition(|item| !tripped(item));
+    active.extend(last);
+    active
 }
 
 /// Per-process mirror host circuit breaker with time-bounded cooldown and
@@ -597,12 +608,11 @@ pub(super) async fn get_from_candidates_with_breaker(
     let urls = &candidates.urls;
     let mut primary_error = None;
     let mut tried_mirrors = Vec::new();
-    for &index in &candidates.order {
+    let order = tripped_last(candidates.order.clone(), |&index| {
+        index != 0 && breaker.is_tripped(&urls[index])
+    });
+    for index in order {
         let url = &urls[index];
-        if index != 0 && breaker.is_tripped(url) {
-            tracing::debug!("skipping tripped mirror {url}");
-            continue;
-        }
         if index != 0 {
             tried_mirrors.push(url.clone());
         }
@@ -665,12 +675,11 @@ pub(super) async fn download_from_candidates_with_breaker(
     let filename = urls[0].rsplit('/').next().unwrap_or("download").to_string();
     let mut primary_error = None;
     let mut tried_mirrors = Vec::new();
-    for &index in &candidates.order {
+    let order = tripped_last(candidates.order.clone(), |&index| {
+        index != 0 && breaker.is_tripped(&urls[index])
+    });
+    for index in order {
         let url = &urls[index];
-        if index != 0 && breaker.is_tripped(url) {
-            tracing::debug!("skipping tripped mirror {url}");
-            continue;
-        }
         if index != 0 {
             tried_mirrors.push(url.clone());
         }
@@ -830,18 +839,9 @@ pub(super) async fn download_streaming_candidates_with(
             "no candidate URLs to download verified artifact".into(),
         ));
     }
-    let active: Vec<&String> = urls.iter().filter(|u| !breaker.is_tripped(u)).collect();
-    // If every mirror is tripped (e.g. brief offline blip), still probe all
-    // candidates rather than bricking downloads with 0 network attempts.
-    let to_try: Vec<&String> = if active.is_empty() {
-        tracing::warn!(
-            "all {} mirror candidate(s) tripped; probing candidates anyway",
-            urls.len()
-        );
-        urls.iter().collect()
-    } else {
-        active
-    };
+    // Tripped mirrors are retried last rather than dropped; when all are
+    // tripped every candidate is still probed in order.
+    let to_try = tripped_last(urls.iter().collect(), |url| breaker.is_tripped(url));
 
     let target = NormalizedPath::new(dest_dir).join(filename);
     let part = dest_dir.join(format!("{filename}.part"));

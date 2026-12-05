@@ -159,12 +159,8 @@ impl Fetcher {
         let mut last_error = String::from("asset names no usable https source");
         let breaker = crate::downloader::mirrors::circuit_breaker();
         let allowed: Vec<&String> = asset.urls.iter().filter(|url| allowed_url(url)).collect();
-        let active: Vec<&String> = allowed
-            .iter()
-            .copied()
-            .filter(|url| !breaker.is_tripped(url))
-            .collect();
-        let candidates = if active.is_empty() { allowed } else { active };
+        let candidates =
+            crate::downloader::mirrors::tripped_last(allowed, |url| breaker.is_tripped(url));
         for url in candidates {
             for fresh in [false, true] {
                 if fresh {

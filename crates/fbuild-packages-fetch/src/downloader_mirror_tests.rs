@@ -4,7 +4,8 @@
 use super::mirrors::{
     CIRCUIT_BREAKER_THRESHOLD, Candidates, DEFAULT_MIRROR, DEFAULT_MIRRORS, DO_SPACES_MIRROR,
     MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_MIRROR, attempt_order, candidate_urls,
-    download_verified_candidates_with, get_from_candidates_with_breaker, mirror_first_requested,
+    download_from_candidates_with_breaker, download_verified_candidates_with,
+    get_from_candidates_with_breaker, mirror_first_requested, tripped_last,
     mirror_path, registry_owner, resolve_unverified, resolve_with, resolve_with_mirrors,
 };
 use super::tests::{
@@ -773,5 +774,101 @@ async fn download_verified_candidates_fails_over_on_corrupt_or_500_mirror() {
     .expect("second mirror should serve verified bytes");
     assert_eq!(std::fs::read(path.as_path()).unwrap(), b"hello");
     assert_eq!(bad_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(good_hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn tripped_last_keeps_order_within_groups() {
+    let order = tripped_last(vec![3, 1, 4, 2, 5], |n| n % 2 == 1);
+    assert_eq!(order, vec![4, 2, 3, 1, 5]);
+    // All tripped: every candidate is still probed in original order.
+    assert_eq!(tripped_last(vec![1, 3], |_| true), vec![1, 3]);
+}
+
+fn trip(breaker: &MirrorCircuitBreaker, url: &str) {
+    for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
+        breaker.record_failure(url);
+    }
+    assert!(breaker.is_tripped(url));
+}
+
+/// #2263: a tripped mirror is retried as a last resort when the vendor and
+/// every untripped candidate fail, in both buffered and streaming loops.
+#[tokio::test]
+async fn tripped_mirror_is_last_resort_when_vendor_fails() {
+    let _guard = network_test_guard().await;
+    let down =
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let vendor = run_constant_server(down, std::sync::Arc::new(AtomicUsize::new(0))).await;
+    let mirror_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let mirror = run_constant_server(complete_response(), mirror_hits.clone()).await;
+    let candidates = Candidates {
+        urls: vec![
+            format!("http://127.0.0.1:{vendor}/vendor.bin"),
+            format!("http://127.0.0.1:{mirror}/mirror.bin"),
+        ],
+        order: vec![0, 1],
+        mirror_sha256: None,
+    };
+    let breaker = MirrorCircuitBreaker::with_cooldown(Duration::from_secs(600));
+    let timing = RetryTiming {
+        max_attempts: 1,
+        ..FAST_RETRY_TIMING
+    };
+    trip(&breaker, &candidates.urls[1]);
+    let bytes = get_from_candidates_with_breaker(&test_client(), &candidates, timing, &breaker)
+        .await
+        .expect("tripped mirror must be probed after the vendor fails");
+    assert_eq!(bytes, b"hello");
+
+    trip(&breaker, &candidates.urls[1]);
+    let tmp = tempfile::tempdir().unwrap();
+    download_from_candidates_with_breaker(
+        &test_client(),
+        &candidates,
+        tmp.path(),
+        &mut |_p: &DownloadProgress| {},
+        timing,
+        &breaker,
+    )
+    .await
+    .expect("streaming loop must also fall back to the tripped mirror");
+    assert_eq!(std::fs::read(tmp.path().join("vendor.bin")).unwrap(), b"hello");
+    assert_eq!(mirror_hits.load(Ordering::SeqCst), 2);
+}
+
+/// #2263: verified (slice) downloads try untripped candidates first, then
+/// fall back to a tripped one instead of failing.
+#[tokio::test]
+async fn verified_download_falls_back_to_tripped_candidate() {
+    use sha2::{Digest, Sha256};
+    let _guard = network_test_guard().await;
+    let missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let bad_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let bad = run_constant_server(missing, bad_hits.clone()).await;
+    let good_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let good = run_constant_server(complete_response(), good_hits.clone()).await;
+    let good_url = format!("http://127.0.0.1:{good}/s.bin");
+    let breaker = MirrorCircuitBreaker::with_cooldown(Duration::from_secs(600));
+    trip(&breaker, &good_url);
+    let tmp = tempfile::tempdir().unwrap();
+    let sha = format!("{:x}", Sha256::digest(b"hello"));
+    let path = download_verified_candidates_with(
+        &test_client(),
+        &[good_url, format!("http://127.0.0.1:{bad}/s.bin")],
+        "s.bin",
+        tmp.path(),
+        5,
+        &sha,
+        RetryTiming {
+            max_attempts: 1,
+            ..FAST_RETRY_TIMING
+        },
+        &breaker,
+    )
+    .await
+    .expect("tripped candidate is the last resort");
+    assert_eq!(std::fs::read(path.as_path()).unwrap(), b"hello");
+    assert_eq!(bad_hits.load(Ordering::SeqCst), 1, "untripped tried first");
     assert_eq!(good_hits.load(Ordering::SeqCst), 1);
 }
