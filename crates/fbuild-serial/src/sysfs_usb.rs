@@ -540,6 +540,21 @@ fn scan_tty_devices(root: &Path) -> Vec<UsbDeviceNode> {
     scan_devices(root, WalkScope::TtyBearing)
 }
 
+/// Devices that expose at least one tty, parsed **without** fetching a USB
+/// string descriptor — the walk a port-health question needs.
+///
+/// [`health_for_tty`] only ever answers about a device that already owns a
+/// `/dev` node, so a device with no tty cannot change its answer. Reading
+/// `product`/`manufacturer` from every hub on the bus just to classify ttys
+/// is what made health enrichment stall for ~0.7-2.3 s intermittently
+/// (FastLED/fbuild#2260: a single `product`/`bConfigurationValue` read on a
+/// ttyless hub blocks on the USB core's device lock while a sibling
+/// re-enumerates). Callers that need every device's strings keep using
+/// [`scan_usb_devices`] — that is the diagnostics walk.
+pub fn tty_devices_from_root(root: &Path) -> Vec<UsbDeviceNode> {
+    scan_tty_devices(root)
+}
+
 /// A tty exposed by a USB device, with the facts a `-p ser=<serial>` selector
 /// needs to resolve it.
 #[derive(Clone, Debug, Eq, PartialEq)]

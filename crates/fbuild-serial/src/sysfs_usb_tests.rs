@@ -402,6 +402,60 @@ fn diagnostics_walk_still_reads_the_serial_of_a_ttyless_device() {
 }
 
 #[test]
+fn health_walk_skips_ttyless_devices_and_answers_every_tty_identically() {
+    let fx = SysfsFixture::new();
+    fx.root_hub("usb1", "1d6b", "0002");
+    fx.device("1-1.2", "303a", "1001", Some("SN-1"), Some("ESP32-C6"));
+    fx.cdc_control_interface_with_tty("1-1.2", 0, "ttyACM1");
+    // A faulted tty-bearing device: the scoped walk must still classify it.
+    let faulted = fx.device("1-1.4", "2e8a", "000a", Some("SN-2"), Some("Board"));
+    fx.write_attr(&faulted, "authorized", "0");
+    fx.cdc_control_interface_with_tty("1-1.4", 0, "ttyACM2");
+    // A ttyless hub that carries string descriptors. Nothing may need to read
+    // them to classify a tty health — reading one is the stall (#2260).
+    let hub = fx.device("1-1.3", "05e3", "0610", Some("HUB-SERIAL"), None);
+    fx.write_attr(&hub, "product", "USB2.0 Hub\n");
+
+    let scoped = tty_devices_from_root(fx.root_path());
+    let names: Vec<&str> = scoped.iter().map(|d| d.dir_name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["1-1.2", "1-1.4"],
+        "health walk parsed a device that owns no tty"
+    );
+    // The ttyless hub is still parsed by the diagnostics walk, unchanged.
+    assert_eq!(scan_usb_devices(fx.root_path()).len(), 4);
+
+    // Every tty answer must be identical to the full walk's answer.
+    let full = scan_usb_devices(fx.root_path());
+    let ttys: Vec<String> = scoped
+        .iter()
+        .flat_map(|d| d.tty_names().map(str::to_string))
+        .collect();
+    assert_eq!(ttys, ["ttyACM1", "ttyACM2"]);
+    for tty in &ttys {
+        assert_eq!(
+            health_for_tty(&scoped, tty),
+            health_for_tty(&full, tty),
+            "scoped health walk disagreed with the full walk for {tty}"
+        );
+    }
+    assert_eq!(
+        health_for_tty(&scoped, "ttyACM1"),
+        PortHealth::HealthyPresent
+    );
+    assert_eq!(
+        health_for_tty(&scoped, "ttyACM2"),
+        PortHealth::PresentProblem {
+            problem_code: LINUX_PROBLEM_UNAUTHORIZED,
+            status: None,
+        }
+    );
+    // A tty no device owns stays Unknown on the scoped walk too.
+    assert_eq!(health_for_tty(&scoped, "ttyACM9"), PortHealth::Unknown);
+}
+
+#[test]
 fn selector_walk_skips_a_ttyless_device_entirely() {
     let fx = SysfsFixture::new();
     fx.root_hub("usb1", "1d6b", "0002");
