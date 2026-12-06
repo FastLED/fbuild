@@ -103,6 +103,52 @@ pub(super) fn preflight_skipped(explicit: bool) -> bool {
     explicit || std::env::var_os("FBUILD_SKIP_FLASH_SIZE_PREFLIGHT").is_some()
 }
 
+/// esptool's spelling of "do not reset the chip before talking to it".
+pub(super) const NO_RESET: &str = "no-reset";
+
+/// The chip state the flash-size preflight hands to the write that follows.
+///
+/// `flash-id` runs with `--after no-reset` and at the deploy's own baud rate
+/// (FastLED/fbuild#2260), so on success the chip is left in the ROM/stub
+/// flasher with a link that already answers at that baud. The `write-flash`
+/// that immediately follows can therefore attach with `--before no-reset`
+/// instead of resetting the chip a second time: that reset costs a USB-JTAG
+/// re-enumeration, which is the window where the intermittent ~2.5 s connect
+/// settle lived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProbeHandover {
+    left_in_bootloader: bool,
+}
+
+impl ProbeHandover {
+    /// Nothing is known about the chip (the preflight was skipped or came
+    /// back without a flash size), so the write must reset it as it always
+    /// has.
+    pub(super) const fn not_probed() -> Self {
+        Self {
+            left_in_bootloader: false,
+        }
+    }
+
+    /// The probe ended with `--after no-reset`, so the stub is still running
+    /// and the write may skip its own reset.
+    const fn in_bootloader() -> Self {
+        Self {
+            left_in_bootloader: true,
+        }
+    }
+
+    /// The `--before` value the write should use: the configured reset unless
+    /// the probe already left the chip in the bootloader.
+    pub(super) fn before_reset<'a>(&self, configured: &'a str) -> &'a str {
+        if self.left_in_bootloader {
+            NO_RESET
+        } else {
+            configured
+        }
+    }
+}
+
 /// Build the `esptool flash-id` argv. Pure so the layout is unit-testable
 /// without hardware; the leading element is the resolved esptool exactly like
 /// the write/verify argv builders.
@@ -115,15 +161,22 @@ pub(super) fn preflight_skipped(explicit: bool) -> bool {
 /// connect settle) comes from. Leaving the chip in the bootloader also means
 /// `write-flash` attaches to a device that is already enumerating steadily
 /// instead of one that is resetting.
-pub(super) fn build_flash_id_args(esptool: &[String], chip: &str, port: &str) -> Vec<String> {
+pub(super) fn build_flash_id_args(
+    esptool: &[String],
+    chip: &str,
+    port: &str,
+    baud: &str,
+) -> Vec<String> {
     let mut args = esptool.to_vec();
     args.extend([
         "--chip".to_string(),
         chip.to_string(),
         "--port".to_string(),
         port.to_string(),
+        "--baud".to_string(),
+        baud.to_string(),
         "--after".to_string(),
-        "no-reset".to_string(),
+        NO_RESET.to_string(),
         "flash-id".to_string(),
     ]);
     args
@@ -133,13 +186,14 @@ async fn probe_detected_flash_size(
     esptool: &[String],
     chip: &str,
     port: &str,
+    baud: &str,
     caller_path: Option<&str>,
     timeout: Duration,
 ) -> Option<u64> {
     if esptool.is_empty() {
         return None;
     }
-    let args = build_flash_id_args(esptool, chip, port);
+    let args = build_flash_id_args(esptool, chip, port, baud);
     let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let env_overlay = fbuild_core::subprocess::bare_name_path_overlay(&args[0], caller_path);
     let result = run_command(&args_ref, None, env_overlay.as_deref(), Some(timeout))
@@ -151,22 +205,48 @@ async fn probe_detected_flash_size(
     parse_detected_flash_size(&result.stdout).or_else(|| parse_detected_flash_size(&result.stderr))
 }
 
+/// Everything the preflight needs to run `esptool flash-id` against one port.
+///
+/// A struct rather than a parameter list: the probe, the baud it hands the
+/// write, and the budget it runs under are one request, and threading eight
+/// arguments through the deployer is what `clippy::too_many_arguments` exists
+/// to stop.
+pub(super) struct ProbeRequest<'a> {
+    /// The resolved esptool, exactly as the write argv will spell it.
+    pub esptool: &'a [String],
+    pub chip: &'a str,
+    pub port: &'a str,
+    /// The baud the write that follows will use. The probe runs at it too, so
+    /// the stub it leaves running answers the write's sync at the same speed.
+    pub baud: &'a str,
+    /// The board JSON's `upload.flash_size`, i.e. what the image header will
+    /// declare.
+    pub flash_size_label: &'a str,
+    pub caller_path: Option<&'a str>,
+    pub deploy_timeout: Duration,
+    /// The caller's forwarded `--skip-flash-size-preflight`.
+    pub skip: bool,
+}
+
 /// Refuse a flash whose image header declares more flash than the chip has.
 ///
 /// Called before every ESP32 write path (native and esptool). `Err` means the
-/// image cannot boot on this part, so nothing is written.
-pub(super) async fn ensure_flash_size_fits(
-    esptool: &[String],
-    chip: &str,
-    port: &str,
-    flash_size_label: &str,
-    caller_path: Option<&str>,
-    deploy_timeout: Duration,
-    skip: bool,
-) -> Result<()> {
+/// image cannot boot on this part, so nothing is written; `Ok` carries the
+/// [`ProbeHandover`] describing what state the probe left the chip in.
+pub(super) async fn ensure_flash_size_fits(request: ProbeRequest<'_>) -> Result<ProbeHandover> {
+    let ProbeRequest {
+        esptool,
+        chip,
+        port,
+        baud,
+        flash_size_label,
+        caller_path,
+        deploy_timeout,
+        skip,
+    } = request;
     if preflight_skipped(skip) {
         tracing::info!("flash-size preflight skipped (--skip-flash-size-preflight)");
-        return Ok(());
+        return Ok(ProbeHandover::not_probed());
     }
     // `esptool write-flash --flash-size <label>` patches the image header from
     // this label, so the label is what the chip will be asked to boot.
@@ -174,7 +254,8 @@ pub(super) async fn ensure_flash_size_fits(
     // Never let the diagnostic outlast the flash it is guarding: a wedged
     // serial stack should still reach the flash's own containment budget.
     let probe_budget = FLASH_ID_TIMEOUT.min(deploy_timeout);
-    let detected = probe_detected_flash_size(esptool, chip, port, caller_path, probe_budget).await;
+    let detected =
+        probe_detected_flash_size(esptool, chip, port, baud, caller_path, probe_budget).await;
     match flash_size_verdict(declared, detected) {
         FlashSizeVerdict::Exceeds {
             declared: declared_bytes,
@@ -184,13 +265,13 @@ pub(super) async fn ensure_flash_size_fits(
             declared_bytes,
             detected_bytes,
         ))),
-        FlashSizeVerdict::Fits => Ok(()),
+        FlashSizeVerdict::Fits => Ok(ProbeHandover::in_bootloader()),
         FlashSizeVerdict::Unknown => {
             tracing::warn!(
                 port,
                 "flash-id probe gave no flash size; skipping the declared-vs-detected flash check"
             );
-            Ok(())
+            Ok(ProbeHandover::not_probed())
         }
     }
 }

@@ -323,16 +323,20 @@ impl Esp32Deployer {
     /// chip reports — that image panics at boot in `spi_flash`
     /// (FastLED/fbuild#1992). Best-effort probe: see
     /// [`super::flash_size::ensure_flash_size_fits`].
-    pub(super) async fn ensure_flash_size_fits(&self, port: &str) -> Result<()> {
-        super::flash_size::ensure_flash_size_fits(
-            &self.find_esptool(),
-            &self.chip,
+    pub(super) async fn ensure_flash_size_fits(
+        &self,
+        port: &str,
+    ) -> Result<super::flash_size::ProbeHandover> {
+        super::flash_size::ensure_flash_size_fits(super::flash_size::ProbeRequest {
+            esptool: &self.find_esptool(),
+            chip: &self.chip,
             port,
-            &self.flash_size,
-            self.caller_path.as_deref(),
-            self.flash_timeout,
-            self.skip_flash_size_preflight,
-        )
+            baud: &self.baud_rate,
+            flash_size_label: &self.flash_size,
+            caller_path: self.caller_path.as_deref(),
+            deploy_timeout: self.flash_timeout,
+            skip: self.skip_flash_size_preflight,
+        })
         .await
     }
 
@@ -746,6 +750,20 @@ impl Esp32Deployer {
         port: &str,
         regions: Option<&[FlashRegion]>,
     ) -> Vec<String> {
+        self.build_write_flash_args_with_before(firmware_path, port, regions, &self.before_reset)
+    }
+
+    /// Same argv as [`Self::build_write_flash_args`] with an explicit
+    /// `--before` reset mode, so a write that follows the flash-size
+    /// probe can attach to the bootloader the probe left behind
+    /// (FastLED/fbuild#2260).
+    pub fn build_write_flash_args_with_before(
+        &self,
+        firmware_path: &Path,
+        port: &str,
+        regions: Option<&[FlashRegion]>,
+        before_reset: &str,
+    ) -> Vec<String> {
         let build_dir = firmware_path.parent().unwrap_or_else(|| Path::new("."));
         let bootloader_path = build_dir.join("bootloader.bin");
         let partitions_path = build_dir.join("partitions.bin");
@@ -759,7 +777,7 @@ impl Esp32Deployer {
             "--baud".to_string(),
             self.baud_rate.clone(),
             "--before".to_string(),
-            self.before_reset.clone(),
+            before_reset.to_string(),
             "--after".to_string(),
             self.after_reset.clone(),
             "write-flash".to_string(),
@@ -809,7 +827,7 @@ impl Esp32Deployer {
             ));
         }
 
-        self.ensure_flash_size_fits(port).await?;
+        let handover = self.ensure_flash_size_fits(port).await?;
 
         // Fail loudly if the caller asked for a region whose file isn't
         // on disk. Without this check `build_write_flash_args` would
@@ -844,29 +862,9 @@ impl Esp32Deployer {
             }
         }
 
-        let args = self.build_write_flash_args(firmware_path, port, Some(regions));
-        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-
-        if self.verbose {
-            tracing::info!("deploy (selective): {}", args.join(" "));
-        }
-        tracing::info!(
-            "flashing regions {:?} of {} to {} via esptool ({})",
-            regions,
-            firmware_path.display(),
-            port,
-            self.chip
-        );
-
-        let env_overlay =
-            fbuild_core::subprocess::bare_name_path_overlay(&args[0], self.caller_path.as_deref());
-        let result = run_command(
-            &args_ref,
-            None,
-            env_overlay.as_deref(),
-            Some(self.flash_timeout),
-        )
-        .await?;
+        let result = self
+            .run_write_flash(firmware_path, port, Some(regions), handover)
+            .await?;
 
         if result.success() {
             Ok(DeploymentResult {
@@ -913,7 +911,7 @@ impl Deployer for Esp32Deployer {
             )
         })?;
 
-        self.ensure_flash_size_fits(port).await?;
+        let handover = self.ensure_flash_size_fits(port).await?;
 
         #[cfg(feature = "espflash-native")]
         if self.use_native_write {
@@ -923,29 +921,9 @@ impl Deployer for Esp32Deployer {
             }
         }
 
-        let args = self.build_write_flash_args(firmware_path, port, None);
-        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-
-        if self.verbose {
-            tracing::info!("deploy: {}", args.join(" "));
-        }
-
-        tracing::info!(
-            "flashing {} to {} via esptool ({})",
-            firmware_path.display(),
-            port,
-            self.chip
-        );
-
-        let env_overlay =
-            fbuild_core::subprocess::bare_name_path_overlay(&args[0], self.caller_path.as_deref());
-        let result = run_command(
-            &args_ref,
-            None,
-            env_overlay.as_deref(),
-            Some(self.flash_timeout),
-        )
-        .await?;
+        let result = self
+            .run_write_flash(firmware_path, port, None, handover)
+            .await?;
 
         if result.success() {
             Ok(DeploymentResult {

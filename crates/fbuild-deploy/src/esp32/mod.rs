@@ -24,6 +24,9 @@
 //! * `flash_size` — declared-vs-detected flash-size preflight that refuses a
 //!   flash whose image header cannot boot on the attached chip
 //!   (FastLED/fbuild#1992).
+//! * `write_step` — the `write-flash` child, attaching to the bootloader the
+//!   flash-size preflight left running instead of resetting the chip a second
+//!   time (FastLED/fbuild#2260).
 //!
 //! All submodules are private; only the types re-exported below form
 //! the public API.
@@ -44,6 +47,7 @@ mod region_tests;
 #[cfg(test)]
 mod tests;
 mod verify;
+mod write_step;
 
 pub use deployer::{Esp32Deployer, EsptoolParams};
 pub use qemu::{
