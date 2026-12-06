@@ -304,6 +304,17 @@ impl Drop for FakeDaemonGuard {
     }
 }
 
+/// How long the fake-daemon child gets to publish its port.
+///
+/// The child is this test binary re-executed with the embedded CPython
+/// interpreter, so a cold page-in on a loaded runner can take many seconds.
+/// 2026-12-06: the glibc 2.17 floor lane missed the old 5 s bound while 22
+/// sibling tests were running and turned the required `CI summary` red
+/// (run 47694045593), although the same lane passed twice earlier that day.
+/// The wait still fails fast when the child exits, so a generous bound costs
+/// nothing in the failure case.
+const FAKE_DAEMON_BIND_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn start_fake_daemon(
     knobs: DaemonKnobs,
 ) -> (u16, std::process::Child, tempfile::TempDir, NormalizedPath) {
@@ -332,7 +343,8 @@ fn start_fake_daemon(
     .stderr(std::process::Stdio::inherit())
     .spawn()
     .expect("start fake daemon child");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    let deadline = started + FAKE_DAEMON_BIND_TIMEOUT;
     loop {
         if let Ok(contents) = std::fs::read_to_string(&port_file) {
             if let Ok(port) = contents.parse::<u16>() {
@@ -340,11 +352,14 @@ fn start_fake_daemon(
             }
         }
         if let Ok(Some(status)) = child.try_wait() {
-            panic!("fake daemon child exited before binding: {status}");
+            panic!(
+                "fake daemon child exited before binding after {:?}: {status}",
+                started.elapsed()
+            );
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "fake daemon child did not publish its port"
+            "fake daemon child did not publish its port within {FAKE_DAEMON_BIND_TIMEOUT:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
