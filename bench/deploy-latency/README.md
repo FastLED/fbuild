@@ -291,3 +291,39 @@ touched. Same host, same board, interleaved:
 
 The stall is intermittent by nature, so record the trial count with any claim
 about it; a single fast run proves nothing. FastLED/fbuild#2260.
+
+### The same stall in port-health enrichment (2026-12-06, fixed)
+
+Fixing the selector left a ~1.5 s **constant** over the esptool floor, because
+the daemon's device refresh (`fbuild_serial::ports::available_ports` →
+`enrich_with_sysfs_health`, `crates/fbuild-serial/src/ports.rs`) still walked
+the *whole* USB tree to classify port health: one `product`/`manufacturer`
+string-descriptor read per device, hubs and other non-serial functions
+included, once per deploy. Health is only ever asked about a device that owns a
+`/dev` node, so those reads bought nothing — and one of them stalls for
+~0.7-2.3 s while a sibling re-enumerates (same mechanism as above).
+
+`strace -f` of the **daemon** (release binary, this tree) across deploys:
+
+| arm | `openat(…/product)` per deploy | devices walked |
+|---|---|---|
+| before | 33 | every device in the tree, `usb1`-`usb6` and all hubs |
+| after | 2 | only the two tty-bearing devices (C6 + CMSIS-DAP) |
+
+Same tree, same board/image, 0.35 s spacing, daemon restarted between arms:
+
+| arm | trials | range | median |
+|---|---|---|---|
+| before (health walk reverted to the full tree) | 10 | 5.24-6.74 s (8 consecutive 6.57-6.74 after the first two) | 6.66 s |
+| after (tty-bearing walk) | 18 | 5.06-5.26 s | 5.12 s |
+
+The shape matters: the first one or two deploys after a daemon start are fast
+in **both** arms, and only then does the pre-fix arm pay the stall on every
+trial — a single early trial would have called the bug fixed. `fbuild reset`
+plus a 4 s `fbuild serial probe read` printed `fbuild-boot-proof up` and
+`tick` lines after the run (boot proof, not just an exit code).
+
+What this does **not** fix: the rare esptool connect/sync tail (2 of 27 trials
+at 7.41/7.63 s against a 5.0-6.45 s band), which lives inside esptool's own
+handshake after fbuild has handed over the port. That half of FastLED/fbuild#2260
+is still open.

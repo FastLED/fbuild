@@ -25,6 +25,7 @@
 //! (`MI_xx`) so callers can disambiguate a Teensy's Serial vs Serial+MIDI
 //! functions.
 
+use fbuild_core::path::NormalizedPath;
 use fbuild_core::platform::device::{DevNodeObservation, SerialPortFacts, SerialPortTypeFacts};
 use std::path::Path;
 
@@ -264,11 +265,21 @@ fn enrich_with_sysfs_health(ports: &mut [DetectedPort]) {
     let Some(root) = crate::sysfs_usb::live_root() else {
         return;
     };
-    // One walk for every port. Re-scanning the tree per port turned this into
-    // one full string-descriptor read per device *per port*, and any device
-    // that answers slowly stalls each of those reads for ~1.8-2.8 s
-    // (FastLED/fbuild#2260).
-    let devices = crate::sysfs_usb::scan_usb_devices(&root);
+    enrich_with_sysfs_health_from_root(&root, ports);
+}
+
+/// [`enrich_with_sysfs_health`] against an explicit sysfs root, so a fixture
+/// tree can pin the wiring (which tree walk feeds `PortHealth`) without a
+/// live Linux USB bus.
+fn enrich_with_sysfs_health_from_root(root: &NormalizedPath, ports: &mut [DetectedPort]) {
+    // One walk for every port, and only over devices that can own a tty.
+    // Re-scanning the tree per port turned this into one full
+    // string-descriptor read per device *per port*, and any device that
+    // answers slowly stalls each of those reads for ~1.8-2.8 s
+    // (FastLED/fbuild#2260). The tty-bearing walk skips the string
+    // descriptors of hubs and other non-serial functions alike: a device with
+    // no tty cannot change a tty's health.
+    let devices = crate::sysfs_usb::tty_devices_from_root(root);
     for port in ports.iter_mut() {
         let Some(tty_name) = port.info.port_name.strip_prefix("/dev/") else {
             continue;
@@ -485,5 +496,46 @@ mod health_tests {
         assert!(!is_picotool_reset_compatible_id(
             "USB\\Class_ff&SubClass_00"
         ));
+    }
+
+    /// The enrichment walk must answer from the tty-bearing devices only: a
+    /// ttyless hub's string descriptors are never needed, and reading them is
+    /// what stalls a port scan for seconds (FastLED/fbuild#2260).
+    #[test]
+    fn sysfs_enrichment_converts_a_unknown_tty_to_the_fixture_trees_health() {
+        let root = tempfile::TempDir::new().expect("tempdir");
+        let root_path = NormalizedPath::from(root.path().to_path_buf());
+        // Healthy CDC device with a bound driver and a tty.
+        let device = root.path().join("1-1.2");
+        std::fs::create_dir_all(&device).expect("mkdir device");
+        std::fs::write(device.join("idVendor"), "303a").expect("attr");
+        std::fs::write(device.join("idProduct"), "1001").expect("attr");
+        std::fs::write(device.join("busnum"), "1").expect("attr");
+        std::fs::write(device.join("devnum"), "5").expect("attr");
+        std::fs::write(device.join("bConfigurationValue"), "1").expect("attr");
+        std::fs::write(device.join("authorized"), "1").expect("attr");
+        std::fs::write(device.join("serial"), "SN-1").expect("attr");
+        let iface = device.join("iface-1.0");
+        std::fs::create_dir_all(iface.join("driver")).expect("mkdir driver");
+        std::fs::create_dir_all(iface.join("tty").join("ttyACM1")).expect("mkdir tty");
+        std::fs::write(iface.join("bInterfaceClass"), "02").expect("attr");
+        // A ttyless hub carrying a product string nobody needs to read.
+        let hub = root.path().join("1-1.3");
+        std::fs::create_dir_all(&hub).expect("mkdir hub");
+        std::fs::write(hub.join("idVendor"), "05e3").expect("attr");
+        std::fs::write(hub.join("idProduct"), "0610").expect("attr");
+        std::fs::write(hub.join("bConfigurationValue"), "1").expect("attr");
+        std::fs::write(hub.join("authorized"), "1").expect("attr");
+        std::fs::write(hub.join("product"), "USB2.0 Hub").expect("attr");
+
+        let mut ports = vec![
+            DetectedPort::synthetic_usb("/dev/ttyACM1", 0x303a, 0x1001, Some("SN-1")),
+            DetectedPort::synthetic_usb("/dev/ttyACM7", 0x303a, 0x1001, Some("SN-7")),
+        ];
+        enrich_with_sysfs_health_from_root(&root_path, &mut ports);
+
+        assert_eq!(ports[0].health, PortHealth::HealthyPresent);
+        // A tty sysfs has no device for stays Unknown, never invented.
+        assert_eq!(ports[1].health, PortHealth::Unknown);
     }
 }
