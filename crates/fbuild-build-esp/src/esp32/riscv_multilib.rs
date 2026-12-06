@@ -23,7 +23,7 @@
 use std::time::Duration;
 
 use fbuild_core::path::NormalizedPath;
-use fbuild_core::subprocess::run_command;
+use fbuild_core::subprocess::run_command_blocking;
 
 /// A multilib entry from `gcc -print-multi-lib`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,32 +192,30 @@ pub fn corrected_link_flags(flags: &[String], multi_dir: &str, multi_lib: &str) 
     corrected
 }
 
-async fn probe(gcc_path: &NormalizedPath, flags: &[String], extra: &str) -> Option<String> {
+fn probe(gcc_path: &NormalizedPath, flags: &[String], extra: &str) -> Option<String> {
     let mut owned = vec![gcc_path.to_string_lossy().to_string()];
     owned.extend(flags.iter().cloned());
     owned.push(extra.to_string());
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let output = run_command(&refs, None, None, Some(Duration::from_secs(30)))
-        .await
-        .ok()?;
+    let output = run_command_blocking(&refs, None, None, Some(Duration::from_secs(30))).ok()?;
     output.success().then(|| output.stdout.clone())
 }
 
 /// Ask the toolchain which multilib the given link flags select, and correct
 /// them when it is the default one. Fail-open: any probe error leaves the flags
 /// untouched, so this can never break a build that worked before.
-pub async fn ensure_chip_multilib(gcc_path: &NormalizedPath, flags: Vec<String>) -> Vec<String> {
+pub fn ensure_chip_multilib(gcc_path: &NormalizedPath, flags: Vec<String>) -> Vec<String> {
     if !flags.iter().any(|flag| flag.starts_with("-march=rv32")) {
         return flags;
     }
-    let Some(multi_dir) = probe(gcc_path, &flags, "-print-multi-directory").await else {
+    let Some(multi_dir) = probe(gcc_path, &flags, "-print-multi-directory") else {
         return flags;
     };
     let multi_dir = multi_dir.trim().to_string();
     if multi_dir.contains('/') {
         return flags;
     }
-    let Some(multi_lib) = probe(gcc_path, &flags, "-print-multi-lib").await else {
+    let Some(multi_lib) = probe(gcc_path, &flags, "-print-multi-lib") else {
         return flags;
     };
     let corrected = corrected_link_flags(&flags, &multi_dir, &multi_lib);

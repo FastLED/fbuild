@@ -282,28 +282,10 @@ impl BuildOrchestrator for Esp32Orchestrator {
         // Toolchain sysroot includes (xtensa headers, etc.)
         include_dirs.extend(toolchain.get_include_dirs());
 
-        // GCC picks the multilib from the *link* line, so a `-march` the
-        // toolchain no longer ships silently links the default F/D libraries
-        // and every `sinf` traps on a soft-float chip (FastLED/fbuild#2264).
-        let gcc_path = fbuild_core::path::NormalizedPath::new(toolchain.get_gcc_path());
-        let sdk_ld_flags = crate::esp32::riscv_multilib::ensure_chip_multilib(
-            &gcc_path,
-            fixups::effective_sdk_ld_flags(
-                framework.get_sdk_ld_flags(&sdk_variant),
-                &ctx.build_unflags,
-            ),
-        )
-        .await;
-        // The JSON linker-flag fallback (a framework shipping no
-        // `flags/ld_flags`) carries the same stale `-march` and no `-mabi`.
-        let mut mcu_config = mcu_config;
-        if sdk_ld_flags.is_empty() {
-            mcu_config.linker_flags = crate::esp32::riscv_multilib::ensure_chip_multilib(
-                &gcc_path,
-                mcu_config.linker_flags.clone(),
-            )
-            .await;
-        }
+        let sdk_ld_flags = fixups::effective_sdk_ld_flags(
+            framework.get_sdk_ld_flags(&sdk_variant),
+            &ctx.build_unflags,
+        );
         let sdk_lib_flags = framework.get_sdk_lib_flags(&sdk_variant, sdk_memory_type.as_deref());
         let mut raw_ld_scripts =
             framework.get_sdk_ld_scripts(&sdk_variant, sdk_memory_type.as_deref());

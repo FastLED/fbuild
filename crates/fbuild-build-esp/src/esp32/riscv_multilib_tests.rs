@@ -144,8 +144,8 @@ fn an_exact_march_gains_the_mabi_it_was_missing() {
 
 /// Wiring check through the real entry point: with an installed 15.x toolchain,
 /// the plain C6 march must come back as a pair that names a real multilib.
-#[tokio::test]
-async fn ensure_chip_multilib_fixes_the_real_toolchain() {
+#[test]
+fn ensure_chip_multilib_fixes_the_real_toolchain() {
     let Some(gcc) = find_cached_riscv_gcc() else {
         eprintln!("skipped: no riscv32-esp-elf toolchain in the fbuild cache");
         return;
@@ -155,8 +155,8 @@ async fn ensure_chip_multilib_fixes_the_real_toolchain() {
         "-fno-rtti",
         "-march=rv32imac_zicsr_zifencei",
     ]);
-    let corrected = ensure_chip_multilib(&gcc, plain.clone()).await;
-    let resolved = multi_directory(&gcc, &corrected).await;
+    let corrected = ensure_chip_multilib(&gcc, plain.clone());
+    let resolved = multi_directory(&gcc, &corrected);
     assert!(
         resolved.contains('/'),
         "expected a real multilib, got {resolved:?} from flags {corrected:?}"
@@ -167,13 +167,12 @@ async fn ensure_chip_multilib_fixes_the_real_toolchain() {
     );
 }
 
-async fn multi_directory(gcc: &NormalizedPath, flags: &[String]) -> String {
+fn multi_directory(gcc: &NormalizedPath, flags: &[String]) -> String {
     let mut owned = vec![gcc.to_string_lossy().to_string()];
     owned.extend(flags.iter().cloned());
     owned.push("-print-multi-directory".to_string());
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let output = run_command(&refs, None, None, Some(Duration::from_secs(30)))
-        .await
+    let output = run_command_blocking(&refs, None, None, Some(Duration::from_secs(30)))
         .expect("probe");
     output.stdout.trim().to_string()
 }
