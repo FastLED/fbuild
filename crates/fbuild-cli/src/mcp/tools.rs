@@ -160,6 +160,7 @@ pub(super) async fn execute_tool(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let no_probe_rs = bool_arg(args, "no_probe_rs", false);
+            let skip_flash_size_preflight = bool_arg(args, "skip_flash_size_preflight", false);
 
             let (caller_pid, caller_cwd) = crate::daemon_client::caller_info();
             let req = crate::daemon_client::DeployRequest {
@@ -183,6 +184,7 @@ pub(super) async fn execute_tool(
                 monitor_show_timestamp: true,
                 baud_rate: None,
                 no_probe_rs,
+                skip_flash_size_preflight,
                 to: None,
                 emulator: None,
                 target: None,

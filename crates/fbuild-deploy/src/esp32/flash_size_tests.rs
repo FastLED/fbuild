@@ -17,7 +17,7 @@ use fbuild_core::path::NormalizedPath;
 use super::deployer::Esp32Deployer;
 use super::flash_size::{
     FlashSizeVerdict, build_flash_id_args, describe_flash_size, flash_size_verdict,
-    mismatch_message,
+    mismatch_message, preflight_skipped,
 };
 use super::parse::parse_detected_flash_size;
 use super::tests::test_esptool_params;
@@ -119,6 +119,10 @@ fn message_names_both_sizes_the_knob_and_the_boot_failure() {
         msg.contains("FBUILD_SKIP_FLASH_SIZE_PREFLIGHT"),
         "the escape hatch must be discoverable: {msg}"
     );
+    assert!(
+        msg.contains("--skip-flash-size-preflight"),
+        "the escape hatch must work through the daemon too (#2279): {msg}"
+    );
     assert_eq!(describe_flash_size(8 * MB), "8MB");
     assert_eq!(describe_flash_size(512 * 1024), "512KB");
 }
@@ -186,6 +190,47 @@ async fn refuses_to_flash_an_image_header_larger_than_the_chip() {
         "{message}"
     );
     assert!(message.contains("panics at boot"), "{message}");
+}
+
+/// FastLED/fbuild#2279: the flag forwarded from the deploy request must reach
+/// the preflight through the deployer. Same evidence as the refusal above (an
+/// 8 MB declaration over a 4 MB chip) — with the skip, nothing is probed and
+/// nothing is refused. Without it the identical deploy is refused, so this is
+/// a same-fixture RED/GREEN pair, and it is the deployer path the daemon uses.
+#[tokio::test]
+async fn skip_flag_forwarded_to_the_deployer_bypasses_the_refusal() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let esptool = fake_esptool(tmp.path(), "4MB");
+    let firmware = NormalizedPath::new(tmp.path().join("firmware.bin"));
+    std::fs::write(firmware.as_path(), [0u8; 32]).unwrap();
+
+    let result = deployer(&esptool, "8MB")
+        .with_skip_flash_size_preflight(true)
+        .deploy(tmp.path(), "default", firmware.as_path(), Some("COM13"))
+        .await
+        .expect("the forwarded skip flag must bypass the preflight");
+
+    assert!(result.success, "{}", result.message);
+    assert!(result.stdout.contains("Hash of data verified."));
+}
+
+/// The decision itself: the forwarded flag wins, and the env var stays a
+/// fallback for in-process callers (`uploadfs`) that have no request.
+#[test]
+fn skip_decision_honours_the_forwarded_flag_and_the_env_fallback() {
+    assert!(
+        preflight_skipped(true),
+        "the forwarded --skip-flash-size-preflight must skip the preflight"
+    );
+    if std::env::var_os("FBUILD_SKIP_FLASH_SIZE_PREFLIGHT").is_none() {
+        assert!(
+            !preflight_skipped(false),
+            "with neither the flag nor the env var the preflight must run"
+        );
+    }
 }
 
 /// Control: the same fake tool reporting a chip that matches the declaration

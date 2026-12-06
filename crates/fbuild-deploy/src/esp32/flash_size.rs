@@ -22,8 +22,9 @@
 //!
 //! The probe is best-effort: an unparseable or failed `flash-id` leaves the
 //! deploy unchanged (`Unknown`), because a working deploy must never be
-//! blocked by a diagnostic. `FBUILD_SKIP_FLASH_SIZE_PREFLIGHT=1` skips it
-//! outright.
+//! blocked by a diagnostic. `FBUILD_SKIP_FLASH_SIZE_PREFLIGHT=1` (or
+//! `fbuild deploy --skip-flash-size-preflight`, which forwards the decision
+//! through the daemon request) skips it outright.
 
 use std::time::Duration;
 
@@ -82,15 +83,24 @@ pub(super) fn mismatch_message(chip: &str, declared: u64, detected: u64) -> Stri
          then `assert failed: __esp_system_init_fn_init_flash`). \
          Set `board_upload.flash_size = {}` in platformio.ini (or select the board JSON that \
          matches the attached module) and rebuild before deploying. \
-         Set FBUILD_SKIP_FLASH_SIZE_PREFLIGHT=1 to flash anyway.",
+         Set FBUILD_SKIP_FLASH_SIZE_PREFLIGHT=1 (or pass --skip-flash-size-preflight) \
+         to flash anyway.",
         describe_flash_size(detected),
         describe_flash_size(declared),
         describe_flash_size(detected)
     )
 }
 
-fn skip_requested() -> bool {
-    std::env::var_os("FBUILD_SKIP_FLASH_SIZE_PREFLIGHT").is_some()
+/// Decide whether the preflight is skipped.
+///
+/// `explicit` is the caller's forwarded `--skip-flash-size-preflight`. It must
+/// be a parameter, not an env read: the preflight runs inside the deployer,
+/// which runs inside the daemon, and a long-lived daemon never inherits the
+/// requesting CLI's environment — so the documented env hatch was inert for
+/// `fbuild deploy` (FastLED/fbuild#2279). The env var stays as the fallback for
+/// in-process callers (`uploadfs`).
+pub(super) fn preflight_skipped(explicit: bool) -> bool {
+    explicit || std::env::var_os("FBUILD_SKIP_FLASH_SIZE_PREFLIGHT").is_some()
 }
 
 /// Build the `esptool flash-id` argv. Pure so the layout is unit-testable
@@ -141,9 +151,10 @@ pub(super) async fn ensure_flash_size_fits(
     flash_size_label: &str,
     caller_path: Option<&str>,
     deploy_timeout: Duration,
+    skip: bool,
 ) -> Result<()> {
-    if skip_requested() {
-        tracing::info!("flash-size preflight skipped (FBUILD_SKIP_FLASH_SIZE_PREFLIGHT)");
+    if preflight_skipped(skip) {
+        tracing::info!("flash-size preflight skipped (--skip-flash-size-preflight)");
         return Ok(());
     }
     // `esptool write-flash --flash-size <label>` patches the image header from

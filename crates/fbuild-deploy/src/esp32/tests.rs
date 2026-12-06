@@ -46,6 +46,14 @@ fn test_esp32_deployer_creation() {
     assert_eq!(deployer.flash_mode, "dio");
     assert_eq!(deployer.flash_size, "4MB");
     assert_eq!(deployer.before_reset, "default-reset");
+    // The preflight runs unless the deploy request forwards the skip
+    // (FastLED/fbuild#2279): default off, opt-in through the builder.
+    assert!(!deployer.skip_flash_size_preflight);
+    assert!(
+        deployer
+            .with_skip_flash_size_preflight(true)
+            .skip_flash_size_preflight
+    );
 }
 
 /// FastLED/fbuild#1234: the caller PATH threaded from the deploy request

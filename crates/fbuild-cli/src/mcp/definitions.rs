@@ -113,6 +113,11 @@ pub(super) fn tool_definitions() -> Vec<ToolDefinition> {
                         "type": "boolean",
                         "description": "Force LPC deploys through lpc21isp instead of the probe-rs SWD fast path.",
                         "default": false
+                    },
+                    "skip_flash_size_preflight": {
+                        "type": "boolean",
+                        "description": "Skip the declared-vs-detected flash-size preflight and flash anyway (the FBUILD_SKIP_FLASH_SIZE_PREFLIGHT hatch, forwarded through the daemon).",
+                        "default": false
                     }
                 },
                 "required": ["project_dir", "environment"]
@@ -253,6 +258,29 @@ mod tests {
             deploy
                 .input_schema
                 .pointer("/properties/no_probe_rs/default")
+                .and_then(|value| value.as_bool()),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn trigger_deploy_exposes_the_flash_size_preflight_skip() {
+        let tools = tool_definitions();
+        let deploy = tools
+            .iter()
+            .find(|tool| tool.name == "trigger_deploy")
+            .expect("trigger_deploy tool is advertised");
+        assert_eq!(
+            deploy
+                .input_schema
+                .pointer("/properties/skip_flash_size_preflight/type")
+                .and_then(|value| value.as_str()),
+            Some("boolean")
+        );
+        assert_eq!(
+            deploy
+                .input_schema
+                .pointer("/properties/skip_flash_size_preflight/default")
                 .and_then(|value| value.as_bool()),
             Some(false)
         );

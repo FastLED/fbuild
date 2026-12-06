@@ -131,6 +131,11 @@ pub struct DeployRequest {
     /// Force LPC deploys through lpc21isp instead of the probe-rs SWD fast path.
     #[serde(default)]
     pub no_probe_rs: bool,
+    /// Skip the declared-vs-detected flash-size preflight before an ESP32
+    /// write (the `FBUILD_SKIP_FLASH_SIZE_PREFLIGHT` hatch, forwarded instead
+    /// of read from the daemon's environment; FastLED/fbuild#2279).
+    #[serde(default)]
+    pub skip_flash_size_preflight: bool,
     /// Deploy destination: "device", "emu", or "emulator".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,

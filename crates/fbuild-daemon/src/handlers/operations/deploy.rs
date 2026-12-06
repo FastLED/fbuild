@@ -497,6 +497,7 @@ pub async fn deploy(
     let deploy_fw = firmware_path.clone();
     let baud_override = req.baud_rate;
     let no_probe_rs = req.no_probe_rs;
+    let skip_flash_size_preflight = req.skip_flash_size_preflight;
     let deploy_board_overrides = board_overrides.clone();
     // Snapshot the ctx pointer so the spawn_blocking closure can
     // consult / update the daemon's in-memory trusted-hash cache
@@ -613,7 +614,10 @@ pub async fn deploy(
                 // Without a resolved esptool it is spawned as a bare name;
                 // resolve that against the requesting CLI's PATH, not the
                 // daemon's (#1234).
-                .with_caller_path(deploy_caller_path.clone());
+                .with_caller_path(deploy_caller_path.clone())
+                // The documented env hatch is inert here: a live daemon does
+                // not inherit the calling shell's environment (#2279).
+                .with_skip_flash_size_preflight(skip_flash_size_preflight);
                 let deployer = if let Some(baud) = baud_override {
                     deployer.with_baud_rate(&baud.to_string())
                 } else {
@@ -884,7 +888,8 @@ pub async fn deploy(
                         false,
                     )
                     .with_esptool_path(esptool_path)
-                    .with_caller_path(deploy_caller_path.clone()),
+                    .with_caller_path(deploy_caller_path.clone())
+                    .with_skip_flash_size_preflight(skip_flash_size_preflight),
                 )
             }
             fbuild_core::Platform::AtmelAvr | fbuild_core::Platform::AtmelMegaAvr => {
