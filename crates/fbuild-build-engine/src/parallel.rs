@@ -315,11 +315,19 @@ mod tests {
     #[test]
     fn a_killed_compile_names_the_signal() {
         let message = compile_failure_message(Path::new("src/main.ino.cpp"), -137, "");
-        assert!(message.contains("SIGKILL (signal 9)"), "{message}");
-        assert!(
-            message.contains("not a source or compiler error"),
-            "{message}"
-        );
+        // `-137` decodes as SIGKILL only where the host has signals; elsewhere
+        // the report must not invent one.
+        match fbuild_core::termination::host_termination(-137) {
+            Some(kill) => {
+                assert!(message.contains("SIGKILL (signal 9)"), "{message}");
+                assert!(message.contains(&kill.log_line()), "{message}");
+                assert!(
+                    message.contains("not a source or compiler error"),
+                    "{message}"
+                );
+            }
+            None => assert!(!message.contains("the compiler"), "{message}"),
+        }
     }
 
     #[test]

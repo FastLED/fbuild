@@ -618,7 +618,8 @@ fn include_name(line: &str) -> Option<String> {
     let rest = rest.trim_start().strip_prefix(opening)?;
     let (name, _) = rest.split_once(closing)?;
     let name = name.trim();
-    if name.is_empty() || Path::new(name).is_absolute() {
+    // `/x.h` is rooted on every host, but Windows' `is_absolute` wants a drive.
+    if name.is_empty() || name.starts_with(['/', '\\']) || Path::new(name).is_absolute() {
         return None;
     }
     Some(name.to_string())
