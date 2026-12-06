@@ -505,11 +505,24 @@ fn a_missing_toolchain_is_null_in_json() {
 
 // ---- `fqbn --install` (FastLED/fbuild#1298 cell 3) ----
 
+/// Parse on an 8 MiB thread, the stack `main` gets: building and validating
+/// clap's tree for `fqbn` overflows Windows' default test-thread stack.
+fn parse_on_main_sized_stack(
+    args: &'static [&'static str],
+) -> Result<crate::cli::args::Cli, String> {
+    use clap::Parser;
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || crate::cli::args::Cli::try_parse_from(args).map_err(|e| e.to_string()))
+        .expect("spawn parser thread")
+        .join()
+        .expect("parser thread panicked")
+}
+
 #[test]
 fn the_install_flags_parse_into_the_fqbn_command() {
-    use crate::cli::args::{Cli, Commands};
-    use clap::Parser;
-    let cli = Cli::try_parse_from([
+    use crate::cli::args::Commands;
+    let cli = parse_on_main_sized_stack(&[
         "fbuild",
         "fqbn",
         "Demo:dummy:demo",
@@ -533,21 +546,9 @@ fn the_install_flags_parse_into_the_fqbn_command() {
 
 #[test]
 fn install_without_a_package_index_is_refused_by_the_parser() {
-    use crate::cli::args::Cli;
-    use clap::Parser;
-    // Rendering clap's usage error for this deep tree overflows Windows'
-    // default test-thread stack; `main` runs on 8 MiB for the same reason.
-    let message = std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(|| {
-            Cli::try_parse_from(["fbuild", "fqbn", "Demo:dummy:demo", "--install"])
-                .err()
-                .expect("--install without --package-index must not parse")
-                .to_string()
-        })
-        .expect("spawn parser thread")
-        .join()
-        .expect("parser thread panicked");
+    let message = parse_on_main_sized_stack(&["fbuild", "fqbn", "Demo:dummy:demo", "--install"])
+        .err()
+        .expect("--install without --package-index must not parse");
     assert!(message.contains("package-index"), "got: {message}");
 }
 
