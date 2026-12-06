@@ -535,10 +535,20 @@ fn the_install_flags_parse_into_the_fqbn_command() {
 fn install_without_a_package_index_is_refused_by_the_parser() {
     use crate::cli::args::Cli;
     use clap::Parser;
-    let error = Cli::try_parse_from(["fbuild", "fqbn", "Demo:dummy:demo", "--install"])
-        .err()
-        .expect("--install without --package-index must not parse");
-    assert!(error.to_string().contains("package-index"), "got: {error}");
+    // Rendering clap's usage error for this deep tree overflows Windows'
+    // default test-thread stack; `main` runs on 8 MiB for the same reason.
+    let message = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            Cli::try_parse_from(["fbuild", "fqbn", "Demo:dummy:demo", "--install"])
+                .err()
+                .expect("--install without --package-index must not parse")
+                .to_string()
+        })
+        .expect("spawn parser thread")
+        .join()
+        .expect("parser thread panicked");
+    assert!(message.contains("package-index"), "got: {message}");
 }
 
 #[tokio::test]
