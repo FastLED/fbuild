@@ -522,7 +522,9 @@ mod tests {
         write_attr(&device.join("serial"), serial);
         write_attr(&device.join("bConfigurationValue"), "1");
         write_attr(&device.join("authorized"), "1");
-        let iface = device.join(format!("{name}:1.0"));
+        // Real sysfs names this `<device>:1.0`; colons are illegal on Windows
+        // and the walker finds interfaces by `bInterfaceClass`, not by name.
+        let iface = device.join("iface-1.0");
         std::fs::create_dir_all(iface.join("driver")).expect("mkdir driver");
         std::fs::create_dir_all(iface.join("tty").join(tty)).expect("mkdir tty");
         write_attr(&iface.join("bInterfaceClass"), "02");
