@@ -97,8 +97,28 @@ fn flash_id_argv_carries_the_resolved_tool_chip_and_port() {
             "esp32c6".to_string(),
             "--port".to_string(),
             "/dev/ttyACM0".to_string(),
+            "--after".to_string(),
+            "no-reset".to_string(),
             "flash-id".to_string(),
         ]
+    );
+}
+
+/// The probe must NOT reset the chip: the `write-flash` it guards resets it
+/// anyway, and the reset in between costs a USB-JTAG re-enumeration
+/// (FastLED/fbuild#2260). Pinned as its own assertion so a future argv
+/// reshuffle cannot silently reintroduce the reset.
+#[test]
+fn flash_id_probe_leaves_the_chip_in_the_bootloader_for_the_write_that_follows() {
+    let args = build_flash_id_args(&["esptool".to_string()], "esp32c6", "/dev/ttyACM0");
+    let after = args
+        .iter()
+        .position(|a| a == "--after")
+        .expect("probe argv must set --after explicitly");
+    assert_eq!(args[after + 1], "no-reset", "{args:?}");
+    assert!(
+        !args.iter().any(|a| a == "hard-reset"),
+        "probe must not hard-reset the chip: {args:?}"
     );
 }
 
