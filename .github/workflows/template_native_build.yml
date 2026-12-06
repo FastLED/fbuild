@@ -104,10 +104,10 @@ jobs:
       # soldr killing the build early.
       SOLDR_CARGO_WAIT_TIMEOUT_SECS: ${{ inputs.cargo_profile == 'dist' && '6000' || '2700' }}
       # With SOLDR_JOBS=1 a fat-LTO `fbuild` binary is one rustc that admits
-      # and completes nothing for many minutes; soldr's default 300 s cook
-      # no-progress threshold reads that as a stalled daemon and aborts the
+      # and completes nothing for many minutes; soldr's per-compile stall
+      # watchdog (default 300 s) reads that as a wedged daemon and aborts the
       # build (2.5.57 release dry runs, FastLED/fbuild#2262). Same budget.
-      SOLDR_COOK_NO_PROGRESS_SECS: ${{ inputs.cargo_profile == 'dist' && '6000' || '2700' }}
+      SOLDR_COMPILE_STALL_DUMP_SECS: ${{ inputs.cargo_profile == 'dist' && '6000' || '2700' }}
       # Six cold release lanes run concurrently on two-core hosted runners.
       # Bound rustc and soldr concurrency so cross-target codegen stays within
       # the runner memory limit instead of being killed by the host.
