@@ -10,6 +10,7 @@ pub mod fixups;
 pub mod mcu_config;
 pub mod orchestrator;
 pub mod printf_thin;
+pub(crate) mod riscv_multilib;
 pub(crate) mod size_report;
 
 pub use esp32_compiler::Esp32Compiler;
