@@ -106,6 +106,15 @@ pub(super) fn preflight_skipped(explicit: bool) -> bool {
 /// Build the `esptool flash-id` argv. Pure so the layout is unit-testable
 /// without hardware; the leading element is the resolved esptool exactly like
 /// the write/verify argv builders.
+///
+/// `--after no-reset` is deliberate (FastLED/fbuild#2260): this probe runs
+/// immediately before the `write-flash` it guards, and that write ends with
+/// its own reset. Resetting here buys nothing and costs a USB-JTAG
+/// re-enumeration between the two esptool processes — which is where the
+/// deploy latency spread (0.6 s of probe time, and the intermittent ~2.5 s
+/// connect settle) comes from. Leaving the chip in the bootloader also means
+/// `write-flash` attaches to a device that is already enumerating steadily
+/// instead of one that is resetting.
 pub(super) fn build_flash_id_args(esptool: &[String], chip: &str, port: &str) -> Vec<String> {
     let mut args = esptool.to_vec();
     args.extend([
@@ -113,6 +122,8 @@ pub(super) fn build_flash_id_args(esptool: &[String], chip: &str, port: &str) ->
         chip.to_string(),
         "--port".to_string(),
         port.to_string(),
+        "--after".to_string(),
+        "no-reset".to_string(),
         "flash-id".to_string(),
     ]);
     args
