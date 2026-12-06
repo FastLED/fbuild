@@ -178,9 +178,9 @@ fn multi_directory(gcc: &NormalizedPath, flags: &[String]) -> String {
 }
 
 fn find_cached_riscv_gcc() -> Option<NormalizedPath> {
-    let home = std::env::var("HOME").ok()?;
-    let root =
-        std::path::Path::new(&home).join(".fbuild/prod/cache/toolchains/toolchain-riscv32-esp");
+    // The same cache root the builder uses (honours FBUILD_CACHE_DIR), so the
+    // test runs against whatever toolchain this host has installed.
+    let root = fbuild_paths::get_cache_root().join("toolchains/toolchain-riscv32-esp");
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         for version in std::fs::read_dir(entry.path()).ok()?.flatten() {
             let gcc = version
