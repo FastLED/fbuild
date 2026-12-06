@@ -172,8 +172,8 @@ fn multi_directory(gcc: &NormalizedPath, flags: &[String]) -> String {
     owned.extend(flags.iter().cloned());
     owned.push("-print-multi-directory".to_string());
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let output = run_command_blocking(&refs, None, None, Some(Duration::from_secs(30)))
-        .expect("probe");
+    let output =
+        run_command_blocking(&refs, None, None, Some(Duration::from_secs(30))).expect("probe");
     output.stdout.trim().to_string()
 }
 
