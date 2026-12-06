@@ -784,12 +784,15 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         # A called workflow may not request more than its caller grants, so a
         # missing grant here fails the whole run at startup instead of at the
         # janitor (release-auto dispatch 40425964410 failed that way).
+        # id-token: write lets dylint.yml's RUN-007 pool selector reserve a
+        # Signal-leased Dell runner with GitHub OIDC.
         + "  dylint:\n"
         + gate
         + "    needs: verify\n"
         + "    permissions:\n"
         + "      contents: read\n"
         + "      actions: write\n"
+        + "      id-token: write\n"
         + "    uses: ./.github/workflows/dylint.yml\n"
         + "    with:\n"
         + "      lane: ci-full\n"

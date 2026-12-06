@@ -50,6 +50,11 @@ jobs:
   # any error give ubuntu-latest. The selector itself runs on forge-quick
   # (vars.FORGE_QUICK_LABELS), never for a fork pull request. Unset either
   # variable to fall back to hosted.
+  # RUN-007 (forge-ci first, forge-ci/ci.yml#633): reserve a Signal-leased
+  # Dell runner. A bare forge-pool label takes gh-runner's legacy JIT path:
+  # no lease, trust `internal`, read-only tenant caches, no repo-cache
+  # snapshot. The lease carries trust and the snapshot; hosted fallback is
+  # unchanged. Needs GitHub OIDC (id-token: write) for the ledger call.
   pool:
     name: Select runner
     if: >-
@@ -61,16 +66,79 @@ jobs:
               && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      id-token: write
     outputs:
       runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
     steps:
-      - name: Select pool or hosted
+      - name: Reserve a leased Dell runner or fall back to hosted
         id: select
+        if: ${{ vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' }}
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: check
+          fallback: ubuntu-latest
+
+  # One lease per heavy job (a lease names exactly one runner).
+  pool-glibc-floor:
+    name: Select runner (glibc-floor)
+    if: >-
+      inputs.glibc_floor
+      && vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'push'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'pull_request'
+              && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: glibc-floor
+          fallback: ubuntu-latest
+
+  pool-python-facade:
+    name: Select runner (python-facade-tests)
+    if: >-
+      vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'push'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'pull_request'
+              && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: python-facade-tests
           fallback: ubuntu-latest
 
   check:
@@ -147,7 +215,9 @@ jobs:
           cache: true
           build-cache: true
           target-cache: true
-          prebuild-deps: none
+          # RUN-007 forge-ci first: cook the dependency layer on the Dell
+          # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           # Opt out of the implicit `SOLDR_LINKER=fast` injection so cargo /
           # rust-toolchain.toml stays in charge. Silences the routine
           # "defaulting SOLDR_LINKER=fast" warning (issue #400 /
@@ -212,9 +282,9 @@ jobs:
     # glibc-2.17 sysroot, then read the linked symbol tables. No new workflow
     # file: this is another job in the existing Ubuntu lane.
     name: glibc 2.17 floor (linux x86_64 + aarch64)
-    needs: pool
+    needs: pool-glibc-floor
     if: ${{ !cancelled() && inputs.glibc_floor }}
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ needs.pool-glibc-floor.result == 'success' && fromJSON(needs.pool-glibc-floor.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     # Cold cache: two release cross-links of fbuild-cli + fbuild-daemon.
     # Measured ~16 min for the daemon alone on a loaded 16-core host with an
     # empty cache; 60 leaves room for the first (cache-miss) run.
@@ -254,7 +324,9 @@ jobs:
           cache: true
           build-cache: true
           target-cache: true
-          prebuild-deps: none
+          # RUN-007 forge-ci first: cook the dependency layer on the Dell
+          # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           linker: platform-default
       - name: Self-test the floor guard
         run: uv run --no-project python -m unittest ci.test_check_glibc_floor
@@ -274,7 +346,7 @@ jobs:
             target/aarch64-unknown-linux-gnu/release/fbuild-daemon
 
   python-facade-tests:
-    needs: pool
+    needs: pool-python-facade
     if: ${{ !cancelled() }}
     # FastLED/fbuild#1485 §5.2/§6: the embedded-CPython AT-P integration
     # tests need libpython at link and run time, so they're `#[ignore]`d
@@ -283,7 +355,7 @@ jobs:
     # No LD_LIBRARY_PATH export: crates/fbuild-python/build.rs bakes the
     # PYO3_PYTHON libdir into the test binaries' RUNPATH (#1487).
     name: Python facade tests (ubuntu-latest)
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ needs.pool-python-facade.result == 'success' && fromJSON(needs.pool-python-facade.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
@@ -323,7 +395,9 @@ jobs:
           cache: true
           build-cache: true
           target-cache: true
-          prebuild-deps: none
+          # RUN-007 forge-ci first: cook the dependency layer on the Dell
+          # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           linker: platform-default
       - name: Run embedded-CPython facade tests
         run: |
