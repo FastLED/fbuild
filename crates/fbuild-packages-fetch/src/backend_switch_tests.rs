@@ -21,8 +21,8 @@ use super::manifest::{
 };
 use super::mirror_tests::ScopedEnv;
 use super::mirrors::{
-    DO_SPACES_MIRROR, MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_DEV_MIRROR,
-    R2_MIRROR, get_from_candidates_with_breaker, resolve_with_mirrors,
+    DO_SPACES_MIRROR, MIRROR_FIRST_ENV, MIRRORS_ENV, MirrorCircuitBreaker, R2_MIRROR,
+    get_from_candidates_with_breaker, resolve_with_mirrors,
 };
 use super::tests::{FAST_RETRY_TIMING, network_test_guard, test_client};
 use crate::prebuilt::{Fetcher, Query, Reader, Resolution};
@@ -633,16 +633,8 @@ async fn committed_manifest_switches_all_four_artifact_classes_via_mirrors_alone
 
     let r2_base = R2_MIRROR.trim_end_matches("/{path}");
     let spaces_base = DO_SPACES_MIRROR.trim_end_matches("/{path}");
-    let r2_dev_base = R2_DEV_MIRROR.trim_end_matches("/{path}");
     let r2_first = index.effective_mirrors();
-    assert_eq!(
-        r2_first,
-        vec![
-            r2_base.to_string(),
-            r2_dev_base.to_string(),
-            spaces_base.to_string()
-        ]
-    );
+    assert_eq!(r2_first, vec![r2_base.to_string(), spaces_base.to_string()]);
     let spaces_first = vec![spaces_base.to_string(), r2_base.to_string()];
 
     let load_shard = |owner: &str| {
@@ -665,7 +657,7 @@ async fn committed_manifest_switches_all_four_artifact_classes_via_mirrors_alone
         "R2 primary (committed)",
         &r2_first,
         r2_base,
-        r2_dev_base,
+        spaces_base,
         pio_vendor,
         pio_entry,
         libs_entry.urls.last().unwrap(),
