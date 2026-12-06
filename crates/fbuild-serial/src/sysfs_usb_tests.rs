@@ -440,7 +440,10 @@ fn health_walk_skips_ttyless_devices_and_answers_every_tty_identically() {
             "scoped health walk disagreed with the full walk for {tty}"
         );
     }
-    assert_eq!(health_for_tty(&scoped, "ttyACM1"), PortHealth::HealthyPresent);
+    assert_eq!(
+        health_for_tty(&scoped, "ttyACM1"),
+        PortHealth::HealthyPresent
+    );
     assert_eq!(
         health_for_tty(&scoped, "ttyACM2"),
         PortHealth::PresentProblem {
