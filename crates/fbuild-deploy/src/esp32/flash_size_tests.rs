@@ -16,7 +16,7 @@ use fbuild_core::path::NormalizedPath;
 
 use super::deployer::Esp32Deployer;
 use super::flash_size::{
-    FlashSizeVerdict, build_flash_id_args, describe_flash_size, flash_size_verdict,
+    FlashSizeVerdict, ProbeHandover, build_flash_id_args, describe_flash_size, flash_size_verdict,
     mismatch_message, preflight_skipped,
 };
 use super::parse::parse_detected_flash_size;
@@ -90,13 +90,15 @@ fn verdict_flags_only_a_declared_size_larger_than_the_chip() {
 fn flash_id_argv_carries_the_resolved_tool_chip_and_port() {
     let esptool = vec!["/usr/bin/esptool".to_string()];
     assert_eq!(
-        build_flash_id_args(&esptool, "esp32c6", "/dev/ttyACM0"),
+        build_flash_id_args(&esptool, "esp32c6", "/dev/ttyACM0", "460800"),
         vec![
             "/usr/bin/esptool".to_string(),
             "--chip".to_string(),
             "esp32c6".to_string(),
             "--port".to_string(),
             "/dev/ttyACM0".to_string(),
+            "--baud".to_string(),
+            "460800".to_string(),
             "--after".to_string(),
             "no-reset".to_string(),
             "flash-id".to_string(),
@@ -110,7 +112,12 @@ fn flash_id_argv_carries_the_resolved_tool_chip_and_port() {
 /// reshuffle cannot silently reintroduce the reset.
 #[test]
 fn flash_id_probe_leaves_the_chip_in_the_bootloader_for_the_write_that_follows() {
-    let args = build_flash_id_args(&["esptool".to_string()], "esp32c6", "/dev/ttyACM0");
+    let args = build_flash_id_args(
+        &["esptool".to_string()],
+        "esp32c6",
+        "/dev/ttyACM0",
+        "460800",
+    );
     let after = args
         .iter()
         .position(|a| a == "--after")
@@ -292,4 +299,149 @@ async fn unparseable_probe_leaves_the_flash_unchanged() {
         .expect("an unknown detected size must not fail the deploy");
 
     assert!(result.success, "{}", result.message);
+}
+
+/// Handover semantics: the write may only skip its reset when the probe
+/// actually ran and answered (FastLED/fbuild#2260).
+#[test]
+fn handover_maps_to_the_write_reset_mode() {
+    assert_eq!(
+        ProbeHandover::not_probed().before_reset("default-reset"),
+        "default-reset",
+        "an unprobed chip must be reset by the write exactly as before"
+    );
+    let esptool = vec!["esptool".to_string()];
+    // The probe's own argv must already carry the baud the write will use,
+    // otherwise a `--before no-reset` write would sync at a different speed
+    // than the stub the probe left running.
+    let probe = build_flash_id_args(&esptool, "esp32c6", "/dev/ttyACM0", "460800");
+    let baud = probe
+        .iter()
+        .position(|a| a == "--baud")
+        .expect("probe baud");
+    assert_eq!(probe[baud + 1], "460800", "{probe:?}");
+}
+
+/// A fake `esptool` that records every argv it was given and can fail the
+/// no-reset write on demand, so the handover and its fallback are provable
+/// through the real spawn path instead of by inspection.
+fn fake_esptool_recording(dir: &Path, detected: &str, fail_no_reset: bool) -> NormalizedPath {
+    let script = dir.join("esptool");
+    let log = dir.join("esptool-argv.log");
+    let fail = if fail_no_reset {
+        "case \" $* \" in\n\
+         *\" --before no-reset \"*)\n\
+         \techo 'Failed to connect to ESP32-C6: No serial data received.' >&2\n\
+         \texit 1;; esac"
+    } else {
+        ":"
+    };
+    write_script(
+        &script,
+        &format!(
+            "#!/bin/sh\n\
+             echo \"$@\" >> '{log}'\n\
+             case \" $* \" in\n\
+               *\" flash-id \"*) echo 'Detected flash size: {detected}'; exit 0;;\n\
+             esac\n\
+             {fail}\n\
+             echo 'Hash of data verified.'\n\
+             exit 0\n",
+            log = log.display()
+        ),
+    );
+    NormalizedPath::new(script)
+}
+
+fn recorded_argv(log: &Path) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.to_string())
+        .collect()
+}
+
+/// The point of the change: after a successful probe the write attaches to the
+/// bootloader the probe left running, i.e. argv carries `--before no-reset`.
+#[tokio::test]
+async fn successful_probe_lets_the_write_skip_its_reset() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let esptool = fake_esptool_recording(tmp.path(), "4MB", false);
+    let firmware = NormalizedPath::new(tmp.path().join("firmware.bin"));
+    std::fs::write(firmware.as_path(), [0u8; 32]).unwrap();
+
+    let result = deployer(&esptool, "4MB")
+        .deploy(tmp.path(), "default", firmware.as_path(), Some("COM13"))
+        .await
+        .expect("a matching chip must flash");
+
+    assert!(result.success, "{}", result.message);
+    let argv = recorded_argv(&tmp.path().join("esptool-argv.log"));
+    assert_eq!(argv.len(), 2, "probe + write: {argv:?}");
+    assert!(
+        argv[1].contains("--before no-reset"),
+        "the write must reuse the probe's bootloader: {argv:?}"
+    );
+    assert!(
+        !argv[1].contains("default-reset"),
+        "the write must not reset a chip the probe left in the bootloader: {argv:?}"
+    );
+}
+
+/// Skipping the preflight means nothing is known about the chip, so the write
+/// keeps the configured reset: the optimisation can never fire on a guess.
+#[tokio::test]
+async fn skipped_preflight_keeps_the_write_reset() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let esptool = fake_esptool_recording(tmp.path(), "4MB", false);
+    let firmware = NormalizedPath::new(tmp.path().join("firmware.bin"));
+    std::fs::write(firmware.as_path(), [0u8; 32]).unwrap();
+
+    deployer(&esptool, "4MB")
+        .with_skip_flash_size_preflight(true)
+        .deploy(tmp.path(), "default", firmware.as_path(), Some("COM13"))
+        .await
+        .expect("the skip flag must not fail the deploy");
+
+    let argv = recorded_argv(&tmp.path().join("esptool-argv.log"));
+    assert_eq!(argv.len(), 1, "no probe, one write: {argv:?}");
+    assert!(
+        argv[0].contains("--before default-reset"),
+        "an unprobed write must reset the chip: {argv:?}"
+    );
+}
+
+/// The fallback: a write that cannot attach to the handover is retried once
+/// with the configured reset, so the optimisation cannot turn a flashable
+/// board into a failed deploy.
+#[tokio::test]
+async fn failed_handover_write_is_retried_with_the_configured_reset() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let esptool = fake_esptool_recording(tmp.path(), "4MB", true);
+    let firmware = NormalizedPath::new(tmp.path().join("firmware.bin"));
+    std::fs::write(firmware.as_path(), [0u8; 32]).unwrap();
+
+    let result = deployer(&esptool, "4MB")
+        .deploy(tmp.path(), "default", firmware.as_path(), Some("COM13"))
+        .await
+        .expect("the retry must rescue a failed handover write");
+
+    assert!(result.success, "{}", result.message);
+    let argv = recorded_argv(&tmp.path().join("esptool-argv.log"));
+    assert_eq!(
+        argv.len(),
+        3,
+        "probe, failed handover write, retry: {argv:?}"
+    );
+    assert!(argv[1].contains("--before no-reset"), "{argv:?}");
+    assert!(argv[2].contains("--before default-reset"), "{argv:?}");
 }
