@@ -580,6 +580,8 @@ pub async fn run_debug(
             30,
             None,
             false,
+            // `fbuild debug` has no skip flag: keep the preflight on.
+            false,
             None,
             None,
             None,

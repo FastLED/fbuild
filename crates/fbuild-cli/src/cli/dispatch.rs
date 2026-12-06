@@ -355,6 +355,7 @@ pub async fn async_main() {
             qemu_timeout,
             baud_rate,
             no_probe_rs,
+            skip_flash_size_preflight,
             to,
             emulator,
             target,
@@ -403,6 +404,7 @@ pub async fn async_main() {
                     qemu_timeout,
                     baud_rate,
                     no_probe_rs,
+                    skip_flash_size_preflight,
                     to,
                     emulator,
                     target,
@@ -929,6 +931,9 @@ pub async fn async_main() {
                     false,
                     30,
                     None,
+                    false,
+                    // `fbuild watch deploy` has no skip flag: keep the
+                    // preflight on (FastLED/fbuild#2279).
                     false,
                     None,
                     None,

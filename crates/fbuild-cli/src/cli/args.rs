@@ -370,6 +370,12 @@ pub enum Commands {
         /// Force the LPC deployer to use lpc21isp instead of probe-rs SWD
         #[arg(long = "no-probe-rs")]
         no_probe_rs: bool,
+        /// Skip the declared-vs-detected flash-size preflight and flash anyway.
+        /// This is the `FBUILD_SKIP_FLASH_SIZE_PREFLIGHT` hatch, forwarded
+        /// through the daemon request (a live daemon does not inherit the
+        /// calling shell's environment; FastLED/fbuild#2279)
+        #[arg(long = "skip-flash-size-preflight")]
+        skip_flash_size_preflight: bool,
         /// Deploy destination: device (default) or emulator
         #[arg(long = "to", value_parser = ["device", "emu", "emulator"])]
         to: Option<String>,

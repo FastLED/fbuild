@@ -143,6 +143,14 @@ pub struct DeployRequest {
     /// Force LPC deploys through lpc21isp instead of the probe-rs SWD fast path.
     #[serde(default)]
     pub no_probe_rs: bool,
+    /// Skip the declared-vs-detected flash-size preflight (`esptool flash-id`)
+    /// before an ESP32 write. The documented
+    /// `FBUILD_SKIP_FLASH_SIZE_PREFLIGHT` env hatch is inert through a live
+    /// daemon, which does not inherit the requesting CLI's environment, so the
+    /// client forwards the decision explicitly (FastLED/fbuild#2279).
+    /// `#[serde(default)]` keeps an older client on the preflight.
+    #[serde(default)]
+    pub skip_flash_size_preflight: bool,
     /// Deploy destination: "device", "emu", or "emulator".
     pub to: Option<String>,
     /// Emulator backend when deploying to `emu`/`emulator`.
@@ -839,6 +847,7 @@ mod tests {
             "monitor_expect": "ready",
             "monitor_show_timestamp": false,
             "no_probe_rs": true,
+            "skip_flash_size_preflight": true,
             "request_id": "deploy-1"
         }"#;
         let req: DeployRequest = serde_json::from_str(json).unwrap();
@@ -855,6 +864,7 @@ mod tests {
         assert_eq!(req.monitor_expect.unwrap(), "ready");
         assert!(!req.monitor_show_timestamp);
         assert!(req.no_probe_rs);
+        assert!(req.skip_flash_size_preflight);
         assert_eq!(req.request_id.unwrap(), "deploy-1");
     }
 
@@ -880,6 +890,9 @@ mod tests {
         assert!(req.to.is_none());
         assert!(req.emulator.is_none());
         assert!(!req.no_probe_rs);
+        // An older client that never heard of the flag keeps the preflight
+        // (FastLED/fbuild#2279).
+        assert!(!req.skip_flash_size_preflight);
         assert!(!req.qemu);
         assert_eq!(req.qemu_timeout, 30);
         assert!(req.src_dir.is_none());

@@ -85,6 +85,16 @@ pub struct Esp32Deployer {
     /// containment test can drive the timeout path in under a second
     /// rather than waiting two minutes.
     pub(super) flash_timeout: std::time::Duration,
+    /// Skip the declared-vs-detected flash-size preflight (`esptool flash-id`)
+    /// before writing.
+    ///
+    /// The escape hatch is documented on the refusal itself, but the daemon
+    /// does not inherit the requesting CLI's environment, so reading the env
+    /// var here only ever saw the daemon's own boot-time env — a live daemon
+    /// made the hatch inert (FastLED/fbuild#2279). The request forwards this
+    /// flag explicitly, exactly like `prebuilt_libs` (#2196). The env var is
+    /// still honoured as a fallback for in-process callers (e.g. `uploadfs`).
+    pub(super) skip_flash_size_preflight: bool,
 }
 
 /// Default external `esptool write-flash` budget: a full 4 MB flash on a
@@ -173,6 +183,7 @@ impl Esp32Deployer {
             caller_path: None,
             esptool_path: None,
             flash_timeout: DEFAULT_FLASH_TIMEOUT,
+            skip_flash_size_preflight: false,
         }
     }
 
@@ -263,6 +274,15 @@ impl Esp32Deployer {
         self
     }
 
+    /// Skip the declared-vs-detected flash-size preflight. Forwarded from the
+    /// deploy request so the documented escape hatch works through a live
+    /// daemon, whose environment is not the caller's (FastLED/fbuild#2279).
+    #[must_use]
+    pub fn with_skip_flash_size_preflight(mut self, skip: bool) -> Self {
+        self.skip_flash_size_preflight = skip;
+        self
+    }
+
     /// Forward the requesting CLI's PATH so the bare-name `esptool` spawn
     /// resolves against the caller's environment instead of the daemon's
     /// boot-time PATH (FastLED/fbuild#1234).
@@ -311,6 +331,7 @@ impl Esp32Deployer {
             &self.flash_size,
             self.caller_path.as_deref(),
             self.flash_timeout,
+            self.skip_flash_size_preflight,
         )
         .await
     }
