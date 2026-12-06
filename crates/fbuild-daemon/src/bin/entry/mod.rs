@@ -947,53 +947,5 @@ fn format_bytes_compact(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn another_daemon_is_listening_detects_a_live_listener() {
-        // FastLED/fbuild#1010: a live listener on the endpoint → yield (true);
-        // a free port → retry (false).
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let bound = listener.local_addr().unwrap();
-        assert!(
-            another_daemon_is_listening(&bound).await,
-            "should detect the live listener we just bound"
-        );
-
-        // A port with nothing listening (we drop the listener first) → false.
-        let free = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap()
-            // `l` dropped here → port no longer listening.
-        };
-        assert!(
-            !another_daemon_is_listening(&free).await,
-            "a free port must not be reported as owned"
-        );
-    }
-
-    #[test]
-    fn is_pid_alive_returns_true_for_self() {
-        // Our own PID must always be reported alive — this confirms the
-        // OpenProcess/kill probe is wired up correctly on each platform.
-        assert!(
-            is_pid_alive(std::process::id()),
-            "is_pid_alive(self) must return true"
-        );
-    }
-
-    #[test]
-    fn is_pid_alive_returns_false_for_obviously_dead_pid() {
-        // PID 0 is reserved (Windows: System Idle Process; Unix: kernel
-        // task scheduler) and the OpenProcess / kill(0,0) probes both
-        // refuse to operate on it. Use a very large PID instead, well
-        // outside any plausible PID range.
-        let likely_dead: u32 = 4_000_000_000;
-        assert!(
-            !is_pid_alive(likely_dead),
-            "is_pid_alive({}) must return false",
-            likely_dead
-        );
-    }
-}
+#[path = "entry_tests.rs"]
+mod tests;
