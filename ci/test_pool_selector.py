@@ -31,7 +31,7 @@ WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
 # The pinned action check-ubuntu.yml already proves; one SHA for the repo.
 SELECTOR_SHA = (
-    "forge-ci/ci.yml/actions/pool-select@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7"
+    "forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0"
 )
 
 # workflow -> jobs that must consume the selector.
@@ -119,6 +119,21 @@ def is_hosted_linux(job: dict) -> bool:
     return "ubuntu" in str(job.get("runs-on", ""))
 
 
+# RUN-007 (forge-ci first, forge-ci/ci.yml#633): these workflows reserve a
+# Signal-leased Dell runner instead of the legacy JIT path. A lease names one
+# runner, so each consuming job gets its own selector. The matrix lanes
+# (acceptance-205, bench-205) stay on the status source: one lease cannot
+# serve several matrix legs.
+LEASED: frozenset[str] = frozenset(ROUTED) - {"acceptance-205.yml", "bench-205.yml"}
+
+
+def selector_of(job: dict) -> str:
+    """The pool selector job id a routed job consumes."""
+    pools = [n for n in needs_of(job) if n == "pool" or n.startswith("pool-")]
+    assert len(pools) == 1, pools
+    return pools[0]
+
+
 def needs_of(job: dict) -> list[str]:
     needs = job.get("needs", [])
     if isinstance(needs, str):
@@ -134,10 +149,10 @@ class RoutedJobTests(unittest.TestCase):
                 job = workflow["jobs"][job_id]
                 runs_on = str(job.get("runs-on", ""))
                 with self.subTest(workflow=name, job=job_id):
-                    self.assertIn("needs.pool.outputs.runs-on", runs_on)
+                    selector = selector_of(job)
+                    self.assertIn(f"needs.{selector}.outputs.runs-on", runs_on)
                     self.assertIn("fromJSON", runs_on)
                     self.assertIn("ubuntu-latest", runs_on)
-                    self.assertIn("pool", needs_of(job))
 
     def test_routed_jobs_survive_a_skipped_selector(self) -> None:
         # A job with `needs: pool` and no !cancelled() guard is SKIPPED when the
@@ -172,15 +187,34 @@ class RoutedJobTests(unittest.TestCase):
         self.assertEqual("${{ !cancelled() }}", job["if"])
         self.assertEqual(["pool"], needs_of(job))
 
+    def test_leased_selectors_reserve_one_runner_per_job(self) -> None:
+        for name in LEASED:
+            workflow = load(name)
+            lease_jobs: list[str] = []
+            for job_id in ROUTED[name]:
+                pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
+                with self.subTest(workflow=name, job=job_id):
+                    self.assertEqual({"id-token": "write"}, pool["permissions"])
+                    self.assertEqual(2, pool["timeout-minutes"])
+                    step = next(s for s in pool["steps"] if s.get("id") == "select")
+                    self.assertEqual("lease", step["with"]["source"])
+                    self.assertEqual(
+                        "${{ vars.FORGE_POOL_LEASE_CLASS }}", step["with"]["lease-class"]
+                    )
+                    lease_jobs.append(step["with"]["lease-job"])
+            self.assertEqual(len(lease_jobs), len(set(lease_jobs)))
+
     def test_selector_falls_back_to_hosted_on_any_error(self) -> None:
-        for name in ROUTED:
-            pool = load(name)["jobs"]["pool"]
-            with self.subTest(workflow=name):
-                step = next(s for s in pool["steps"] if s.get("id") == "select")
-                self.assertEqual(step["uses"], SELECTOR_SHA)
-                self.assertTrue(step.get("continue-on-error"))
-                self.assertEqual(step["with"]["fallback"], "ubuntu-latest")
-                self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
+        for name, jobs in ROUTED.items():
+            workflow = load(name)
+            for job_id in jobs:
+                pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
+                with self.subTest(workflow=name, job=job_id):
+                    step = next(s for s in pool["steps"] if s.get("id") == "select")
+                    self.assertEqual(step["uses"], SELECTOR_SHA)
+                    self.assertTrue(step.get("continue-on-error"))
+                    self.assertEqual(step["with"]["fallback"], "ubuntu-latest")
+                    self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
 
 
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"
@@ -226,7 +260,7 @@ class CompletenessTests(unittest.TestCase):
             for job_id, job in (workflow.get("jobs") or {}).items():
                 if not isinstance(job, dict) or not is_hosted_linux(job):
                     continue
-                if job_id == "pool":
+                if job_id == "pool" or str(job_id).startswith("pool-"):
                     continue
                 routed = job_id in ROUTED.get(path.name, ())
                 if routed:

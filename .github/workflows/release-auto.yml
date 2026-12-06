@@ -295,10 +295,12 @@ jobs:
     if: needs.prepare.outputs.should_build == 'true'
     # dylint.yml's merge-queue cache janitor declares `actions: write`; a
     # called workflow may not request more than its caller grants, or the
-    # whole release run fails at startup.
+    # whole release run fails at startup. id-token: write lets the RUN-007
+    # pool selectors reserve a Signal-leased Dell runner with GitHub OIDC.
     permissions:
       contents: read
       actions: write
+      id-token: write
     uses: ./.github/workflows/ci-full.yml
     with:
       candidate_sha: ${{ needs.prepare.outputs.release_ref }}

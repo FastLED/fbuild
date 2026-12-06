@@ -39,6 +39,11 @@ jobs:
   # Runner selection (GEN-034 / forge-ci/ci.yml#624): Dell-first Signal routing
   # for push, merge_group, workflow_dispatch, and same-repository pull requests.
   # Fork pull requests, unset variables, or pool outages fall back to hosted.
+  # RUN-007 (forge-ci first, forge-ci/ci.yml#633): reserve a Signal-leased
+  # Dell runner. A bare forge-pool label takes gh-runner's legacy JIT path:
+  # no lease, trust `internal`, read-only tenant caches, no repo-cache
+  # snapshot. The lease carries trust and the snapshot; hosted fallback is
+  # unchanged. Needs GitHub OIDC (id-token: write) for the ledger call.
   pool:
     name: Select runner
     if: >-
@@ -50,16 +55,21 @@ jobs:
               && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      id-token: write
     outputs:
       runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
     steps:
-      - name: Select pool or hosted
+      - name: Reserve a leased Dell runner or fall back to hosted
         id: select
+        if: ${{ vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' }}
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: dylint
           fallback: ubuntu-latest
 
   dylint:
@@ -103,7 +113,9 @@ jobs:
           dylint-output-cache: true
           toolchain: 1.95.0
           cache-key-suffix: dylint-unified-v2
-          prebuild-deps: none
+          # RUN-007 forge-ci first: cook the dependency layer on the Dell
+          # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           ci-tests: true
           dylint-toolchain: nightly-2026-08-15
           cargo-dylint-version: 6.2.0
