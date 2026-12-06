@@ -330,7 +330,10 @@ impl Esp32Linker {
             flags.push("-Wl,--gc-sections".to_string());
         }
 
-        flags
+        // GCC picks the multilib from the link line, so a `-march` this
+        // toolchain no longer ships silently links the default F/D libraries
+        // and every `sinf` traps on a soft-float chip (FastLED/fbuild#2264).
+        crate::esp32::riscv_multilib::ensure_chip_multilib(&self.gcc_path, flags)
     }
 
     fn flash_size(&self) -> String {
