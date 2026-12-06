@@ -146,7 +146,7 @@ fn an_exact_march_gains_the_mabi_it_was_missing() {
 /// the plain C6 march must come back as a pair that names a real multilib.
 #[test]
 fn ensure_chip_multilib_fixes_the_real_toolchain() {
-    let Some(gcc) = find_cached_riscv_gcc() else {
+    let Some(gcc) = cached_riscv_gcc() else {
         eprintln!("skipped: no riscv32-esp-elf toolchain in the fbuild cache");
         return;
     };
@@ -177,19 +177,95 @@ fn multi_directory(gcc: &NormalizedPath, flags: &[String]) -> String {
     output.stdout.trim().to_string()
 }
 
-fn find_cached_riscv_gcc() -> Option<NormalizedPath> {
-    // The same cache root the builder uses (honours FBUILD_CACHE_DIR), so the
-    // test runs against whatever toolchain this host has installed.
-    let root = fbuild_paths::get_cache_root().join("toolchains/toolchain-riscv32-esp");
-    for entry in std::fs::read_dir(root).ok()?.flatten() {
-        for version in std::fs::read_dir(entry.path()).ok()?.flatten() {
-            let gcc = version
-                .path()
-                .join("riscv32-esp-elf/bin/riscv32-esp-elf-gcc");
-            if gcc.is_file() {
-                return Some(NormalizedPath::new(gcc));
-            }
-        }
-    }
-    None
+/// A minimal little-endian ELF32 carrying one `.riscv.attributes` section.
+fn synthetic_elf(attributes: &[u8]) -> Vec<u8> {
+    let names: &[u8] = b"\0.riscv.attributes\0";
+    let attributes_offset = 0x34usize;
+    let names_offset = attributes_offset + attributes.len();
+    let table_offset = names_offset + names.len();
+    let mut elf = vec![0u8; table_offset + 3 * 40];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 1; // 32-bit
+    elf[5] = 1; // little-endian
+    elf[0x20..0x24].copy_from_slice(&(table_offset as u32).to_le_bytes());
+    elf[0x2e..0x30].copy_from_slice(&40u16.to_le_bytes());
+    elf[0x30..0x32].copy_from_slice(&3u16.to_le_bytes());
+    elf[0x32..0x34].copy_from_slice(&1u16.to_le_bytes());
+    elf[attributes_offset..attributes_offset + attributes.len()].copy_from_slice(attributes);
+    elf[names_offset..names_offset + names.len()].copy_from_slice(names);
+    // Section 1 is the name table itself; section 2 is the attributes.
+    let names_header = table_offset + 40;
+    elf[names_header + 16..names_header + 20].copy_from_slice(&(names_offset as u32).to_le_bytes());
+    elf[names_header + 20..names_header + 24].copy_from_slice(&(names.len() as u32).to_le_bytes());
+    let header = table_offset + 2 * 40; // third section header
+    elf[header..header + 4].copy_from_slice(&1u32.to_le_bytes()); // sh_name
+    elf[header + 4..header + 8].copy_from_slice(&0x7000_0003u32.to_le_bytes()); // SHT_RISCV_ATTRIBUTES
+    elf[header + 16..header + 20].copy_from_slice(&(attributes_offset as u32).to_le_bytes());
+    elf[header + 20..header + 24].copy_from_slice(&(attributes.len() as u32).to_le_bytes());
+    elf
+}
+
+/// A file-attributes subsection carrying `arch` under `tag`.
+fn attributes_with_tag(tag: u8, arch: &str) -> Vec<u8> {
+    // Compact `tag / self-delimiting value` list, as GCC 15 emits it.
+    let mut list = vec![tag];
+    list.extend_from_slice(arch.as_bytes());
+    list.push(0);
+    let mut body = b"riscv\0".to_vec(); // vendor name first
+    body.push(1); // Tag_File; its length counts this tag byte
+    body.extend_from_slice(&((list.len() + 5) as u32).to_le_bytes());
+    body.extend_from_slice(&list);
+    let mut section = vec![b'A'];
+    section.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+    section.extend_from_slice(&body);
+    section
+}
+
+#[test]
+fn elf_riscv_arch_reads_the_file_attribute() {
+    let arch = "rv32i2p1_m2p0_a2p1_c2p0_zicsr2p0_zifencei2p0";
+    assert_eq!(
+        riscv_arch_attribute(&attributes_with_tag(5, arch)).as_deref(),
+        Some(arch)
+    );
+}
+
+#[test]
+fn elf_riscv_arch_needs_the_arch_tag() {
+    // A list of scalar attributes with no Tag_RISCV_arch must not be mistaken
+    // for one: priv_spec 1, priv_spec_minor 11 (what readelf prints at the end
+    // of a real section).
+    assert_eq!(
+        riscv_arch_attribute(&attributes_with_tag(8, "rv32imac")),
+        None
+    );
+    assert_eq!(arch_from_attribute_list(&[0x08, 0x01, 0x0a, 0x0b]), None);
+}
+
+#[test]
+fn elf_riscv_arch_skips_the_scalar_attributes() {
+    // Real sections begin with stack_align (tag 4) before the architecture.
+    let list = [
+        vec![0x04, 0x10],
+        vec![0x05],
+        b"rv32imac_zicsr_zifencei\0".to_vec(),
+        vec![0x08, 0x01],
+    ]
+    .concat();
+    assert_eq!(
+        arch_from_attribute_list(&list).as_deref(),
+        Some("rv32imac_zicsr_zifencei")
+    );
+}
+
+#[test]
+fn elf_section_finds_the_attributes_section() {
+    let attributes = attributes_with_tag(5, "rv32imac");
+    let elf = synthetic_elf(&attributes);
+    assert_eq!(
+        elf_section(&elf, ".riscv.attributes"),
+        Some(&attributes[..])
+    );
+    assert_eq!(elf_section(&elf, ".text"), None);
+    assert_eq!(elf_section(b"not an elf at all", ".riscv.attributes"), None);
 }

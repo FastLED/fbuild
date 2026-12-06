@@ -1,4 +1,8 @@
 use super::*;
+use std::time::Duration;
+
+use fbuild_core::subprocess::run_command_blocking;
+
 use crate::esp32::mcu_config::get_mcu_config;
 
 fn test_linker(mcu: &str) -> Esp32Linker {
@@ -675,4 +679,121 @@ fn size_cache_from_older_classifier_is_ignored() {
     linker.save_size_cache(&elf, &stale.size_info);
     let fresh = linker.load_cached_size(&elf).unwrap();
     assert_eq!((fresh.total_flash, fresh.total_ram), (3, 5));
+}
+
+/// A linker wired to the host's real RISC-V toolchain, with the SDK link flags
+/// a framework would hand it.
+fn linker_with_real_gcc(mcu: &str, gcc: NormalizedPath, sdk_ld_flags: Vec<String>) -> Esp32Linker {
+    let config = get_mcu_config(mcu).unwrap();
+    Esp32Linker::new(
+        gcc,
+        NormalizedPath::new("/usr/bin/ar"),
+        NormalizedPath::new("/usr/bin/objcopy"),
+        NormalizedPath::new("/usr/bin/size"),
+        config,
+        sdk_ld_flags,
+        Vec::new(),
+        LinkerScripts::from_raw_flags(&[]),
+        BuildProfile::Release,
+        None,
+        "80m",
+        Some(3145728),
+        Some(327680),
+        None,
+        false,
+    )
+}
+
+fn run_tool(argv: &[String], purpose: &str) {
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let output = run_command_blocking(&refs, None, None, Some(Duration::from_secs(120)))
+        .unwrap_or_else(|error| panic!("{purpose} did not run: {error}"));
+    assert!(output.success(), "{purpose} failed: {}", output.stderr);
+}
+
+/// End-to-end gate for FastLED/fbuild#2264: what a C6 build links must be the
+/// chip's own soft-float libraries, so the linked ELF's own `Tag_RISCV_arch`
+/// names no F/D extension. The reporter's 14.x-era flags still select the
+/// default F/D multilib on a 15.x toolchain, which is the RED half.
+#[test]
+fn c6_link_merges_only_soft_float_libraries() {
+    let Some(gcc) = crate::esp32::riscv_multilib::cached_riscv_gcc() else {
+        eprintln!("skipped: no riscv32-esp-elf toolchain in the fbuild cache");
+        return;
+    };
+    let work = NormalizedPath::new(std::env::temp_dir()).join(format!(
+        "fbuild-c6-elf-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("t")
+    ));
+    std::fs::create_dir_all(work.as_path()).expect("scratch dir");
+    let source = work.join("soft_float.c");
+    std::fs::write(
+        source.as_path(),
+        "#include <math.h>\n\
+         float f(float x) { return sinf(x) + cosf(x * 0.5f); }\n\
+         void _start(void) { volatile float y = f(0.5f); (void)y; for (;;) {} }\n",
+    )
+    .unwrap();
+    let object = work.join("soft_float.o");
+    let compile_argv = vec![
+        gcc.to_string_lossy().to_string(),
+        "-march=rv32imac_zicsr_zifencei".to_string(),
+        "-mabi=ilp32".to_string(),
+        "-O2".to_string(),
+        "-c".to_string(),
+        source.to_string_lossy().to_string(),
+        "-o".to_string(),
+        object.to_string_lossy().to_string(),
+    ];
+    run_tool(&compile_argv, "object compile");
+
+    // The flags the reporter's framework supplies: the 14.x-era `-march`.
+    let reported = vec![
+        "-nostartfiles".to_string(),
+        "-march=rv32imac_zicsr_zifencei".to_string(),
+        "-fno-rtti".to_string(),
+    ];
+    let gated = linker_with_real_gcc("esp32c6", gcc.clone(), reported.clone()).linker_flags();
+
+    let mut linked = Vec::new();
+    for (name, flags) in [("raw", &reported), ("gated", &gated)] {
+        let elf = work.join(format!("{name}.elf"));
+        let mut argv = vec![gcc.to_string_lossy().to_string()];
+        argv.extend(flags.iter().cloned());
+        argv.extend([
+            "-o".to_string(),
+            elf.to_string_lossy().to_string(),
+            object.to_string_lossy().to_string(),
+            "-lm".to_string(),
+        ]);
+        run_tool(&argv, "link");
+        linked.push((name, elf));
+    }
+
+    let raw_arch =
+        crate::esp32::riscv_multilib::elf_riscv_arch(&linked[0].1).expect("raw ELF arch");
+    let gated_arch =
+        crate::esp32::riscv_multilib::elf_riscv_arch(&linked[1].1).expect("gated ELF arch");
+    let march = |flags: &[String]| -> Option<String> {
+        flags
+            .iter()
+            .find_map(|flag| flag.strip_prefix("-march=").map(str::to_string))
+    };
+    if march(&gated) == march(&reported) {
+        // A 14.x toolchain ships the plain `-march` as a real multilib, so the
+        // gate has nothing to correct and nothing can be distinguished here.
+        eprintln!("skipped: this toolchain already links a soft-float multilib ({raw_arch})");
+        let _ = std::fs::remove_dir_all(work.as_path());
+        return;
+    }
+    assert!(
+        raw_arch.contains("f2p2") && raw_arch.contains("d2p2"),
+        "the reporter's flags must select the default F/D libraries, got {raw_arch}"
+    );
+    assert!(
+        !gated_arch.contains("f2p2") && !gated_arch.contains("d2p2"),
+        "the gated link must carry no F/D extension, got {gated_arch}"
+    );
+    let _ = std::fs::remove_dir_all(work.as_path());
 }
