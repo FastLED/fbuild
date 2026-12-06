@@ -38,12 +38,14 @@ fn tempdir() -> Fixture {
         fs::ensure_private_directory(&path).unwrap();
         Fixture { path, temp: None }
     } else {
-        // macOS's per-user TMPDIR (/var/folders/...) exceeds the short-root
-        // budget; /private/tmp is short and, unlike /tmp, not a symlink.
+        // TMPDIR can exceed the short-root budget: macOS's per-user
+        // /var/folders/..., and self-hosted CI runners' deep `_work/_tmp`
+        // (forge-pool, FastLED/fbuild#2277). Use the short system root;
+        // macOS's /private/tmp is the real directory behind its /tmp symlink.
         let base = if fbuild_core::platform::host::is_macos() {
             NormalizedPath::new("/private/tmp")
         } else {
-            NormalizedPath::new(std::env::temp_dir())
+            NormalizedPath::new("/tmp")
         };
         let temp = tempfile::Builder::new()
             .prefix("p")
