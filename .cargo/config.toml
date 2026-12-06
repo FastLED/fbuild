@@ -12,3 +12,11 @@ git-fetch-with-cli = true
 # link, override per-invocation with `RUSTFLAGS="-C linker=link.exe"`.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
+
+# libtest runs each test on a spawned thread whose stack defaults to 2 MiB.
+# Building and validating the full `fbuild` clap tree needs more than that on
+# Windows (the 2.5.57 release dry runs overflowed in three separate CLI
+# parser tests), and `main` already runs on 8 MiB for the same reason. Give
+# test threads the same budget instead of patching tests one by one.
+[env]
+RUST_MIN_STACK = "8388608"
