@@ -2,17 +2,12 @@
  "$schema": "https://zackees.github.io/manifest.json/v1/manifest.schema.json",
  "kind": "Index",
  "schema_version": 1,
- "serial": 2,
+ "serial": 3,
  "mirrors": [
   {
    "id": "r2",
    "base_url": "https://fbuild.zachvorhies.com",
    "weight": 100
-  },
-  {
-   "id": "r2-dev",
-   "base_url": "https://pub-7c5c27ede6434441a4ba3cd065938e8c.r2.dev",
-   "weight": 75
   },
   {
    "id": "do-sfo3",
