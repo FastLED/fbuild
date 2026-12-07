@@ -30,6 +30,7 @@ mod compile_phases;
 pub mod disk_requirements;
 mod embed;
 mod embed_stage;
+mod esptool_generation_cache;
 mod fingerprint;
 mod framework_library_cache;
 mod framework_libs;
