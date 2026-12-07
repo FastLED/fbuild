@@ -327,3 +327,54 @@ What this does **not** fix: the rare esptool connect/sync tail (2 of 27 trials
 at 7.41/7.63 s against a 5.0-6.45 s band), which lives inside esptool's own
 handshake after fbuild has handed over the port. That half of FastLED/fbuild#2260
 is still open.
+
+### Recorded run 2026-12-07 (after #2282 and #2284)
+
+Same procedure, re-run on `origin/main` `aa72e99e` with release binaries built
+from that commit (`fbuild 2.5.57+git.aa72e99e0d5b`), ESP32-C6FH4 (4 MB) on
+`/dev/ttyACM1`, USB serial `8C:BF:EA:CF:87:B4`, committed fixture
+(`firmware.bin` 288,792 B; esptool reports the written image as 288,896 B),
+host load 2.3-2.7 on 16 cores. The purpose was to re-measure the deploy path
+after two merged changes — #2282 (the port selector walks only devices that
+expose a tty) and #2284 (`flash-id` hands its running stub to the write, which
+then attaches with `--before no-reset`) — and to leave a same-binary table
+behind.
+
+| case | env | exit | elapsed | notes |
+|---|---|---|---|---|
+| refusal | `esp32c6_8mb` | 1 | 1.49 s | names `board_upload.flash_size = 4MB`; nothing written |
+| deploy x12 | `esp32c6_4mb` | 0 | 4.70-5.23 s | every trial exactly 3x `Hash of data verified.`, no flash-size warning |
+
+Twelve consecutive trials of the same image on one daemon lifetime:
+
+| statistic | value |
+|---|---|
+| fastest / slowest | 4.70 s / 5.23 s |
+| median | 4.74 s |
+| trials under 5 s | 11 |
+| refusals (`esp32c6_8mb`) | 1.49 s, exit 1, nothing written |
+
+**The spread is smaller and the band is lower than the 2026-12-05 rows**
+(5.13-7.05 s, median 6.91 s) — but that is a different binary on a different
+host state, so read it as history, not as a regression baseline. What the
+esptool phases do show is that the ~1.8 s intermittent connect/settle tail
+recorded in December is gone in this 12-trial set: across all twelve logs the
+bootloader write is 0.3-0.4 s (443.7-461.1 kbit/s), `partitions.bin` 0.0 s,
+and `firmware.bin` a flat 2.2 s (1,041.3-1,045.2 kbit/s), so ~2.5 s is flash
+write and the remaining ~2.2-2.7 s is attach/stub/verify. The intermittent
+tail #2260 tracked was a rare outlier (2 of 27 trials on 2026-12-06), so a
+12-trial set without it is expected, not proof it cannot recur.
+
+Every one of the twelve deploy logs carries the handover lines, i.e. #2284 is
+exercised on real hardware, not only in unit tests:
+
+```
+NOTE: Pre-connection option "no-reset" was selected. Connection may fail if
+the chip is not in bootloader or flasher stub mode.
+Stub flasher is already running. No upload is necessary.
+```
+
+Boot proof after `fbuild reset -p "ser=8C:BF:EA:CF:87:B4"`:
+`fbuild-boot-proof up` then 7 `fbuild-boot-proof tick` lines inside the 6 s
+read window, and the port did not renumber across the twelve flashes
+(`/dev/ttyACM1` before and after).
