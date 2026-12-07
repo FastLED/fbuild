@@ -260,6 +260,8 @@ Practical consequences:
 
 - Compare medians, and pass the **explicit** port path when you need a
   stable number; `-p ser=` is the convenient form, not the quiet one.
+  (Superseded on current `main`: see "Post-merge re-verification" below —
+  the selector now costs ~0.01 s more than an explicit path, not ~2.5 s.)
 - A slow single trial is a connect/reset outlier: the flash never moved, so
   it is not the diff, not the image and not the daemon.
 
@@ -378,3 +380,29 @@ Boot proof after `fbuild reset -p "ser=8C:BF:EA:CF:87:B4"`:
 `fbuild-boot-proof up` then 7 `fbuild-boot-proof tick` lines inside the 6 s
 read window, and the port did not renumber across the twelve flashes
 (`/dev/ttyACM1` before and after).
+
+### Post-merge re-verification of the `-p ser=` settle (2026-12-07)
+
+The settle fix was re-checked on `origin/main` `988166a8` with release
+binaries built from that commit, after the follow-up deploy-path changes
+landed (whole-tree sysfs scope #2283, probe handover #2284, test-module
+move #2287). Board and host are the same as the runs above: ESP32-C6 FH4
+(4 MB), USB serial `8C:BF:EA:CF:87:B4`, `/dev/ttyACM1`, host 1-min load
+5.1-6.4/16. Nothing is flashed in this probe — `fbuild reset` only.
+
+| target | spacing | trials | slow (>1 s) | range | median |
+|---|---|---|---|---|---|
+| `-p ser=8C:BF:…` (selector) | 0.3 s | 35 | 0 | 0.17-0.38 s | 0.17 s |
+| `-p /dev/ttyACM1` (explicit) | 0.3 s | 16 | 0 | 0.16-0.16 s | 0.16 s |
+
+Every trial printed `device reset successful` and exited 0. The 0.38 s value
+is the first call of the series (cold process); trials 2-35 were a flat
+0.17 s. **The ~2.5 s tight-spacing settle does not reproduce** at the
+spacing that reproduced it 12/12 on 2026-12-05, and the selector now costs
+~0.01 s over an explicit path — so pass `-p ser=` freely; the earlier
+"quiet form" advice applies only to binaries from before #2282.
+
+Run this from a directory that has a `platformio.ini` (the committed
+fixture in this directory does): from a bare directory `fbuild reset` exits 1 with
+`config error: failed to read ./platformio.ini`, which is a 0.01 s
+non-measurement, not a reset latency.
