@@ -150,6 +150,28 @@ Every row reported `hit=yes` and both runs exited 0 under
 headroom at the load above. No resolver regression against 2026-11-01 or
 2026-11-11 (cold is measurably faster, warm overlaps both captures).
 
+Captured 2026-12-07 on the same NixOS / 16-core host at fbuild `origin/main`
+`c5dbfcd3` (post-#2284 no-reset deploy handover) against FastLED `master`
+`9c1a4aff28`, three consecutive runs of the `--max-warm-ms 50` command above
+at host 1-min load 1.2 (run 1) and 2.8 (runs 2-3) — the lowest-load capture of
+this matrix so far, i.e. closest to the resolver's own floor:
+
+| example       | cold (ms) | warm (ms) | speedup |
+|---------------|----------:|----------:|--------:|
+| Blink         |  83-107   |  34.0-36.7 | 2.3-3.1x |
+| Pacifica      |  80-85    |  34.6-38.7 | 2.2-2.4x |
+| Animartrix    |  87-93    |  39.2-40.4 | 2.2-2.4x |
+| Audio         |  79-82    |  34.0-34.5 | 2.3-2.4x |
+| BlurBenchmark |  80-82    |  34.2-35.5 | 2.3x  |
+| Chromancer    |  78-85    |  34.4-35.6 | 2.2-2.4x |
+
+Every row reported `hit=yes` and all three runs exited 0 under
+`--max-warm-ms 50`, so warm 34.0-40.4 ms clears AC#5 with ~1.2-1.5x headroom
+even on an idle host — the gate's tightest margin is the resolver's own cost,
+not host load. No resolver regression against 2026-11-01 / 2026-11-11 /
+2026-12-05 (the cold spread here is the same 78-107 ms band, warm overlaps
+all three captures).
+
 ## Curated example set
 
 The harness intentionally runs a small representative subset rather than
