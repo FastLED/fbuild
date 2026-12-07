@@ -236,7 +236,14 @@ pub(super) fn speaks_v5_cli(esptool: &Path) -> bool {
 
 /// Ask the resolved esptool which CLI it speaks, bounded so a wedged binary
 /// cannot stall a deploy.
-async fn probe_esptool_generation(esptool: &Path) -> Option<EsptoolGeneration> {
+///
+/// The answer is memoized per binary stamp (`esptool_generation_cache`): a
+/// deploy resolves its esptool on every request and the spawn is ~0.18 s of a
+/// ~4.8 s deploy, while the verdict only changes when the binary does.
+pub(super) async fn probe_esptool_generation(esptool: &Path) -> Option<EsptoolGeneration> {
+    if let Some(generation) = super::esptool_generation_cache::get(esptool) {
+        return Some(generation);
+    }
     let bin = esptool.to_string_lossy().to_string();
     match fbuild_core::subprocess::run_command(
         &[&bin, "version"],
@@ -246,8 +253,14 @@ async fn probe_esptool_generation(esptool: &Path) -> Option<EsptoolGeneration> {
     )
     .await
     {
-        Ok(output) => esptool_generation_from_version(&output.stdout)
-            .or_else(|| esptool_generation_from_version(&output.stderr)),
+        Ok(output) => {
+            let generation = esptool_generation_from_version(&output.stdout)
+                .or_else(|| esptool_generation_from_version(&output.stderr));
+            if let Some(generation) = generation {
+                super::esptool_generation_cache::remember(esptool, generation);
+            }
+            generation
+        }
         Err(error) => {
             tracing::info!(
                 "could not probe esptool {} ({error}); falling back to its file name",
