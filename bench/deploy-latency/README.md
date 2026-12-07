@@ -494,6 +494,30 @@ count: `strace -f` on the daemon **and** its `__fbuild-spawn-helper` counts 3
 `esptool` execve per deploy on the old binary (`version`, `flash-id`,
 `write-flash`) and 2 on the memoized one (`flash-id`, `write-flash`).
 
+#### Post-merge re-verification on `5077d90f` (2026-12-07)
+
+The table above compares the branch against `8479db8c`. After #2295 merged,
+the same fixture was re-measured on the merged commit itself: `origin/main`
+`5077d90f`, release binaries from that tree (`fbuild 2.5.57+git.5077d90f00ab`),
+one daemon primed twice, then 20 trials, host 1-min load 5.3-9.4 on 16 cores
+(a release build of those binaries landed just before, so this host is busier
+than the 2.3-3.5 of the table above — compare medians only within a run):
+
+| trials | min | median | max | stdev | failures |
+|---|---|---|---|---|---|
+| 20 | 4.683 | 4.725 | 4.769 | 0.024 | 0 |
+
+All 20 trials exited 0 with 3x `Hash of data verified.` The first deploy after
+the daemon starts was 5.46 s — it still pays the one-time `version` probe, so
+prime before timing. `strace -f` on the daemon plus its
+`__fbuild-spawn-helper` over 2 deploys counted **4 `esptool.py` execve = 2 per
+deploy** (`flash-id`, `write-flash`): the third child is gone on the merged
+tree, not only on the branch. The +39 ms over the branch arm is the host-load
+difference (stdev 24 ms here vs 13 ms there), not a regression — the spawn
+count is the load-independent evidence. Refusal case `esp32c6_8mb`: exit 1 in
+1.45 s, naming `board_upload.flash_size = 4MB`, nothing written. Boot proof
+after a matching deploy: `fbuild-boot-proof up` plus 7 ticks in a 6 s read.
+
 Reproduce the timing series (from this directory, binary built as above):
 
 ```bash
