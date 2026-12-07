@@ -94,7 +94,7 @@ def has_pull_request_trigger(on_block: object) -> bool:
     return on_block in ("pull_request", "pull_request_target")
 
 
-def check_file(path: Path) -> list[str]:
+def check_file(path: Path, workflows: Path = WORKFLOWS) -> list[str]:
     """Return a list of problems with one workflow file (empty == OK)."""
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict):
@@ -104,6 +104,7 @@ def check_file(path: Path) -> list[str]:
     problems = check_pull_request_rules(path, doc, on_block)
     problems.extend(check_schedule_rules(path, doc, on_block))
     problems.extend(check_pages_rules(path, doc))
+    problems.extend(check_multi_call_rules(path, doc, workflows))
     return problems
 
 
@@ -209,6 +210,79 @@ def job_deploys_pages(job: object) -> bool:
         and str(step.get("uses", "")).startswith(DEPLOY_ACTION_PREFIX)
         for step in steps
     )
+
+
+CALLED_WORKFLOW_PREFIX = "./.github/workflows/"
+
+
+def called_workflow(job: object) -> str | None:
+    """The reusable workflow a job calls, or None for an ordinary job."""
+    if not isinstance(job, dict):
+        return None
+    uses = job.get("uses")
+    if not isinstance(uses, str) or not uses.startswith(CALLED_WORKFLOW_PREFIX):
+        return None
+    return Path(uses).name
+
+
+def check_multi_call_rules(
+    path: Path, doc: dict, workflows: Path = WORKFLOWS
+) -> list[str]:
+    """Two calls to one reusable workflow must not share its concurrency group.
+
+    Inside a called workflow the `github` context is the CALLER's, so a group
+    keyed on `github.run_id` evaluates to the SAME string for every call made by
+    one run. `ci-minimal.yml` calls `check-ubuntu.yml` twice on a push (the
+    `linux` lane with `glibc_floor: false` and the `glibc 2.17 floor` lane with
+    `true`), so one group serialised the two lanes: whichever entered first held
+    the group for its whole `Check`, and the other lane's jobs sat `pending`
+    with no runner labels until it finished. Measured on push run 47753998426
+    (2026-12-07): the glibc lane ran 05:08-06:27Z and the linux lane started at
+    06:27:20Z -- 79 minutes of a required run blocked behind a lane that uses a
+    different runner. A callee with no `concurrency:` block cannot collide, and
+    a group that names one of its `inputs.` gives each lane its own slot.
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+
+    calls: dict[str, list[object]] = {}
+    for job in jobs.values():
+        name = called_workflow(job)
+        if name is None:
+            continue
+        calls.setdefault(name, []).append(job)
+
+    problems: list[str] = []
+    for name, entries in sorted(calls.items()):
+        if len(entries) < 2:
+            continue
+        requested = {
+            repr(sorted((entry.get("with") or {}).items()))
+            for entry in entries
+            if isinstance(entry, dict)
+        }
+        if len(requested) < 2:
+            continue
+        callee = workflows / name
+        if not callee.exists():
+            continue
+        callee_doc = yaml.safe_load(callee.read_text(encoding="utf-8"))
+        if not isinstance(callee_doc, dict) or callee_doc.get("concurrency") is None:
+            continue
+        conc = callee_doc["concurrency"]
+        group = str(conc.get("group", "")) if isinstance(conc, dict) else ""
+        if "inputs." in group:
+            continue
+        problems.append(
+            f"{path.name}: calls {name} {len(entries)} times with different "
+            f"`with:` values, but {name}'s concurrency group {group!r} names no "
+            f"`inputs.` -- inside a called workflow the `github` context is the "
+            f"caller's, so every call from one run shares that group and the "
+            f"lanes serialise (jobs sit `pending` with no runner labels). Add "
+            f"the discriminating input to the group"
+        )
+    return problems
 
 
 def check_pages_rules(path: Path, doc: dict) -> list[str]:

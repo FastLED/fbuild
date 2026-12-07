@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import yaml
+
 from ci import check_workflow_concurrency as guard
 
 CANONICAL = (
@@ -150,6 +152,65 @@ class WorkflowConcurrencyTests(unittest.TestCase):
         self.assertGreater(len(boards), 50)
         for path in boards:
             self.assertEqual(guard.check_file(path), [], path.name)
+
+
+CALLER = (
+    "on:\n  push:\n    branches: [main]\n"
+    "jobs:\n"
+    "  default_lane:\n"
+    "    uses: ./.github/workflows/laned.yml\n"
+    "    with:\n"
+    "      lane: false\n"
+    "  floor_lane:\n"
+    "    if: github.event_name == 'push'\n"
+    "    uses: ./.github/workflows/laned.yml\n"
+    "    with:\n"
+    "      lane: true\n"
+)
+
+
+def laned_workflow(group: str | None) -> str:
+    """A reusable workflow that may or may not declare a concurrency group."""
+    block = (
+        ""
+        if group is None
+        else f"concurrency:\n  group: {group}\n  cancel-in-progress: false\n"
+    )
+    return (
+        "on:\n  workflow_call:\n    inputs:\n      lane:\n        type: boolean\n"
+        + block
+        + "jobs:\n  check:\n    runs-on: ubuntu-24.04\n    steps: []\n"
+    )
+
+
+class MultiCallConcurrencyTests(unittest.TestCase):
+    """One run's two calls to the same reusable workflow share `github.run_id`.
+
+    ci-minimal calls check-ubuntu.yml twice on a push (glibc_floor false/true);
+    with one group the second lane's jobs sat `pending` with no runner labels
+    until the first lane finished -- 79 min on push run 47753998426 (2026-12-07).
+    """
+
+    def check(self, group: str | None) -> list[str]:
+        with TemporaryDirectory() as tmp:
+            write(tmp, "laned.yml", laned_workflow(group))
+            caller = write(tmp, "caller.yml", CALLER)
+            return guard.check_multi_call_rules(
+                caller, yaml.safe_load(CALLER), Path(tmp)
+            )
+
+    def test_shared_group_is_rejected(self) -> None:
+        problems = self.check("laned-${{ github.run_id }}")
+
+        self.assertTrue(any("names no `inputs.`" in p for p in problems), problems)
+
+    def test_lane_keyed_group_is_accepted(self) -> None:
+        self.assertEqual(
+            self.check("laned-${{ inputs.lane }}-${{ github.run_id }}"), []
+        )
+
+    def test_callee_without_a_group_is_accepted(self) -> None:
+        self.assertEqual(self.check(None), [])
 
 
 def deploy_workflow(job_extra: str) -> str:

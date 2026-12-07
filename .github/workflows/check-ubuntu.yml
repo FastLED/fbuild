@@ -31,8 +31,20 @@ on:
 # supersedes the in-flight run instead of queueing behind it. Non-PR
 # events key on run_id so each gets its own group -- a shared group keeps
 # only ONE pending run, which would silently drop queued main SHAs.
+#
+# The `glibc_floor` input is part of the key because ci-minimal calls this
+# workflow TWICE in one run (the `linux` lane with glibc_floor: false and the
+# `glibc 2.17 floor` lane with true). Inside a called workflow the `github`
+# context is the CALLER's, so `github.run_id` is identical for both calls and
+# one group made the two lanes serialize: whichever lane entered first held the
+# group for its whole `Check`, and the other lane's jobs sat `pending` with no
+# runner labels until it finished. Measured on push run 47753998426 (2026-12-07):
+# the glibc lane ran 05:08-06:27Z and the linux lane started 06:27:20Z -- 79
+# minutes of a required run spent blocked behind a lane it does not share a
+# runner with. Keying by lane keeps the PR auto-cancel and the per-run slot for
+# non-PR events while letting the two lanes run concurrently.
 concurrency:
-  group: check-ubuntu.yml-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: check-ubuntu.yml-${{ inputs.glibc_floor }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
