@@ -406,3 +406,78 @@ Run this from a directory that has a `platformio.ini` (the committed
 fixture in this directory does): from a bare directory `fbuild reset` exits 1 with
 `config error: failed to read ./platformio.ini`, which is a 0.01 s
 non-measurement, not a reset latency.
+
+### Where a deploy's ~4.8 s goes (2026-12-07)
+
+The sections above prove *where the spread does not live*. This one is the
+complement: the **budget** of a deploy on current `main`, measured by tracing
+the daemon's own children rather than by reading esptool's printed phase
+costs.
+
+`origin/main` `2762050f`, release binaries built from that commit
+(`fbuild 2.5.57+git.2762050ffc2d`), ESP32-C6FH4 (4 MB) on `/dev/ttyACM1`,
+USB serial `8C:BF:EA:CF:87:B4`, committed fixture (`firmware.bin` 288,792 B),
+host 1-min load 1.5-6.8 on 16 cores, one daemon lifetime across all trials.
+
+**1. The band is unimodal.** Seventy consecutive `fbuild deploy -e esp32c6_4mb
+-p "ser=8C:BF:EA:CF:87:B4"` trials (30 + 40, same daemon, nothing else
+changed):
+
+| statistic | value |
+|---|---|
+| trials / exit 0 / `Hash of data verified.` | 70 / 70 / 70 (3x each) |
+| fastest / median / slowest | 4.72 s / 4.76 s / 5.40 s |
+| mean / stdev / p90 | 4.82 s / 0.15 s / 5.15 s |
+| trials in 4.6-5.0 s / 5.0-5.5 s / >= 5.5 s | 62 / 8 / 0 |
+| trials more than 1 s over the median | 0 |
+
+There is no second mode: no trial crossed 5.5 s, so the ~1.8-2.5 s
+connect/settle tail this file tracked in December did not recur here. (That
+tail was rare by construction - 2 of 27 trials on 2026-12-06 - so a clean
+70-trial set is strong evidence, not proof it cannot recur; keep recording
+the trial count with any claim about it.)
+
+**2. Each step of the budget, from the daemon's side.** `strace -f -T -tt`
+attached to `fbuild-daemon` **and** its `__fbuild-spawn-helper`, tracing
+`execve`/`wait4` only, across 8 deploys. Each deploy spawns exactly three
+esptool processes; their child lifetimes are flat to a few centiseconds:
+
+| step | what it is | trials | min-median-max |
+|---|---|---|---|
+| `<esptool> version` | CLI-generation probe (`probe_esptool_generation`) | 8 | 0.17-0.18-0.18 s |
+| `<esptool> flash-id` | flash-size preflight from #1993, `--after no-reset` | 8 | 0.61-0.62-0.63 s |
+| `<esptool> write-flash` | the write, attaching `--before no-reset` (#2284) | 8 | 3.55-3.56-3.58 s |
+| **all three esptool children** | | 8 | **4.34-4.36-4.37 s** |
+| CLI + daemon + artifact IO | wall minus the three children | 8 | ~0.78 s (traced wall 5.13-5.16 s) |
+
+Read the last row with care: strace itself costs ~0.38 s per deploy here
+(untraced median 4.76 s vs traced 5.15 s), so the non-esptool part of a
+normal deploy is ~0.4 s, and the traced run does **not** say the CLI got
+slower.
+
+Inside `write-flash`'s 3.56 s, esptool's own printed costs account for 2.6 s
+(bootloader 0.4 s, `partitions.bin` 0.0 s, `firmware.bin` 2.2 s at
+1,030-1,039 kbit/s), so ~0.96 s is connect/sync + the baud change + flash-size
+configuration + the read-back verify + the closing hard reset. Nothing in the
+budget is a multi-second mystery any more.
+
+**3. A measured, unfixed cost: the `version` probe runs per deploy.** 0.18 s of
+every deploy (3.8% of the median) is a fresh `esptool version` subprocess
+whose only job is to pick the v4-vs-v5 flag spelling
+(`crates/fbuild-build-esp/src/esp32/orchestrator/packages.rs`,
+`probe_esptool_generation`). The answer is immutable for a given binary, so it
+is memoizable by (path, mtime, len); that is left as a future change because a
+process-wide memo needs a staleness key and a spawned-fixture wiring test, and
+0.18 s did not justify either yet. Recorded here so the next reader does not
+have to re-derive it.
+
+Reproduce the timing series (from this directory, binary built as above):
+
+```bash
+for i in $(seq 70); do
+  /usr/bin/time -f "trial$i elapsed=%e" $F deploy -e esp32c6_4mb -p "ser=<usb-serial>"
+done
+```
+
+`/usr/bin/time` prints the exit status inside the same line on a failure, so
+grep it out before trusting a number (`2>&1 | grep elapsed`).
