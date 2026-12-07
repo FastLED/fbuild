@@ -461,15 +461,38 @@ Inside `write-flash`'s 3.56 s, esptool's own printed costs account for 2.6 s
 configuration + the read-back verify + the closing hard reset. Nothing in the
 budget is a multi-second mystery any more.
 
-**3. A measured, unfixed cost: the `version` probe runs per deploy.** 0.18 s of
-every deploy (3.8% of the median) is a fresh `esptool version` subprocess
+**3. The `version` probe ran per deploy (now memoized).** 0.18 s of every
+deploy (3.8% of the median) used to be a fresh `esptool version` subprocess
 whose only job is to pick the v4-vs-v5 flag spelling
 (`crates/fbuild-build-esp/src/esp32/orchestrator/packages.rs`,
-`probe_esptool_generation`). The answer is immutable for a given binary, so it
-is memoizable by (path, mtime, len); that is left as a future change because a
-process-wide memo needs a staleness key and a spawned-fixture wiring test, and
-0.18 s did not justify either yet. Recorded here so the next reader does not
-have to re-derive it.
+`probe_esptool_generation`). The answer only changes when the binary does, and
+it is the **daemon** that resolves the deploy esptool (the CLI spawns no
+`esptool` child at all — tracing the CLI alone shows one `execve`, its own), so
+the verdict is now memoized in
+`crates/fbuild-build-esp/src/esp32/orchestrator/esptool_generation_cache.rs`
+against a `(path, mtime, length)` stamp: an upgraded or rebuilt esptool is
+probed again, and a failed probe is never memoized (a transient spawn failure
+cannot pin the v4 fallback for the daemon's life).
+
+Measured on `origin/main` `8479db8c` (old) vs the memoized branch, release
+binaries both, ESP32-C6FH4 (4 MB) on `/dev/ttyACM1`, host 1-min load 2.3-3.5
+on 16 cores. The two binaries cannot share a daemon (the CLI adopts a running
+daemon and only warns about the checkout mismatch), so each arm got its own
+daemon — started, primed twice, then 20 trials — and the daemon was stopped
+between blocks so no trial ran against the other arm's daemon:
+
+| arm | trials | min | median | max | stdev | failures |
+|---|---|---|---|---|---|---|
+| `8479db8c` (probe per deploy) | 20 | 4.75 | 4.787 | 5.24 | 0.137 | 0 |
+| memoized | 20 | 4.67 | 4.686 | 4.72 | 0.013 | 0 |
+
+All 40 trials exited 0 with 3x `Hash of data verified.` The saving is the
+probe's own cost minus noise: -0.101 s of the median (-2.1%), and the memoized
+arm is far tighter (stdev 0.013 s vs 0.137 s) because a Python interpreter
+start is no longer in the flash path. The mechanism is visible in the spawn
+count: `strace -f` on the daemon **and** its `__fbuild-spawn-helper` counts 3
+`esptool` execve per deploy on the old binary (`version`, `flash-id`,
+`write-flash`) and 2 on the memoized one (`flash-id`, `write-flash`).
 
 Reproduce the timing series (from this directory, binary built as above):
 
