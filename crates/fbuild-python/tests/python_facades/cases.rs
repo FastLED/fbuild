@@ -2,6 +2,17 @@ use super::*;
 /// AT-P1: Python thread A blocked in `read_lines(timeout=10)`, thread B
 /// calls `write` x10 — no exception, each `write` returns its byte count
 /// quickly, and A receives all the echoes. Regression guard for #1431.
+///
+/// The invariant is "a write never waits behind the read", not "a write is
+/// faster than 50 ms on any host": a write that serialised behind
+/// `read_lines(timeout=10)` would take up to the read's full timeout. So the
+/// bound is 1 s — an order of magnitude under the timeout, and enough to
+/// absorb a loaded CI host — while a steady-state check (median < 50 ms) keeps
+/// the tight signal. The first write of a fresh process is excluded from the
+/// timing by a warm-up: it carries one-time costs (pyo3 conversion, session
+/// lock, first daemon round trip) that measured 117 ms on a loaded pool runner
+/// and reddened main's required `CI summary` (2026-12-07) without any write
+/// ever being blocked by the read.
 #[test]
 #[ignore = "embeds CPython; run by the python-facade CI job"]
 fn at_p1_write_during_long_read_from_python_threads() {
@@ -20,6 +31,17 @@ from _native import SerialMonitor
 mon = SerialMonitor(port="TEST_PORT", baud_rate=115200)
 mon.__enter__()
 try:
+    # Warm the write path before any timing: the first write of a fresh
+    # process pays one-time costs (pyo3 conversion, session lock, first daemon
+    # round trip) that have nothing to do with the reader thread. Drain its
+    # echo so the reader below still sees exactly the ten timed writes.
+    assert mon.write("warmup") > 0
+    drained = []
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not any("warmup" in line for line in drained):
+        drained.extend(mon.read_lines(timeout=0.5))
+    assert any("warmup" in line for line in drained), f"warm-up echo never arrived: {drained}"
+
     results = []
     def reader():
         results.append(mon.read_lines(timeout=10.0))
@@ -34,7 +56,12 @@ try:
         n = mon.write(f"m{i}")
         write_times.append(time.monotonic() - start)
         assert isinstance(n, int) and n > 0, f"write() must return a positive byte count, got {n}"
-    assert all(t < 0.05 for t in write_times), f"a write waited behind read_lines: {write_times}"
+    ordered = sorted(write_times)
+    assert ordered[-1] < 1.0, (
+        "a write waited behind read_lines (a serialised write would take up to "
+        f"the read's 10 s timeout): {write_times}"
+    )
+    assert ordered[len(ordered) // 2] < 0.05, f"write steady state is slow: {write_times}"
 
     # read_lines() returns as soon as anything is queued (may be a partial
     # batch), so keep reading until all 10 echoes are collected.
