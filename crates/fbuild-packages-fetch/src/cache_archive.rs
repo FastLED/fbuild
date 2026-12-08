@@ -39,6 +39,12 @@ const MANIFEST_ENTRY: &str = "FBUILD_CACHE_MANIFEST.pb";
 /// Bumped whenever the archive layout changes incompatibly.
 const FORMAT_VERSION: u32 = 1;
 
+/// Normalized tar mode for regular non-executable files and the manifest.
+const FILE_MODE_DEFAULT: u32 = 0o644;
+
+/// Normalized tar mode for Unix executable files (any `0o111` bit set).
+const FILE_MODE_EXECUTABLE: u32 = 0o755;
+
 /// Default zstd level. Matches setup-soldr's measured sweet spot: ~9 is a good
 /// ratio/speed tradeoff for GHA cache payloads (19 is far slower for marginal
 /// gains). Range 1..=22.
@@ -319,6 +325,30 @@ fn resolve_selection(sel: &SliceSelection, exclude: &[String]) -> Result<Vec<&'s
     Ok(names.into_iter().filter_map(find_slice).collect())
 }
 
+struct ArchiveEntry {
+    path: String,
+    bytes: Vec<u8>,
+    mode: u32,
+}
+
+/// Normalized deterministic tar mode for a source file on disk.
+///
+/// On Unix, any execute bit (`0o111`) maps to `0o755` and all other regular
+/// files map to `0o644` so archives remain reproducible across host umasks.
+/// On non-Unix hosts every regular file records `0o644`.
+fn archive_file_mode(path: &Path) -> Result<u32> {
+    if !fbuild_core::platform::host::is_unix() {
+        return Ok(FILE_MODE_DEFAULT);
+    }
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| FbuildError::PackageError(format!("metadata {}: {e}", path.display())))?;
+    Ok(if fbuild_core::platform::fs::is_executable(&metadata) {
+        FILE_MODE_EXECUTABLE
+    } else {
+        FILE_MODE_DEFAULT
+    })
+}
+
 /// Write a `.tar.zst` snapshot of the selected cache slices. Returns the
 /// manifest that was written (also embedded in the archive).
 pub fn save(
@@ -337,17 +367,20 @@ pub fn save(
         fbuild_version: env!("CARGO_PKG_VERSION").to_string(),
         slices: Vec::new(),
     };
-    // (archive_path, bytes) pairs to write, in deterministic order.
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    // Entries to write in deterministic order.
+    let mut entries: Vec<ArchiveEntry> = Vec::new();
     for slice in &slices {
         let files = slice_files(slice, cache_dir)?;
         let mut loaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(files.len());
+        let mut modes: Vec<u32> = Vec::with_capacity(files.len());
         let mut byte_count = 0u64;
         for (rel, abs) in &files {
             let bytes = std::fs::read(abs)
                 .map_err(|e| FbuildError::PackageError(format!("read {}: {e}", abs.display())))?;
+            let mode = archive_file_mode(abs)?;
             byte_count += bytes.len() as u64;
             loaded.push((rel.clone(), bytes));
+            modes.push(mode);
         }
         manifest.slices.push(SliceInfo {
             name: slice.name.to_string(),
@@ -355,8 +388,12 @@ pub fn save(
             byte_count,
             content_hash: hash_slice(&loaded),
         });
-        for (rel, bytes) in loaded {
-            entries.push((archive_path(slice.name, &rel, slice.is_file), bytes));
+        for ((rel, bytes), mode) in loaded.into_iter().zip(modes) {
+            entries.push(ArchiveEntry {
+                path: archive_path(slice.name, &rel, slice.is_file),
+                bytes,
+                mode,
+            });
         }
     }
 
@@ -374,19 +411,24 @@ pub fn save(
 
     // Manifest first.
     let manifest_bytes = manifest.encode_to_vec();
-    append_bytes(&mut tar, MANIFEST_ENTRY, &manifest_bytes)?;
-    for (path, bytes) in &entries {
-        append_bytes(&mut tar, path, bytes)?;
+    append_bytes(&mut tar, MANIFEST_ENTRY, &manifest_bytes, FILE_MODE_DEFAULT)?;
+    for entry in &entries {
+        append_bytes(&mut tar, &entry.path, &entry.bytes, entry.mode)?;
     }
     tar.finish()
         .map_err(|e| FbuildError::PackageError(format!("tar finish: {e}")))?;
     Ok(manifest)
 }
 
-fn append_bytes<W: Write>(tar: &mut tar::Builder<W>, path: &str, bytes: &[u8]) -> Result<()> {
+fn append_bytes<W: Write>(
+    tar: &mut tar::Builder<W>,
+    path: &str,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<()> {
     let mut header = tar::Header::new_gnu();
     header.set_size(bytes.len() as u64);
-    header.set_mode(0o644);
+    header.set_mode(mode);
     header.set_cksum();
     tar.append_data(&mut header, path, bytes)
         .map_err(|e| FbuildError::PackageError(format!("tar append {path}: {e}")))
@@ -594,12 +636,17 @@ pub fn restore(archive: &Path, cache_dir: &Path) -> Result<CacheManifest> {
                 FbuildError::PackageError(format!("mkdir {}: {e}", parent.display()))
             })?;
         }
+        let executable = entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
         let mut bytes = Vec::new();
         entry
             .read_to_end(&mut bytes)
             .map_err(|e| FbuildError::PackageError(format!("read {path}: {e}")))?;
         std::fs::write(&dest, &bytes)
             .map_err(|e| FbuildError::PackageError(format!("write {}: {e}", dest.display())))?;
+        if executable {
+            fbuild_core::platform::fs::set_executable(&dest)
+                .map_err(|e| FbuildError::PackageError(format!("chmod {}: {e}", dest.display())))?;
+        }
     }
     Ok(manifest)
 }
