@@ -19,11 +19,13 @@
 //!
 //! - **Cold**: open a fresh `FileKvStore`, call `resolve_cached(...)`. Wall-clock
 //!   includes scanner walk, LDF reconciliation, and cache write.
-//! - **Warm**: call `resolve_cached(...)` again against the same `FileKvStore`.
-//!   Wall-clock includes cache-key compute (sorted seed/header hashing —
-//!   bounded by `cache_key` itself) and bincode decode of the cached
-//!   `Selection`. Asserts `from_cache = true` so silent re-misses surface
-//!   immediately.
+//! - **Warm**: call `resolve_cached(...)` again against the same `FileKvStore`,
+//!   `--warm-samples` times (default 5). Wall-clock includes cache-key compute
+//!   (sorted seed/header hashing — bounded by `cache_key` itself) and bincode
+//!   decode of the cached `Selection`. Every call asserts `from_cache = true`
+//!   so silent re-misses surface immediately. The row reports the MEDIAN of
+//!   the samples plus their spread; see `warm_sample.rs` for why a single
+//!   sample makes the AC#5 gate host-noise sensitive.
 //!
 //! The framework library set is a synthetic Teensyduino-style stub built
 //! via `MiniFramework`. The bench measures resolver throughput, not
@@ -33,15 +35,18 @@
 //! ## CLI
 //!
 //! ```text
-//! bench-fastled-examples [--json <path>] [--max-warm-ms <f64>]
+//! bench-fastled-examples [--json <path>] [--max-warm-ms <f64>] [--warm-samples <n>]
 //! ```
 //!
 //! `--json <path>` writes a structured report alongside the stdout table
 //! for diffing in PR comments.
 //!
-//! `--max-warm-ms <f64>` enforces AC#5: each example whose warm timing
+//! `--max-warm-ms <f64>` enforces AC#5: each example whose median warm timing
 //! exceeds the threshold causes the binary to exit 1 after the table is
-//! printed. Wired in CI at 50 ms; measured warm timings are ~11 ms on the
+//! printed.
+//!
+//! `--warm-samples <n>` sets how many warm calls make up that median
+//! (default 5). Refused at 0: a gate needs at least one sample. Wired in CI at 50 ms; measured warm timings are ~11 ms on the
 //! 2026-05 Windows capture and 31-41 ms on a 16-core Linux host (2026-11-01),
 //! so the headroom is 1.2-4.5x, not 25x — see `README.md`.
 //!
@@ -56,6 +61,12 @@ use fbuild_library_select::cache::{CacheKeyInputs, FileKvStore, resolve_cached};
 use fbuild_packages::library::FrameworkLibrary;
 use fbuild_packages::library::framework_library::discover_framework_libraries;
 use fbuild_test_support::MiniFramework;
+
+mod warm_sample;
+
+#[cfg(test)]
+#[path = "warm_sample_tests.rs"]
+mod warm_sample_tests;
 
 /// Curated subset that spans the simple/complex spectrum without dragging
 /// in every one of the ~80 FastLED examples. Bench iteration time at six
@@ -78,7 +89,11 @@ const FRAMEWORK_LIBS: &[&str] = &["SPI", "Wire", "EEPROM", "OctoWS2811", "Audio"
 struct Row {
     example: String,
     cold_ms: f64,
+    /// Median of the `warm_samples` warm calls — the gated number.
     warm_ms: f64,
+    warm_min_ms: f64,
+    warm_max_ms: f64,
+    warm_samples: usize,
     selected: Vec<String>,
     hit: bool,
 }
@@ -94,6 +109,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let json_out = parse_path_flag(&args, "--json");
     let max_warm_ms = parse_f64_flag(&args, "--max-warm-ms")?;
+    let warm_samples = warm_sample::parse_warm_samples(&args)?;
 
     let fastled_dir = resolve_fastled_dir()?;
     let fastled_src = fastled_dir.join("src");
@@ -117,12 +133,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("- FastLED: `{}`", fastled_dir.display());
     println!("- Framework lib set: {} synthetic libs", libraries.len());
     match max_warm_ms {
-        Some(t) => println!("- Warm threshold: {t:.2} ms"),
-        None => println!("- Warm threshold: none"),
+        Some(t) => println!("- Warm threshold: {t:.2} ms (median of {warm_samples} warm calls)"),
+        None => println!("- Warm threshold: none (median of {warm_samples} warm calls)"),
     }
     println!();
-    println!("| example | cold (ms) | warm (ms) | speedup | selected | hit |");
-    println!("|---|---:|---:|---:|---:|---|");
+    println!("| example | cold (ms) | warm (ms) | warm max (ms) | speedup | selected | hit |");
+    println!("|---|---:|---:|---:|---:|---:|---|");
 
     let mut rows: Vec<Row> = Vec::new();
     for example in EXAMPLES {
@@ -132,6 +148,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &fastled_src,
             &framework_root,
             &libraries,
+            warm_samples,
         )?;
         let speedup = if row.warm_ms > 0.0 {
             row.cold_ms / row.warm_ms
@@ -139,10 +156,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             f64::INFINITY
         };
         println!(
-            "| {} | {:.2} | {:.2} | {:.1}x | {} | yes |",
+            "| {} | {:.2} | {:.2} | {:.2} | {:.1}x | {} | yes |",
             row.example,
             row.cold_ms,
             row.warm_ms,
+            row.warm_max_ms,
             speedup,
             row.selected.len(),
         );
@@ -150,11 +168,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Collect breaches (after the table prints, so the row data is always visible).
-    let breaches: Vec<(String, f64)> = match max_warm_ms {
+    let breaches: Vec<(String, f64, f64)> = match max_warm_ms {
         Some(t) => rows
             .iter()
             .filter(|r| r.warm_ms > t)
-            .map(|r| (r.example.clone(), r.warm_ms))
+            .map(|r| (r.example.clone(), r.warm_ms, r.warm_max_ms))
             .collect(),
         None => Vec::new(),
     };
@@ -169,7 +187,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !breaches.is_empty() {
             let summary: Vec<String> = breaches
                 .iter()
-                .map(|(name, ms)| format!("{name} ({ms:.2} ms)"))
+                .map(|(name, ms, max)| format!("{name} ({ms:.2} ms median, max {max:.2} ms)"))
                 .collect();
             return Err(format!(
                 "AC#5 warm threshold breached: {} example(s) exceeded {:.2} ms: {}",
@@ -190,6 +208,7 @@ fn measure_example(
     fastled_src: &Path,
     framework_root: &Path,
     libraries: &[FrameworkLibrary],
+    warm_samples: usize,
 ) -> Result<Row, Box<dyn std::error::Error>> {
     let ino_path = fastled_dir
         .join("examples")
@@ -228,16 +247,34 @@ fn measure_example(
         return Err("cold call unexpectedly hit the cache".into());
     }
 
-    let (warm, warm_ms) = timed(|| resolve_cached(&seeds, &search_paths, libraries, &inputs, &kv))?;
-    if !warm.from_cache {
-        return Err(format!("warm call unexpectedly missed the cache for `{name}`").into());
+    let mut warm_timings_ms = Vec::with_capacity(warm_samples);
+    let mut selected = Vec::new();
+    for attempt in 1..=warm_samples {
+        let (warm, warm_ms) =
+            timed(|| resolve_cached(&seeds, &search_paths, libraries, &inputs, &kv))?;
+        if !warm.from_cache {
+            return Err(format!(
+                "warm call {attempt}/{warm_samples} unexpectedly missed the cache for `{name}`"
+            )
+            .into());
+        }
+        selected = warm.selection.required_libraries.clone();
+        warm_timings_ms.push(warm_ms);
     }
+
+    let warm_ms = warm_sample::median_of(&warm_timings_ms)
+        .ok_or_else(|| format!("no warm samples were taken for `{name}`"))?;
+    let warm_min_ms = warm_timings_ms.iter().cloned().fold(f64::MAX, f64::min);
+    let warm_max_ms = warm_timings_ms.iter().cloned().fold(f64::MIN, f64::max);
 
     Ok(Row {
         example: name.to_string(),
         cold_ms,
         warm_ms,
-        selected: warm.selection.required_libraries.clone(),
+        warm_min_ms,
+        warm_max_ms,
+        warm_samples,
+        selected,
         hit: true,
     })
 }
@@ -256,7 +293,7 @@ fn write_json_report(
     fastled_dir: &Path,
     rows: &[Row],
     max_warm_ms: Option<f64>,
-    breaches: &[(String, f64)],
+    breaches: &[(String, f64, f64)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let entries: Vec<_> = rows
         .iter()
@@ -265,6 +302,9 @@ fn write_json_report(
                 "example": r.example,
                 "cold_ms": r.cold_ms,
                 "warm_ms": r.warm_ms,
+                "warm_min_ms": r.warm_min_ms,
+                "warm_max_ms": r.warm_max_ms,
+                "warm_samples": r.warm_samples,
                 "selected": r.selected,
                 "hit": r.hit,
             })
@@ -272,10 +312,11 @@ fn write_json_report(
         .collect();
     let breach_entries: Vec<_> = breaches
         .iter()
-        .map(|(name, ms)| {
+        .map(|(name, ms, max)| {
             serde_json::json!({
                 "example": name,
                 "warm_ms": ms,
+                "warm_max_ms": max,
             })
         })
         .collect();
