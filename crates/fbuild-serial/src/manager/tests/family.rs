@@ -21,24 +21,45 @@ async fn resolve_open_family_is_total_and_bounded() {
 /// FastLED/fbuild#2083: family inference runs outside the WebSocket open
 /// cap, so it needs its own bound. A stalled `available_ports()` walk must
 /// fall back at the bound instead of holding the attach.
+///
+/// The stalled inference parks until the TEST releases it, and the assertion
+/// is causal (the resolver returned before the inference finished) rather than
+/// a wall-clock margin. The old form slept 500 ms and asserted the resolver
+/// returned within 400 ms: on a starved Dell runner (`load=49`, nproc=64) the
+/// 20 ms tokio timer woke 622 ms late, the sleep won the race, and required
+/// `glibc 2.17 floor / Check` went red on main (job 147597653566) while the
+/// sibling linux runner passed the same sha. Host scheduling must not decide
+/// which branch this test observes.
 #[tokio::test]
 async fn resolve_family_bounded_falls_back_when_inference_stalls() {
-    let started = std::time::Instant::now();
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inference_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release_flag = std::sync::Arc::clone(&released);
+    let done_flag = std::sync::Arc::clone(&inference_done);
     let family = resolve_family_bounded(
         "COM_SLOW_ENUM",
-        || {
-            std::thread::sleep(Duration::from_millis(500));
+        move || {
+            // Park until the test releases us; the 5 s cap means a LOST bound
+            // is a test failure rather than a hung CI job.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !release_flag.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
             Some(crate::boards::BoardFamily::Esp32NativeUsbCdc)
         },
         Duration::from_millis(20),
         None,
     )
     .await;
+    let waited_for_inference = inference_done.load(std::sync::atomic::Ordering::SeqCst);
+    released.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(family, crate::boards::BoardFamily::CdcAcmBridge);
     assert!(
-        started.elapsed() < Duration::from_millis(400),
-        "resolver must return at its bound, took {:?}",
-        started.elapsed()
+        !waited_for_inference,
+        "resolver waited for the stalled inference instead of returning at its bound"
     );
 }
 
