@@ -27,6 +27,9 @@ async-trait = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+# `test-util` gives the grace-close tests `start_paused = true`: their subject
+# is a timer, so wall-clock margins on a shared runner are a coin flip.
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 tracing-test = { workspace = true }
 
