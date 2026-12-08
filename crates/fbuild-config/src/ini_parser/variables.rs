@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
+use super::values::parse_list_values;
+
 /// Resolve a variable reference like "section.key" or "env:name.key".
 pub(super) fn resolve_variable(
     sections: &HashMap<String, HashMap<String, String>>,
@@ -47,41 +49,47 @@ fn resolve_section_key(
     sections: &HashMap<String, HashMap<String, String>>,
     section_name: &str,
     key: &str,
-    visited: &mut HashSet<String>,
+    visiting: &mut HashSet<String>,
 ) -> Option<String> {
-    if !visited.insert(section_name.to_string()) {
+    if !visiting.insert(section_name.to_string()) {
         return None; // circular extends
     }
 
-    let section = sections.get(section_name)?;
+    let result = (|| {
+        let section = sections.get(section_name)?;
 
-    // Direct lookup
-    if let Some(val) = section.get(key) {
-        return Some(val.clone());
-    }
+        // Direct lookup
+        if let Some(val) = section.get(key) {
+            return Some(val.clone());
+        }
 
-    // Follow extends chain
-    if let Some(extends) = section.get("extends") {
-        for parent_ref in extends.split(',') {
-            let parent_ref = parent_ref.trim();
-            // Resolve parent section name (could be "env:name" or bare name)
-            let parent_name = if parent_ref.starts_with("env:") || sections.contains_key(parent_ref)
-            {
-                parent_ref.to_string()
-            } else {
-                let as_env = format!("env:{}", parent_ref);
-                if sections.contains_key(&as_env) {
+        // Follow extends chain (later parents override earlier ones)
+        if let Some(extends) = section.get("extends") {
+            for parent_ref in parse_list_values(extends).into_iter().rev() {
+                let stripped = parent_ref.strip_prefix("env:").unwrap_or(&parent_ref);
+                let as_env = format!("env:{}", stripped);
+                let parent_name = if sections.contains_key(&as_env) {
                     as_env
                 } else {
-                    parent_ref.to_string()
-                }
-            };
+                    stripped.to_string()
+                };
 
-            if let Some(val) = resolve_section_key(sections, &parent_name, key, visited) {
-                return Some(val);
+                if let Some(val) = resolve_section_key(sections, &parent_name, key, visiting) {
+                    return Some(val);
+                }
             }
         }
-    }
 
-    None
+        // `[env:*]` sections inherit defaults from the base `[env]` section
+        if section_name.starts_with("env:") {
+            if let Some(val) = sections.get("env").and_then(|env| env.get(key)) {
+                return Some(val.clone());
+            }
+        }
+
+        None
+    })();
+
+    visiting.remove(section_name);
+    result
 }

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use regex::Regex;
 
-use super::values::strip_inline_comment;
+use super::values::{parse_list_values, strip_inline_comment};
 use super::variables::resolve_variable;
 
 /// Parse raw INI content into sections.
@@ -107,106 +107,113 @@ pub(super) fn resolve_all_envs(
     Ok(resolved)
 }
 
+/// Merge all parent sections listed in an `extends` value into `config`
+/// in declaration order (later parents override earlier ones).
+fn apply_extends(
+    sections: &HashMap<String, HashMap<String, String>>,
+    extends: &str,
+    visiting: &mut HashSet<String>,
+    config: &mut HashMap<String, String>,
+) -> fbuild_core::Result<()> {
+    for parent_ref in parse_list_values(extends) {
+        // `extends` can reference `env:name` or bare `name`.
+        let parent_name = parent_ref.strip_prefix("env:").unwrap_or(&parent_ref);
+
+        let parent_config = if sections.contains_key(&format!("env:{}", parent_name)) {
+            resolve_env(sections, parent_name, visiting)?
+        } else if sections.contains_key(parent_name) {
+            resolve_section(sections, parent_name, visiting)?
+        } else {
+            continue;
+        };
+
+        for (k, v) in parent_config {
+            config.insert(k, v);
+        }
+    }
+
+    Ok(())
+}
+
 /// Resolve a single environment's config, following `extends` chains.
 pub(super) fn resolve_env(
     sections: &HashMap<String, HashMap<String, String>>,
     env_name: &str,
-    visited: &mut HashSet<String>,
+    visiting: &mut HashSet<String>,
 ) -> fbuild_core::Result<HashMap<String, String>> {
-    if !visited.insert(env_name.to_string()) {
+    let visit_key = format!("env:{}", env_name);
+    if !visiting.insert(visit_key.clone()) {
         return Err(fbuild_core::FbuildError::ConfigError(format!(
             "circular extends dependency for env:{}",
             env_name
         )));
     }
 
-    let section_key = format!("env:{}", env_name);
-    let section = sections.get(&section_key).ok_or_else(|| {
-        fbuild_core::FbuildError::ConfigError(format!(
-            "environment '{}' not found in config",
-            env_name
-        ))
-    })?;
+    let result = (|| {
+        let section = sections.get(&visit_key).ok_or_else(|| {
+            fbuild_core::FbuildError::ConfigError(format!(
+                "environment '{}' not found in config",
+                env_name
+            ))
+        })?;
 
-    // Start with base [env] section if it exists
-    let mut config: HashMap<String, String> = sections.get("env").cloned().unwrap_or_default();
+        // Start with base [env] section if it exists
+        let mut config: HashMap<String, String> = sections.get("env").cloned().unwrap_or_default();
 
-    // Apply extends (parent values, then child overrides)
-    if let Some(extends) = section.get("extends") {
-        for parent_ref in extends.split(',') {
-            let parent_ref = parent_ref.trim();
-            // extends can reference "env:name" or just "name" (treated as section name)
-            let parent_name = parent_ref.strip_prefix("env:").unwrap_or(parent_ref);
+        // Apply extends (parent values, then child overrides)
+        if let Some(extends) = section.get("extends") {
+            apply_extends(sections, extends, visiting, &mut config)?;
+        }
 
-            if sections.contains_key(&format!("env:{}", parent_name)) {
-                let parent_config = resolve_env(sections, parent_name, visited)?;
-                // Parent values go first, child overrides later
-                for (k, v) in parent_config {
-                    config.insert(k, v);
-                }
-            } else if sections.contains_key(parent_name) {
-                // Direct section reference (non-env section) — resolve its
-                // extends chain so inherited keys like lib_deps propagate.
-                let parent_config = resolve_section(sections, parent_name, visited)?;
-                for (k, v) in parent_config {
-                    config.insert(k, v);
-                }
+        // Apply this environment's values (override parents)
+        for (k, v) in section {
+            if k != "extends" {
+                config.insert(k.clone(), v.clone());
             }
         }
-    }
 
-    // Apply this environment's values (override parents)
-    for (k, v) in section {
-        if k != "extends" {
-            config.insert(k.clone(), v.clone());
-        }
-    }
+        Ok(config)
+    })();
 
-    Ok(config)
+    visiting.remove(&visit_key);
+    result
 }
 
 /// Resolve a non-env section's config, following `extends` chains.
 pub(super) fn resolve_section(
     sections: &HashMap<String, HashMap<String, String>>,
     section_name: &str,
-    visited: &mut HashSet<String>,
+    visiting: &mut HashSet<String>,
 ) -> fbuild_core::Result<HashMap<String, String>> {
-    if !visited.insert(format!("section:{}", section_name)) {
+    let visit_key = format!("section:{}", section_name);
+    if !visiting.insert(visit_key.clone()) {
         return Err(fbuild_core::FbuildError::ConfigError(format!(
             "circular extends dependency for section '{}'",
             section_name
         )));
     }
 
-    let section = sections.get(section_name).cloned().unwrap_or_default();
-    let mut config = HashMap::new();
+    let result = (|| {
+        let section = sections.get(section_name).cloned().unwrap_or_default();
+        let mut config = HashMap::new();
 
-    // Follow extends chain
-    if let Some(extends) = section.get("extends") {
-        for parent_ref in extends.split(',') {
-            let parent_ref = parent_ref.trim();
-            if sections.contains_key(&format!("env:{}", parent_ref)) {
-                let parent_config = resolve_env(sections, parent_ref, visited)?;
-                for (k, v) in parent_config {
-                    config.insert(k, v);
-                }
-            } else if sections.contains_key(parent_ref) {
-                let parent_config = resolve_section(sections, parent_ref, visited)?;
-                for (k, v) in parent_config {
-                    config.insert(k, v);
-                }
+        // Follow extends chain
+        if let Some(extends) = section.get("extends") {
+            apply_extends(sections, extends, visiting, &mut config)?;
+        }
+
+        // Apply this section's own values (override parents)
+        for (k, v) in &section {
+            if k != "extends" {
+                config.insert(k.clone(), v.clone());
             }
         }
-    }
 
-    // Apply this section's own values (override parents)
-    for (k, v) in &section {
-        if k != "extends" {
-            config.insert(k.clone(), v.clone());
-        }
-    }
+        Ok(config)
+    })();
 
-    Ok(config)
+    visiting.remove(&visit_key);
+    result
 }
 
 /// Apply `${section.key}` variable substitution.
