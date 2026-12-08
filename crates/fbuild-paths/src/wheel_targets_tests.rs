@@ -245,3 +245,132 @@ fn a_negative_idle_gate_falls_back_to_the_default() {
         "a fresh target is kept even with a nonsense gate"
     );
 }
+
+#[test]
+fn a_fresh_empty_unstamped_target_is_kept() {
+    let (_dir, store) = store();
+    let empty = store.join("fbuild-empty000000");
+    fs::create_dir_all(empty.as_path()).expect("empty target dir");
+
+    let now = SystemTime::now();
+    let measured = survey(store.as_path(), DEFAULT_IDLE_DAYS, now);
+    assert_eq!(measured.targets().len(), 1);
+    assert_eq!(
+        measured.targets()[0].verdict(),
+        None,
+        "a newly created empty target dir is fresh and must be kept"
+    );
+    assert!(
+        measured.targets()[0].newest().is_some(),
+        "an empty target dir carries its own directory mtime"
+    );
+
+    let reclaimed = reclaim(store.as_path(), DEFAULT_IDLE_DAYS, now);
+    assert!(
+        reclaimed.is_empty(),
+        "reclaim must not delete a fresh empty target dir: {reclaimed:?}"
+    );
+    assert!(empty.as_path().exists(), "the fresh empty dir survives");
+
+    let later = now + 15 * DAY;
+    let aged = survey(store.as_path(), DEFAULT_IDLE_DAYS, later);
+    assert_eq!(
+        aged.targets()[0].verdict(),
+        Some(&ReclaimVerdict::IdleWithoutStamp),
+        "an empty unstamped target dir older than the idle gate is dead"
+    );
+}
+
+#[test]
+fn a_fresh_subdir_only_unstamped_target_is_kept() {
+    let (_dir, store) = store();
+    let target_dir = store.join("fbuild-subdirs0000");
+    let nested = target_dir.join("release").join("deps");
+    fs::create_dir_all(nested.as_path()).expect("nested target subdirs");
+
+    let now = SystemTime::now();
+    let measured = survey(store.as_path(), DEFAULT_IDLE_DAYS, now);
+    assert_eq!(measured.targets().len(), 1);
+    assert_eq!(
+        measured.targets()[0].verdict(),
+        None,
+        "a fresh target dir with only subdirectories must be kept"
+    );
+
+    let reclaimed = reclaim(store.as_path(), DEFAULT_IDLE_DAYS, now);
+    assert!(reclaimed.is_empty());
+    assert!(nested.as_path().exists());
+}
+
+#[test]
+fn an_old_unstamped_target_containing_a_symlink_is_kept() {
+    if fbuild_core::platform::host::is_windows() {
+        return; // Windows symlink creation requires external privileges.
+    }
+    let (root, store) = store();
+    let outside_file = NormalizedPath::new(root.path()).join("outside.txt");
+    fs::write(outside_file.as_path(), b"keep").expect("outside file");
+    let outside_dir = NormalizedPath::new(root.path()).join("outside-dir");
+    fs::create_dir_all(outside_dir.as_path()).expect("outside dir");
+
+    let with_file_link = target(&store, "fbuild-symlinkfile", 16);
+    fbuild_core::platform::fs::symlink_file(
+        outside_file.as_path(),
+        with_file_link.join("linked.rlib").as_path(),
+    )
+    .expect("file symlink");
+
+    let with_dir_link = target(&store, "fbuild-symlinkdir0", 16);
+    fbuild_core::platform::fs::symlink_dir(
+        outside_dir.as_path(),
+        with_dir_link.join("linked-dir").as_path(),
+    )
+    .expect("dir symlink");
+
+    assert!(
+        scan_tree(with_file_link.as_path(), 100).is_none(),
+        "a tree containing a file symlink must return None"
+    );
+    assert!(
+        scan_tree(with_dir_link.as_path(), 100).is_none(),
+        "a tree containing a directory symlink must return None"
+    );
+
+    let later = SystemTime::now() + 15 * DAY;
+    let measured = survey(store.as_path(), DEFAULT_IDLE_DAYS, later);
+    assert_eq!(measured.targets().len(), 2);
+    for entry in measured.targets() {
+        assert_eq!(
+            entry.verdict(),
+            None,
+            "an unstamped target containing a symlink must be kept: {}",
+            entry.name()
+        );
+    }
+
+    let reclaimed = reclaim(store.as_path(), DEFAULT_IDLE_DAYS, later);
+    assert!(reclaimed.is_empty());
+    assert!(with_file_link.as_path().exists());
+    assert!(with_dir_link.as_path().exists());
+}
+
+#[test]
+fn reclaim_normalizes_invalid_idle_days_in_reason_messages() {
+    for invalid_idle_days in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (_dir, store) = store();
+        target(&store, "fbuild-oldunstamp0", 32);
+
+        let later = SystemTime::now() + 15 * DAY;
+        let reclaimed = reclaim(store.as_path(), invalid_idle_days, later);
+        assert_eq!(
+            reclaimed.len(),
+            1,
+            "old unstamped target reclaimed for idle_days={invalid_idle_days:?}"
+        );
+        assert_eq!(
+            reclaimed[0].reason(),
+            "idle > 14d, no owner stamp",
+            "reclaim must format the normalized idle gate for idle_days={invalid_idle_days:?}"
+        );
+    }
+}

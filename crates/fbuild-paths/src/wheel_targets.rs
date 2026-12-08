@@ -85,7 +85,10 @@ impl ReclaimVerdict {
         match self {
             Self::OwnerGone { owner } => format!("owner gone: {owner}"),
             Self::IdleWithoutStamp => {
-                format!("idle > {}d, no owner stamp", format_days(idle_days))
+                format!(
+                    "idle > {}d, no owner stamp",
+                    format_days(normalize_idle_days(idle_days))
+                )
             }
         }
     }
@@ -117,7 +120,7 @@ impl TargetSurvey {
         self.bytes
     }
 
-    /// Newest file mtime, when the walk established it.
+    /// Newest file or directory mtime, when the walk established it.
     pub fn newest(&self) -> Option<SystemTime> {
         self.newest
     }
@@ -208,11 +211,7 @@ pub fn survey_with_budget(
     now: SystemTime,
     scan_budget: usize,
 ) -> StoreSurvey {
-    let idle_days = if idle_days.is_finite() && idle_days >= 0.0 {
-        idle_days
-    } else {
-        DEFAULT_IDLE_DAYS
-    };
+    let idle_days = normalize_idle_days(idle_days);
     let cutoff = now.checked_sub(idle_seconds(idle_days));
     let store = NormalizedPath::new(store);
     let entries = match fs::read_dir(store.as_path()) {
@@ -265,6 +264,7 @@ pub fn survey_with_budget(
 /// never turn into a delete somewhere else on disk; a failed removal is
 /// skipped rather than reported as success.
 pub fn reclaim(store: &Path, idle_days: f64, now: SystemTime) -> Vec<ReclaimedTarget> {
+    let idle_days = normalize_idle_days(idle_days);
     let measured = survey(store, idle_days, now);
     let mut reclaimed = Vec::new();
     for target in measured.targets.iter() {
@@ -323,43 +323,62 @@ fn recorded_owner(target: &Path) -> Option<String> {
 }
 
 /// Newest mtime and total bytes under `root`, or `None` when the walk exceeds
-/// `budget` entries or the root itself cannot be read.
+/// `budget` entries, encounters a symlink or non-regular entry, or cannot read
+/// any directory, entry, or metadata.
 fn scan_tree(root: &Path, budget: usize) -> Option<Scan> {
+    let root_meta = fs::symlink_metadata(root).ok()?;
+    if !root_meta.file_type().is_dir() {
+        return None;
+    }
     let mut scan = Scan {
-        newest: SystemTime::UNIX_EPOCH,
+        newest: root_meta.modified().ok()?,
         bytes: 0,
     };
     let mut scanned = 0usize;
     let mut pending = vec![NormalizedPath::new(root)];
     while let Some(dir) = pending.pop() {
         let entries = fs::read_dir(dir.as_path()).ok()?;
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.ok()?;
             scanned += 1;
             if scanned > budget {
                 return None;
             }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
+            let kind = entry.file_type().ok()?;
+            if kind.is_symlink() {
+                return None;
+            }
             if kind.is_dir() {
+                let metadata = entry.metadata().ok()?;
+                let modified = metadata.modified().ok()?;
+                if modified > scan.newest {
+                    scan.newest = modified;
+                }
                 pending.push(NormalizedPath::new(entry.path()));
                 continue;
             }
             if !kind.is_file() {
-                continue; // symlinks and devices are not this target's bytes
+                return None;
             }
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
+            let metadata = entry.metadata().ok()?;
+            let modified = metadata.modified().ok()?;
             scan.bytes = scan.bytes.saturating_add(metadata.len());
-            if let Ok(modified) = metadata.modified() {
-                if modified > scan.newest {
-                    scan.newest = modified;
-                }
+            if modified > scan.newest {
+                scan.newest = modified;
             }
         }
     }
     Some(scan)
+}
+
+/// Clamp an invalid `idle_days` gate (negative, `NaN`, or infinite) to
+/// [`DEFAULT_IDLE_DAYS`], normalizing `-0.0` to `0.0`.
+fn normalize_idle_days(idle_days: f64) -> f64 {
+    if idle_days.is_finite() && idle_days >= 0.0 {
+        if idle_days == 0.0 { 0.0 } else { idle_days }
+    } else {
+        DEFAULT_IDLE_DAYS
+    }
 }
 
 /// `days` for the idle-gate message: whole days drop the fraction, matching
