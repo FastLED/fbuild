@@ -202,6 +202,153 @@ async fn cached_payload_allows_offline_checks_and_warm_resolution() {
     assert!(cached("windows_amd64", false).await.unwrap().is_none());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cached_payload_matches_owner_and_name_case_insensitively() {
+    let files = [IndexFile {
+        owner: "FastLED",
+        kind: "library",
+        name: "FastLED",
+        version: "3.7.0",
+        systems: &[],
+        sha256: HASH,
+    }];
+    let (client, hits) = client_for(&files).await;
+    let cache = tempfile::tempdir().unwrap();
+    async fn resolve_lib(
+        client: &RegistryClient,
+        registry: &RegistrySpec,
+        cache: &Path,
+        fetch: bool,
+    ) -> Result<Option<ResolvedPayload>, RegistryError> {
+        client
+            .resolve_cached(registry, PackageKind::Library, "linux_x86_64", cache, fetch)
+            .await
+    }
+
+    let spec = parse_package_spec("fastled/fastled@3.7.0").unwrap();
+    let registry = spec.registry().unwrap();
+    let cold = resolve_lib(&client, registry, cache.path(), true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cold.owner, "FastLED");
+    assert_eq!(cold.name, "FastLED");
+    assert_eq!(cold.version, "3.7.0");
+    let fetched = hits.load(Ordering::SeqCst);
+    assert_eq!(fetched, 2, "the index and one owner shard");
+
+    assert_eq!(
+        resolve_lib(&client, registry, cache.path(), true)
+            .await
+            .unwrap(),
+        Some(cold.clone())
+    );
+    assert_eq!(
+        resolve_lib(&client, registry, cache.path(), false)
+            .await
+            .unwrap(),
+        Some(cold.clone())
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        fetched,
+        "warm and offline hits must not re-fetch"
+    );
+
+    // Owner-less spec with differing package name casing also hits disk cache.
+    let short_spec = parse_package_spec("fastled@3.7.0").unwrap();
+    let short_registry = short_spec.registry().unwrap();
+    assert_eq!(
+        resolve_lib(&client, short_registry, cache.path(), true)
+            .await
+            .unwrap(),
+        Some(cold.clone())
+    );
+    let after_short = hits.load(Ordering::SeqCst);
+    assert_eq!(
+        resolve_lib(&client, short_registry, cache.path(), true)
+            .await
+            .unwrap(),
+        Some(cold.clone())
+    );
+    assert_eq!(
+        resolve_lib(&client, short_registry, cache.path(), false)
+            .await
+            .unwrap(),
+        Some(cold)
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), after_short);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cached_payload_rejects_mismatched_identity_fields() {
+    let files = [IndexFile {
+        owner: "FastLED",
+        kind: "library",
+        name: "FastLED",
+        version: "3.7.0",
+        systems: &[],
+        sha256: HASH,
+    }];
+    let (client, _) = client_for(&files).await;
+    let spec = parse_package_spec("fastled/fastled@3.7.0").unwrap();
+    let registry = spec.registry().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    let baseline = client
+        .resolve_cached(
+            registry,
+            PackageKind::Library,
+            "linux_x86_64",
+            cache.path(),
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let cache_dir = cache.path().join("platformio-registry-resolutions");
+    let mut entries: Vec<_> = std::fs::read_dir(&cache_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    let cache_file = entries.pop().unwrap();
+
+    type PayloadMutator = fn(&mut ResolvedPayload);
+    let mutations: [(&str, PayloadMutator); 5] = [
+        ("name", |p| p.name = "OtherLib".into()),
+        ("owner", |p| p.owner = "OtherOwner".into()),
+        ("kind", |p| p.kind = PackageKind::Platform),
+        ("system", |p| p.system = "windows_amd64".into()),
+        ("system_case", |p| p.system = "LINUX_X86_64".into()),
+    ];
+
+    for (label, mutate) in mutations {
+        let mut tampered = baseline.clone();
+        mutate(&mut tampered);
+        std::fs::write(&cache_file, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        let result = client
+            .resolve_cached(
+                registry,
+                PackageKind::Library,
+                "linux_x86_64",
+                cache.path(),
+                false,
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(RegistryError::Resolution(ResolutionError::InvalidMetadata(
+                    _
+                )))
+            ),
+            "expected InvalidMetadata for mismatched {label}, got {result:?}"
+        );
+    }
+}
+
 /// #1829: nothing in fbuild's runtime code may query PlatformIO's registry
 /// API; resolution reads fbuild's own index.
 #[test]

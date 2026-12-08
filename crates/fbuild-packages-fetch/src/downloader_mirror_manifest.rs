@@ -441,11 +441,22 @@ impl MirrorManifest {
         initial
     }
 
-    async fn owner_shard_direct(&self, owner: &str) -> ShardLookup {
-        if !self.shards.contains_key(owner) {
-            return ShardLookup::NotListed;
+    fn resolve_shard_key<'a>(&'a self, owner: &'a str) -> Option<&'a str> {
+        if self.shards.contains_key(owner) {
+            return Some(owner);
         }
-        self.shard(owner)
+        self.shards
+            .keys()
+            .filter(|key| key.eq_ignore_ascii_case(owner))
+            .map(String::as_str)
+            .min()
+    }
+
+    async fn owner_shard_direct(&self, owner: &str) -> ShardLookup {
+        let Some(key) = self.resolve_shard_key(owner) else {
+            return ShardLookup::NotListed;
+        };
+        self.shard(key)
             .await
             .map_or(ShardLookup::Unavailable, ShardLookup::Loaded)
     }
