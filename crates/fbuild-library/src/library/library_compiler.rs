@@ -736,11 +736,12 @@ fn build_rebuild_signature(compiler: &Path, flags: &[String], include_flags: &[S
 }
 
 fn dependency_is_newer_than_object(depfile: &Path, object_time: SystemTime) -> Result<bool> {
-    let depfile_time = modified_time(&std::fs::metadata(depfile)?)?;
-    if depfile_time > object_time {
-        return Ok(true);
-    }
-
+    // The depfile's OWN mtime is deliberately NOT compared against the object.
+    // gcc finalizes the `.d` right after the `.o`, so on a cold build the
+    // depfile is always slightly newer and treating that as stale recompiled
+    // every library TU once after each cold build (FastLED/fbuild#957, the
+    // same rule `compiler.rs` already applies). Only the prerequisites the
+    // depfile lists decide staleness.
     for dependency in parse_depfile_paths(depfile)? {
         let dep_time = modified_time(&std::fs::metadata(&dependency)?)?;
         if dep_time > object_time {
@@ -752,30 +753,15 @@ fn dependency_is_newer_than_object(depfile: &Path, object_time: SystemTime) -> R
 }
 
 fn parse_depfile_paths(depfile: &Path) -> Result<Vec<PathBuf>> {
+    // Shared with `fbuild_build_engine::compiler` so the two rebuild checks
+    // tokenize depfiles identically (FastLED/fbuild#2310).
     let text = std::fs::read_to_string(depfile).map_err(|e| {
         FbuildError::BuildFailed(format!("failed to read depfile {}: {e}", depfile.display()))
     })?;
-    let normalized = text.replace("\\\r\n", " ").replace("\\\n", " ");
-    let deps = depfile_dependencies_section(&normalized);
-
-    let mut paths = Vec::new();
-    for token in deps.split_whitespace() {
-        let unescaped = token.replace("\\ ", " ");
-        if !unescaped.is_empty() {
-            paths.push(PathBuf::from(OsString::from(unescaped)));
-        }
-    }
-    Ok(paths)
-}
-
-fn depfile_dependencies_section(contents: &str) -> &str {
-    let bytes = contents.as_bytes();
-    for i in 0..bytes.len().saturating_sub(1) {
-        if bytes[i] == b':' && bytes[i + 1].is_ascii_whitespace() {
-            return &contents[i + 1..];
-        }
-    }
-    contents
+    Ok(fbuild_core::depfile::parse_dependencies(&text)
+        .into_iter()
+        .map(|dependency| PathBuf::from(OsString::from(dependency)))
+        .collect())
 }
 
 fn archive_is_up_to_date(archive: &Path, objects: &[PathBuf]) -> Result<bool> {
@@ -898,6 +884,12 @@ fn write_sources(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
 #[cfg(test)]
 #[path = "library_compiler_tests.rs"]
 mod tests;
+
+/// Depfile rebuild checks live in their own file: `library_compiler_tests.rs`
+/// is at the 1000-LOC gate's limit (FastLED/fbuild#2310).
+#[cfg(test)]
+#[path = "library_compiler_depfile_tests.rs"]
+mod depfile_tests;
 
 /// Signal-kill reporting lives in its own file: `library_compiler_tests.rs` is
 /// at the 1000-LOC gate's limit and these are a separate concern

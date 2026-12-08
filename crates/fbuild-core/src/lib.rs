@@ -21,6 +21,7 @@ mod commit_stamp;
 pub mod compiler_flags;
 pub mod daemon_diagnostics;
 pub mod daemon_health;
+pub mod depfile;
 pub mod disk_full;
 pub mod disk_reserve;
 pub mod elapsed;

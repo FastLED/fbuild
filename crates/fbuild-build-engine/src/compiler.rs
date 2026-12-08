@@ -455,28 +455,14 @@ fn dependency_is_newer_than_object(
 }
 
 fn parse_depfile_paths(depfile: &Path) -> std::io::Result<Vec<PathBuf>> {
+    // Tokenizing lives in `fbuild_core::depfile` so the compile and library
+    // rebuild checks cannot drift apart (FastLED/fbuild#2310): splitting on
+    // whitespace before unescaping cut `My\ Project` in half.
     let text = std::fs::read_to_string(depfile)?;
-    let normalized = text.replace("\\\r\n", " ").replace("\\\n", " ");
-    let deps = depfile_dependencies_section(&normalized);
-
-    let mut paths = Vec::new();
-    for token in deps.split_whitespace() {
-        let unescaped = token.replace("\\ ", " ");
-        if !unescaped.is_empty() {
-            paths.push(PathBuf::from(OsString::from(unescaped)));
-        }
-    }
-    Ok(paths)
-}
-
-fn depfile_dependencies_section(contents: &str) -> &str {
-    let bytes = contents.as_bytes();
-    for i in 0..bytes.len().saturating_sub(1) {
-        if bytes[i] == b':' && bytes[i + 1].is_ascii_whitespace() {
-            return &contents[i + 1..];
-        }
-    }
-    contents
+    Ok(fbuild_core::depfile::parse_dependencies(&text)
+        .into_iter()
+        .map(|dependency| PathBuf::from(OsString::from(dependency)))
+        .collect())
 }
 
 /// Get the platform-appropriate temp directory for response files.
