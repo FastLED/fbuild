@@ -10,18 +10,13 @@ publish = false
 [[bin]]
 name = "bench-fastled-examples"
 path = "src/main.rs"
-# No #[test] in this bin; skip its empty harness (FastLED/fbuild#1577).
-test = false
+# The warm-sampling helpers carry unit tests (src/warm_sample_tests.rs), so this
+# bin keeps its harness. ci/check_test_layout.py forbids a separate [[test]]
+# target in a bench manifest.
 
 [[bin]]
 name = "bench-build-comparison"
 path = "src/build_comparison.rs"
-
-# Warm-sampling helpers are shared by the bin above, which carries
-# `test = false`; this target compiles them for unit tests.
-[[test]]
-name = "warm_sample_tests"
-path = "src/warm_sample_tests.rs"
 
 [dependencies]
 fbuild-core = { path = "../../crates/fbuild-core" }

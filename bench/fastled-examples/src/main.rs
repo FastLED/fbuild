@@ -64,6 +64,10 @@ use fbuild_test_support::MiniFramework;
 
 mod warm_sample;
 
+#[cfg(test)]
+#[path = "warm_sample_tests.rs"]
+mod warm_sample_tests;
+
 /// Curated subset that spans the simple/complex spectrum without dragging
 /// in every one of the ~80 FastLED examples. Bench iteration time at six
 /// examples is a few seconds — adding more is cheap if needed.

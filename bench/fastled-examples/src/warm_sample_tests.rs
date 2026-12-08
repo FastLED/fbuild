@@ -1,12 +1,6 @@
 //! Unit tests for the warm-sampling helpers in `warm_sample.rs`.
-//!
-//! The bench binaries carry `test = false` (FastLED/fbuild#1577), so the
-//! helpers live in their own module and this target includes it by path.
 
-#[path = "warm_sample.rs"]
-mod warm_sample;
-
-use warm_sample::{DEFAULT_WARM_SAMPLES, median_of, parse_warm_samples};
+use super::warm_sample::{DEFAULT_WARM_SAMPLES, median_of, parse_warm_samples};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|value| value.to_string()).collect()
