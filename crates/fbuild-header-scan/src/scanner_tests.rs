@@ -634,3 +634,96 @@ fn nested_unknown_fastled_guards_remain_visible() {
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert!(paths.contains(&"LittleFS.h"), "{paths:?}");
 }
+
+#[test]
+fn cpp14_decimal_digit_separator_does_not_swallow_following_include() {
+    let src = "const uint32_t BAUD = 115'200;\n#include <SPI.h>\n";
+    let refs = scan(src);
+    assert_eq!(refs.len(), 1, "got {refs:?}");
+    assert_eq!(refs[0].path, "SPI.h");
+    assert_eq!(refs[0].span, Span { line: 2, col: 1 });
+
+    let active_refs = scan_active(src, &HashMap::new());
+    assert_eq!(active_refs.len(), 1, "got {active_refs:?}");
+    assert_eq!(active_refs[0].path, "SPI.h");
+    assert_eq!(active_refs[0].span, Span { line: 2, col: 1 });
+}
+
+#[test]
+fn cpp14_hex_binary_and_float_digit_separators_do_not_swallow_includes() {
+    for src in [
+        "const uint32_t MASK = 0x1000'0000;\n#include <SPI.h>\n",
+        "const uint16_t WORD = 0xFF'00;\n#include <SPI.h>\n",
+        "const uint32_t DEAD = 0xDEAD'BEEF;\n#include <SPI.h>\n",
+        "const uint8_t BITS = 0b1010'0101;\n#include <SPI.h>\n",
+        "const double PI = 3.141'592;\n#include <SPI.h>\n",
+        "const double HALF = .5'0;\n#include <SPI.h>\n",
+        "const double EXP = 1e+1'0;\n#include <SPI.h>\n",
+        "const double HEXP = 0x1.fp-1'0;\n#include <SPI.h>\n",
+        "const uint32_t SUM = size+1'000;\n#include <SPI.h>\n",
+        "const uint64_t BILLION = 1'000'000'000;\n#include <SPI.h>\n",
+        "const double HFLOAT = 0x1'a.b'cp+1'0;\n#include <SPI.h>\n",
+        "115'200\n#include <SPI.h>\n",
+    ] {
+        let refs = scan(src);
+        assert_eq!(refs.len(), 1, "scan failed for {src:?}: {refs:?}");
+        assert_eq!(refs[0].path, "SPI.h");
+
+        let active_refs = scan_active(src, &HashMap::new());
+        assert_eq!(
+            active_refs.len(),
+            1,
+            "scan_active failed for {src:?}: {active_refs:?}"
+        );
+        assert_eq!(active_refs[0].path, "SPI.h");
+    }
+}
+
+#[test]
+fn cpp14_digit_separator_same_line_as_quote_char_literal_preserves_quote_parity() {
+    // If `115'200` entered CharLit, the opening `'` of `'"'` would close it
+    // and the `"` would open StringLit, swallowing `#include <SPI.h>` even
+    // with newline recovery for CharLit.
+    let src = "const uint32_t BAUD = 115'200; char q = '\"';\n#include <SPI.h>\n";
+    let refs = scan(src);
+    assert_eq!(refs.len(), 1, "got {refs:?}");
+    assert_eq!(refs[0].path, "SPI.h");
+}
+
+#[test]
+fn genuine_and_prefixed_char_literals_are_still_handled() {
+    // Each prefixed char literal contains `"` or `0`/`a` followed by `'"'`.
+    // If any prefix (`L'`, `u'`, `U'`, `u8'`) were misclassified as a digit
+    // separator, quote parity would invert and `"` would open StringLit and
+    // swallow `#include <SPI.h>`.
+    for src in [
+        "char c = '#';\n#include <SPI.h>\n",
+        "char c = '\\'';\n#include <SPI.h>\n",
+        "char c = '\\\\';\n#include <SPI.h>\n",
+        "auto c = L'#'; auto q = L'\"';\n#include <SPI.h>\n",
+        "auto c = u'#'; auto q = u'\"';\n#include <SPI.h>\n",
+        "auto c = U'#'; auto q = U'\"';\n#include <SPI.h>\n",
+        "auto c = u8'#'; auto q = u8'\"';\n#include <SPI.h>\n",
+        "auto c = u8'0'; char q = '\"';\n#include <SPI.h>\n",
+        "u8'0'; char q = '\"';\n#include <SPI.h>\n",
+        "auto c = u8'a'; char q = '\"';\n#include <SPI.h>\n",
+        "char c = '\\''; const char* s = \"#include <evil.h>\";\n#include <SPI.h>\n",
+    ] {
+        let refs = scan(src);
+        assert_eq!(refs.len(), 1, "scan failed for {src:?}: {refs:?}");
+        assert_eq!(refs[0].path, "SPI.h");
+    }
+}
+
+#[test]
+fn unclosed_char_literal_recovers_on_unescaped_newline() {
+    for src in [
+        "#if 0\ndon't forget this note\n#endif\n#include <SPI.h>\n",
+        "char broken = 'x\n#include <SPI.h>\n",
+        "char broken = 'x\r\n#include <SPI.h>\r\n",
+    ] {
+        let refs = scan(src);
+        assert_eq!(refs.len(), 1, "scan failed for {src:?}: {refs:?}");
+        assert_eq!(refs[0].path, "SPI.h");
+    }
+}

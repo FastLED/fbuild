@@ -139,7 +139,7 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
         let b = bytes[i];
 
         if b == b'\n' {
-            if state == State::LineComment {
+            if matches!(state, State::LineComment | State::CharLit) {
                 state = State::Code;
             }
             line += 1;
@@ -172,7 +172,7 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
                 }
             }
             State::CharLit => {
-                if b == b'\\' && i + 1 < bytes.len() {
+                if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
                     i += 2;
                 } else if b == b'\'' {
                     state = State::Code;
@@ -239,7 +239,7 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
                     at_line_start_in_code = false;
                     continue;
                 }
-                if b == b'\'' {
+                if b == b'\'' && !is_digit_separator(bytes, i) {
                     state = State::CharLit;
                     i += 1;
                     at_line_start_in_code = false;
@@ -855,6 +855,33 @@ fn parse_number(value: &str) -> Option<i64> {
 
 fn is_horizontal_ws(b: u8) -> bool {
     b == b' ' || b == b'\t' || b == b'\r'
+}
+
+/// Return `true` when `bytes[i]` (`'`) is a C++14 digit separator inside a
+/// numeric literal (e.g. `115'200`, `0xFF'00`, `0b1010'0101`, `3.141'592`,
+/// `.5'0`, `1e+1'0`) rather than the opening quote of a character literal
+/// (including prefixed forms `L'x'`, `u'x'`, `U'x'`, `u8'x'`).
+fn is_digit_separator(bytes: &[u8], i: usize) -> bool {
+    if i == 0 || i + 1 >= bytes.len() {
+        return false;
+    }
+    if !bytes[i - 1].is_ascii_hexdigit() || !bytes[i + 1].is_ascii_hexdigit() {
+        return false;
+    }
+    // Walk back to the start of the enclosing token/pp-number fragment.
+    // Signed exponents (`1e+1'0`, `0x1.fp-1'0`) always begin with a digit
+    // right after `+`/`-`, so stopping at `+`/`-` still lands on a digit
+    // without misclassifying `size+1'000` as an identifier.
+    let mut k = i - 1;
+    while k > 0 {
+        let prev = bytes[k - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'\'' || prev == b'.' {
+            k -= 1;
+        } else {
+            break;
+        }
+    }
+    bytes[k].is_ascii_digit() || (bytes[k] == b'.' && k + 1 < i && bytes[k + 1].is_ascii_digit())
 }
 
 /// Recognise `R"`, `LR"`, `uR"`, `UR"`, `u8R"` raw-string openers. Caller has
