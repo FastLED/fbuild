@@ -110,23 +110,62 @@ fn cleanup_stale_response_files(
 /// Replace backslashes with forward slashes for GCC response files,
 /// but preserve `\"` sequences which are intentional escapes in define values.
 pub fn replace_path_backslashes(s: &str) -> String {
-    let bytes = s.as_bytes();
     let mut result = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
-            result.push('\\');
-            result.push('"');
-            i += 2;
-        } else if bytes[i] == b'\\' {
-            result.push('/');
-            i += 1;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if chars.next_if_eq(&'"').is_some() {
+                result.push('\\');
+                result.push('"');
+            } else {
+                result.push('/');
+            }
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            result.push(c);
         }
     }
     result
+}
+
+/// Whitespace delimiters recognized by GNU libiberty's `buildargv` (`ISSPACE`).
+fn is_buildargv_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
+}
+
+/// Quote/escape a single response-file token per GNU libiberty `buildargv`
+/// semantics (also compatible with LLVM's `TokenizeGNUCommandLine`).
+///
+/// - Plain non-empty tokens without whitespace, `'`, `"`, or `\` are emitted
+///   verbatim.
+/// - Tokens containing `"` (and neither `'` nor `\`) are wrapped in single
+///   quotes `'...'`, matching GCC's conventional define spelling.
+/// - All other tokens requiring quoting (empty tokens, or tokens containing
+///   `'`, whitespace, `\`, or both `"` and `'`) are wrapped in double quotes
+///   `"..."` with `\` escaped as `\\` and `"` escaped as `\"`.
+fn quote_response_file_token(token: &str) -> String {
+    let needs_quoting = token.is_empty()
+        || token
+            .chars()
+            .any(|c| is_buildargv_whitespace(c) || matches!(c, '\'' | '"' | '\\'));
+
+    if !needs_quoting {
+        return token.to_string();
+    }
+
+    if token.contains('"') && !token.contains('\'') && !token.contains('\\') {
+        return format!("'{}'", token);
+    }
+
+    let mut out = String::with_capacity(token.len() + 2);
+    out.push('"');
+    for c in token.chars() {
+        if matches!(c, '\\' | '"') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
 }
 
 /// Build the deterministic on-disk path + content for a response file
@@ -139,11 +178,10 @@ fn render_response_file(flags: &[String], temp_dir: &Path, prefix: &str) -> (Pat
     // are intentional escape sequences (e.g.,
     // -DMBEDTLS_CONFIG_FILE=\"mbedtls/esp_config.h\").
     //
-    // Flags containing quoted define values need single-quote wrapping.
     // Some define sources use escaped quotes (-DFOO=\"bar\"), while
     // data-driven MCU configs can contain bare quotes (-DFOO="bar").
-    // Normalize both forms to the response-file spelling GCC preserves
-    // as a string literal.
+    // Normalize both forms, then quote/escape each token per GNU libiberty
+    // `buildargv` rules so spaces, `'`, `"`, and `\` round-trip losslessly.
     let content = flags
         .iter()
         .map(|f| {
@@ -153,13 +191,7 @@ fn render_response_file(flags: &[String], temp_dir: &Path, prefix: &str) -> (Pat
             } else {
                 fwd
             };
-            if normalized.contains('"') {
-                format!("'{}'", normalized)
-            } else if normalized.contains(' ') {
-                format!("\"{}\"", normalized)
-            } else {
-                normalized
-            }
+            quote_response_file_token(&normalized)
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -182,9 +214,10 @@ fn render_response_file(flags: &[String], temp_dir: &Path, prefix: &str) -> (Pat
 ///
 /// Returns the path to the response file.
 ///
-/// Flags containing either `\"` or bare `"` in define values are wrapped in
-/// single quotes with `\"` converted to plain `"`. GCC's response file
-/// parser preserves literal `"` inside single-quoted arguments.
+/// Flags containing either `\"` or bare `"` in define values are normalized
+/// and quoted per GNU libiberty `buildargv` semantics (single-quoted when no
+/// `'` or `\` is present; otherwise double-quoted with `\"` and `\\` escapes)
+/// so GCC's response file parser preserves literal quotes and spaces.
 pub async fn write_response_file(
     flags: &[String],
     temp_dir: &Path,
@@ -437,5 +470,169 @@ mod tests {
         assert!(!stale.exists());
         assert!(fresh.exists());
         assert!(other.exists());
+    }
+
+    /// Reference implementation of GNU libiberty's `buildargv` tokenizer
+    /// (`libiberty/argv.c`), which GCC uses to parse `@file` response files.
+    fn parse_libiberty_buildargv(input: &str) -> Vec<String> {
+        let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c');
+        let mut argv = Vec::new();
+        let mut chars = input.chars().peekable();
+
+        loop {
+            while chars.peek().copied().is_some_and(is_space) {
+                chars.next();
+            }
+            if chars.peek().is_none() {
+                break;
+            }
+
+            let mut arg = String::new();
+            let mut squote = false;
+            let mut dquote = false;
+            let mut bsquote = false;
+
+            for c in chars.by_ref() {
+                if is_space(c) && !squote && !dquote && !bsquote {
+                    break;
+                }
+                if bsquote {
+                    bsquote = false;
+                    arg.push(c);
+                } else if c == '\\' {
+                    bsquote = true;
+                } else if squote {
+                    if c == '\'' {
+                        squote = false;
+                    } else {
+                        arg.push(c);
+                    }
+                } else if dquote {
+                    if c == '"' {
+                        dquote = false;
+                    } else {
+                        arg.push(c);
+                    }
+                } else if c == '\'' {
+                    squote = true;
+                } else if c == '"' {
+                    dquote = true;
+                } else {
+                    arg.push(c);
+                }
+            }
+            argv.push(arg);
+        }
+
+        argv
+    }
+
+    #[test]
+    fn test_replace_path_backslashes_preserves_multibyte_utf8() {
+        assert_eq!(
+            replace_path_backslashes(r"C:\Users\José\项目\include"),
+            "C:/Users/José/项目/include"
+        );
+        assert_eq!(
+            replace_path_backslashes(r#"-DNAME=\"Café\""#),
+            r#"-DNAME=\"Café\""#
+        );
+        assert_eq!(
+            replace_path_backslashes(r"-I C:\Users\José\🚀\inc"),
+            "-I C:/Users/José/🚀/inc"
+        );
+    }
+
+    #[test]
+    fn test_render_response_file_preserves_utf8_and_single_quotes_under_buildargv() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let flags = vec![
+            r"-IC:\Users\José\项目\include".to_string(),
+            r#"-DNAME=\"Café\""#.to_string(),
+            "-IC:/Users/O'Brien/inc".to_string(),
+            "-DSEP=','".to_string(),
+            r#"-DNAME="Bob's Board""#.to_string(),
+            r#"-DOTHER=\"Bob's Board\""#.to_string(),
+            r"-IC:\Users\José O'Brien\项目\inc".to_string(),
+            "-O2".to_string(),
+        ];
+        let (_path, content) = render_response_file(&flags, tmp.path(), "utf8_quotes");
+        let parsed = parse_libiberty_buildargv(&content);
+
+        assert_eq!(
+            parsed,
+            vec![
+                "-IC:/Users/José/项目/include",
+                r#"-DNAME="Café""#,
+                "-IC:/Users/O'Brien/inc",
+                "-DSEP=','",
+                r#"-DNAME="Bob's Board""#,
+                r#"-DOTHER="Bob's Board""#,
+                "-IC:/Users/José O'Brien/项目/inc",
+                "-O2",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_render_response_file_single_quote_path_does_not_swallow_following_flags() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let flags = vec!["-IC:/Users/O'Brien/inc".to_string(), "-O2".to_string()];
+        let (_path, content) = render_response_file(&flags, tmp.path(), "apostrophe");
+        let parsed = parse_libiberty_buildargv(&content);
+        assert_eq!(parsed, vec!["-IC:/Users/O'Brien/inc", "-O2"]);
+    }
+
+    #[test]
+    fn test_render_response_file_handles_whitespace_and_empty_tokens_under_buildargv() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let flags = vec![
+            "-DFOO=a\tb".to_string(),
+            String::new(),
+            "-I/path with spaces".to_string(),
+        ];
+        let (_path, content) = render_response_file(&flags, tmp.path(), "ws_empty");
+        let parsed = parse_libiberty_buildargv(&content);
+        assert_eq!(parsed, vec!["-DFOO=a\tb", "", "-I/path with spaces"]);
+    }
+
+    #[test]
+    fn test_quote_response_file_token_round_trips_backslashes_and_mixed_quotes() {
+        let cases = [
+            r"-O2",
+            r"-IC:/Users/José/项目/include",
+            r"-IC:/Users/O'Brien/inc",
+            r"-DSEP=','",
+            r#"-DNAME="Café""#,
+            r#"-DNAME="Bob's Board""#,
+            r"a\b",
+            r#"a\"b"#,
+            r"a\'b",
+            r#"'both' and "quotes" and \slash"#,
+            "",
+        ];
+        for token in cases {
+            let quoted = quote_response_file_token(token);
+            let parsed = parse_libiberty_buildargv(&quoted);
+            assert_eq!(
+                parsed,
+                vec![token],
+                "token {token:?} encoded as {quoted:?} did not round-trip"
+            );
+        }
+        // Verify expected canonical renderings for key cases
+        assert_eq!(
+            quote_response_file_token("-IC:/Users/O'Brien/inc"),
+            r#""-IC:/Users/O'Brien/inc""#
+        );
+        assert_eq!(quote_response_file_token("-DSEP=','"), r#""-DSEP=','""#);
+        assert_eq!(
+            quote_response_file_token(r#"-DNAME="Bob's Board""#),
+            r#""-DNAME=\"Bob's Board\"""#
+        );
+        assert_eq!(
+            quote_response_file_token(r#"-DNAME="Café""#),
+            r#"'-DNAME="Café"'"#
+        );
     }
 }
