@@ -21,25 +21,35 @@ async fn resolve_open_family_is_total_and_bounded() {
 /// FastLED/fbuild#2083: family inference runs outside the WebSocket open
 /// cap, so it needs its own bound. A stalled `available_ports()` walk must
 /// fall back at the bound instead of holding the attach.
+///
+/// The stalled inference blocks on a channel the TEST releases, and there is
+/// no wall-clock assertion: the only way this can resolve to the fallback is
+/// the bound firing. That is deliberate (2026-12-08). The old form slept
+/// 500 ms on a blocking thread and asserted the resolver returned in under
+/// 400 ms; on a starved Dell runner (`load=49`, nproc=64) the 20 ms tokio
+/// timer woke 622 ms late, so the sleep won the race and required
+/// `glibc 2.17 floor / Check` went red on main (job 147597653566) while the
+/// sibling linux runner passed the same sha. A scheduler-sensitive wall
+/// clock must not gate a test about which branch the timer takes.
 #[tokio::test]
 async fn resolve_family_bounded_falls_back_when_inference_stalls() {
-    let started = std::time::Instant::now();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let family = resolve_family_bounded(
         "COM_SLOW_ENUM",
-        || {
-            std::thread::sleep(Duration::from_millis(500));
+        move || {
+            // Self-releasing after 5 s (10x the bound, and far past the
+            // 0.6 s timer skew seen on a starved runner) keeps a lost bound
+            // a FAILURE rather than a hung CI job.
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
             Some(crate::boards::BoardFamily::Esp32NativeUsbCdc)
         },
         Duration::from_millis(20),
         None,
     )
     .await;
+    // Release the abandoned blocking resolver so no thread outlives the test.
+    drop(release_tx);
     assert_eq!(family, crate::boards::BoardFamily::CdcAcmBridge);
-    assert!(
-        started.elapsed() < Duration::from_millis(400),
-        "resolver must return at its bound, took {:?}",
-        started.elapsed()
-    );
 }
 
 /// The bound must not discard a family that arrives in time.
