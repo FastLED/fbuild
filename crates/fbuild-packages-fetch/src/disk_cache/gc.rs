@@ -8,7 +8,7 @@
 
 use super::budget::CacheBudget;
 use super::index::CacheIndex;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Report of a GC run.
 #[derive(Debug, Clone, Default)]
@@ -172,17 +172,8 @@ pub fn reconcile(index: &CacheIndex) -> rusqlite::Result<GcReport> {
     }
 
     // Phase 2: walk filesystem, remove orphan files not in the index
-    // Collect all known relative paths from the index for membership checks
     let all_entries = index.all_entries()?;
-    let mut known_paths = std::collections::HashSet::new();
-    for entry in &all_entries {
-        if let Some(ref p) = entry.archive_path {
-            known_paths.insert(cache_root.join(p));
-        }
-        if let Some(ref p) = entry.installed_path {
-            known_paths.insert(cache_root.join(p));
-        }
-    }
+    let preserved = PreservedPaths::collect(&cache_root, &all_entries);
 
     for phase_root in &[
         super::paths::archives_root(&cache_root),
@@ -191,8 +182,7 @@ pub fn reconcile(index: &CacheIndex) -> rusqlite::Result<GcReport> {
         if !phase_root.exists() {
             continue;
         }
-        remove_partial_dirs(phase_root, &mut report);
-        remove_orphan_entries(phase_root, &known_paths, &mut report);
+        remove_orphan_entries(phase_root, &preserved, &mut report);
     }
     remove_compact_staging(&cache_root, &mut report);
 
@@ -241,86 +231,86 @@ fn compact_staging_reconciliation_skips_active_installers() {
     assert_eq!(report.orphan_files_removed, 1);
 }
 
-/// Remove leaf directories (version-level) that are not tracked by the index.
-fn remove_orphan_entries(
-    root: &Path,
-    known_paths: &std::collections::HashSet<PathBuf>,
-    report: &mut GcReport,
-) {
-    // Walk two levels: kind/stem/hash/version
-    if let Ok(entries) = walkdir_sync(root) {
-        for path in entries {
-            if !path.is_dir() {
-                continue;
-            }
-            // Skip .partial dirs (handled separately)
-            if path
-                .file_name()
-                .map(|n| n.to_string_lossy().ends_with(".partial"))
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            // Only remove leaf dirs (those with no subdirectories)
-            let has_subdirs = std::fs::read_dir(&path)
-                .map(|rd| rd.filter_map(|e| e.ok()).any(|e| e.path().is_dir()))
-                .unwrap_or(true);
-            if has_subdirs {
-                continue;
-            }
-            // If this leaf dir isn't known to the index, it's an orphan
-            if !known_paths.contains(&path) {
-                let _ = std::fs::remove_dir_all(&path);
-                report.orphan_files_removed += 1;
-            }
-        }
-    }
+struct PreservedPaths {
+    /// Normalized keys for tracked installed directories and tracked archive files/directories.
+    roots: std::collections::HashSet<String>,
+    /// Normalized keys for every strict ancestor directory of a preserved root up to `cache_root`.
+    ancestors: std::collections::HashSet<String>,
 }
 
-/// Remove any `.partial` directories (incomplete downloads/installs).
-fn remove_partial_dirs(root: &Path, report: &mut GcReport) {
-    if let Ok(walker) = walkdir_sync(root) {
-        for entry in walker {
-            let path = entry;
-            if path.is_dir()
-                && path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().ends_with(".partial"))
-                    .unwrap_or(false)
-            {
-                let _ = std::fs::remove_dir_all(&path);
-                report.orphan_files_removed += 1;
-            }
-        }
-    }
-}
+impl PreservedPaths {
+    fn collect(cache_root: &Path, entries: &[super::index::CacheEntry]) -> Self {
+        let root_key = fbuild_core::path::normalize_for_key(cache_root);
+        let mut roots = std::collections::HashSet::new();
+        let mut ancestors = std::collections::HashSet::new();
 
-/// Simple recursive directory walker (no external dependency needed here).
-/// Uses symlink_metadata to avoid following symlinks and prevent infinite recursion.
-fn walkdir_sync(root: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
-    let mut result = Vec::new();
-    if root.is_dir() {
-        for entry in std::fs::read_dir(root)? {
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let path = entry.path();
-            // Use symlink_metadata to avoid following symlinks
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            result.push(path.clone());
-            // Only recurse into real directories, not symlinks
-            if meta.is_dir() {
-                if let Ok(children) = walkdir_sync(&path) {
-                    result.extend(children);
+        for entry in entries {
+            for rel in entry.archive_path.iter().chain(entry.installed_path.iter()) {
+                let full = fbuild_core::path::normalize(&cache_root.join(rel));
+                roots.insert(fbuild_core::path::normalize_for_key(&full));
+
+                let mut cursor = full.parent();
+                while let Some(ancestor) = cursor {
+                    let ancestor_key = fbuild_core::path::normalize_for_key(ancestor);
+                    let inserted = ancestors.insert(ancestor_key.clone());
+                    if !inserted || ancestor_key == root_key {
+                        break;
+                    }
+                    cursor = ancestor.parent();
                 }
             }
         }
+
+        Self { roots, ancestors }
     }
-    Ok(result)
+}
+
+/// Recursively remove unindexed files, symlinks, `.partial` staging directories,
+/// and orphan subtrees under a phase root (`archives/` or `installed/`).
+///
+/// - Any path matching a known tracked root (an installed directory or tracked
+///   archive file/directory) is preserved intact without descending into it.
+/// - Any directory that is an ancestor of a known tracked path is preserved and
+///   traversed so untracked siblings inside it can be pruned.
+/// - Any other file, symlink, or directory subtree is an orphan and is removed
+///   in a single pass, keeping `reconcile()` idempotent.
+fn remove_orphan_entries(dir: &Path, preserved: &PreservedPaths, report: &mut GcReport) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let key = fbuild_core::path::normalize_for_key(&path);
+
+        if preserved.roots.contains(&key) {
+            continue;
+        }
+
+        if meta.is_dir() {
+            if preserved.ancestors.contains(&key) {
+                remove_orphan_entries(&path, preserved, report);
+            } else if std::fs::remove_dir_all(&path).is_ok() {
+                report.orphan_files_removed += 1;
+            }
+        } else if remove_orphan_leaf(&path, &meta).is_ok() {
+            report.orphan_files_removed += 1;
+        }
+    }
+}
+
+/// Remove an orphan non-directory entry (regular file or symlink) without
+/// following symlinks.
+fn remove_orphan_leaf(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    if meta.file_type().is_symlink() {
+        // On Windows, directory symlinks require `remove_dir`; regular/file
+        // symlinks use `remove_file`. Neither follows the target.
+        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 /// Remove a file or directory.
@@ -556,5 +546,173 @@ mod tests {
             .unwrap();
         assert!(entry.installed_path.is_none());
         assert!(entry.installed_bytes.is_none());
+    }
+
+    #[test]
+    fn test_reconcile_preserves_valid_install_subdirs_and_tracked_archives() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = super::super::DiskCache::open_at(tmp.path()).unwrap();
+
+        // Valid tracked install with nested subdirectories and .install_complete
+        let install_rel = "installed/toolchains/avr-gcc/abc123/7.3.0";
+        let install_root = tmp.path().join(install_rel);
+        std::fs::create_dir_all(install_root.join("bin")).unwrap();
+        std::fs::create_dir_all(install_root.join("include/avr")).unwrap();
+        std::fs::write(install_root.join("bin/avr-gcc"), b"compiler").unwrap();
+        std::fs::write(install_root.join("include/avr/io.h"), b"#pragma once\n").unwrap();
+        std::fs::write(
+            super::super::paths::install_complete_sentinel(&install_root),
+            b"",
+        )
+        .unwrap();
+        cache
+            .record_install(
+                Kind::Toolchains,
+                "https://example.com/avr-gcc.tar.gz",
+                "7.3.0",
+                install_rel,
+                1024,
+            )
+            .unwrap();
+
+        // Valid tracked archive file inside a version leaf directory
+        let archive_rel = "archives/packages/example/abc123/1.0/avr.tar.gz";
+        let archive_file = tmp.path().join(archive_rel);
+        std::fs::create_dir_all(archive_file.parent().unwrap()).unwrap();
+        std::fs::write(&archive_file, b"archive-bytes").unwrap();
+        cache
+            .record_archive(
+                Kind::Packages,
+                "https://example.com/avr.tar.gz",
+                "1.0",
+                archive_rel,
+                512,
+                "deadbeef",
+            )
+            .unwrap();
+
+        // Genuine unindexed orphan directory
+        let orphan_dir = tmp.path().join("installed/packages/orphan/def/1.0");
+        std::fs::create_dir_all(&orphan_dir).unwrap();
+        std::fs::write(orphan_dir.join("stale.txt"), b"orphan").unwrap();
+
+        let report = cache.reconcile().unwrap();
+        assert!(report.orphan_files_removed >= 1);
+        assert_eq!(report.orphan_rows_cleaned, 0);
+        assert!(
+            !orphan_dir.exists(),
+            "unindexed orphan dir should be removed"
+        );
+        assert!(
+            install_root.join("bin/avr-gcc").is_file(),
+            "bin/avr-gcc inside valid install must be preserved"
+        );
+        assert!(
+            install_root.join("include/avr/io.h").is_file(),
+            "include/avr/io.h inside valid install must be preserved"
+        );
+        assert!(
+            super::super::paths::install_complete_sentinel(&install_root).is_file(),
+            ".install_complete sentinel must be preserved"
+        );
+        assert!(
+            archive_file.is_file(),
+            "tracked archive file must be preserved"
+        );
+
+        // Second pass must be idempotent
+        let second = cache.reconcile().unwrap();
+        assert_eq!(
+            second.orphan_files_removed, 0,
+            "second reconcile pass should remove zero additional files"
+        );
+        assert_eq!(second.orphan_rows_cleaned, 0);
+        assert!(install_root.join("bin/avr-gcc").is_file());
+        assert!(install_root.join("include/avr/io.h").is_file());
+        assert!(archive_file.is_file());
+    }
+
+    #[test]
+    fn test_reconcile_removes_orphan_siblings_next_to_tracked_entries() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = super::super::DiskCache::open_at(tmp.path()).unwrap();
+
+        // Valid install that happens to contain an internal *.partial subdir
+        let install_rel = "installed/toolchains/avr-gcc/abc123/7.3.0";
+        let install_root = tmp.path().join(install_rel);
+        std::fs::create_dir_all(install_root.join("share/templates.partial")).unwrap();
+        std::fs::write(
+            install_root.join("share/templates.partial/keep.txt"),
+            b"internal",
+        )
+        .unwrap();
+        std::fs::write(
+            super::super::paths::install_complete_sentinel(&install_root),
+            b"",
+        )
+        .unwrap();
+        cache
+            .record_install(
+                Kind::Toolchains,
+                "https://example.com/avr-gcc.tar.gz",
+                "7.3.0",
+                install_rel,
+                256,
+            )
+            .unwrap();
+
+        // Sibling orphan install with nested subdirs + sibling .partial staging dir
+        let orphan_sibling = tmp.path().join("installed/toolchains/avr-gcc/abc123/7.2.0");
+        std::fs::create_dir_all(orphan_sibling.join("bin")).unwrap();
+        std::fs::write(orphan_sibling.join("bin/old-gcc"), b"old").unwrap();
+        let partial_sibling = tmp
+            .path()
+            .join("installed/toolchains/avr-gcc/abc123/7.4.0.partial");
+        std::fs::create_dir_all(&partial_sibling).unwrap();
+        std::fs::write(partial_sibling.join("tmp.bin"), b"partial").unwrap();
+
+        // Tracked archive recorded with absolute path (matching lnk resolver) + orphan siblings
+        let archive_dir = tmp.path().join("archives/lnk-blobs/blob/abc123/sha1");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        let tracked_blob = archive_dir.join("blob.bin");
+        std::fs::write(&tracked_blob, b"blob").unwrap();
+        cache
+            .record_archive(
+                Kind::LnkBlobs,
+                "https://example.com/blob.bin",
+                "sha1",
+                &tracked_blob.to_string_lossy(),
+                4,
+                "sha1",
+            )
+            .unwrap();
+        let orphan_file = archive_dir.join("untracked.tmp");
+        std::fs::write(&orphan_file, b"junk").unwrap();
+        let orphan_subdir = archive_dir.join("stray_dir");
+        std::fs::create_dir_all(&orphan_subdir).unwrap();
+        std::fs::write(orphan_subdir.join("x"), b"x").unwrap();
+
+        let report = cache.reconcile().unwrap();
+        assert_eq!(report.orphan_rows_cleaned, 0);
+        assert!(report.orphan_files_removed >= 4);
+
+        // Valid entries survive completely
+        assert!(
+            install_root
+                .join("share/templates.partial/keep.txt")
+                .is_file()
+        );
+        assert!(tracked_blob.is_file());
+
+        // All orphan siblings removed on first pass
+        assert!(!orphan_sibling.exists());
+        assert!(!partial_sibling.exists());
+        assert!(!orphan_file.exists());
+        assert!(!orphan_subdir.exists());
+
+        // Idempotent on second pass
+        let second = cache.reconcile().unwrap();
+        assert_eq!(second.orphan_files_removed, 0);
+        assert_eq!(second.orphan_rows_cleaned, 0);
     }
 }
