@@ -727,3 +727,185 @@ fn unclosed_char_literal_recovers_on_unescaped_newline() {
         assert_eq!(refs[0].path, "SPI.h");
     }
 }
+
+#[test]
+fn active_scan_ignores_ifdef_inside_block_comment() {
+    let src = "/*\n#ifdef NEVER_DEFINED\n*/\n#include <SPI.h>\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(refs[0].span, Span { line: 4, col: 1 });
+}
+
+#[test]
+fn active_scan_ignores_ifdef_inside_raw_string() {
+    let src = "const char* doc = R\"(\n#ifdef NEVER_DEFINED\n)\";\n#include <Wire.h>\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["Wire.h"], "got {refs:?}");
+    assert_eq!(refs[0].span, Span { line: 4, col: 1 });
+}
+
+#[test]
+fn active_scan_ignores_undef_inside_block_comment() {
+    let src =
+        "#define USE_SPI 1\n/*\n#undef USE_SPI\n*/\n#ifdef USE_SPI\n#include <SPI.h>\n#endif\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    let defs = active_defines(src, &HashMap::new());
+    assert_eq!(defs.get("USE_SPI").map(String::as_str), Some("1"));
+}
+
+#[test]
+fn active_scan_ignores_directives_inside_custom_delim_raw_string() {
+    let src = "const char* doc = R\"TAG(\n#if 0\n)TAG\";\n#define USE_WIRE 1\n#ifdef USE_WIRE\n#include <Wire.h>\n#endif\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["Wire.h"], "got {refs:?}");
+
+    let src2 = "const char* doc = u8R\"TAG(\n#ifdef NEVER_DEFINED\n)TAG\";\n#include <Wire.h>\n";
+    let refs2 = scan_active(src2, &HashMap::new());
+    let paths2: Vec<&str> = refs2.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths2, vec!["Wire.h"], "got {refs2:?}");
+}
+
+#[test]
+fn active_scan_handles_inline_block_comments_before_and_around_hash() {
+    let src = "/* leading */ #define USE_SPI 1\n\
+               /* a */ # /* b */ ifdef /* c */ USE_SPI\n\
+               #include <SPI.h>\n\
+               #endif\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+
+    let pruned = "/* leading */ # /* mid */ ifdef NEVER_DEFINED\n\
+                  #include <dead.h>\n\
+                  #endif\n\
+                  #include <alive.h>\n";
+    let refs = scan_active(pruned, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["alive.h"], "got {refs:?}");
+}
+
+#[test]
+fn active_scan_tracks_block_comment_opened_on_directive_line() {
+    let src = "#define USE_SPI 1 /* comment\n\
+               #undef USE_SPI\n\
+               #include <evil.h>\n\
+               */\n\
+               #ifdef USE_SPI\n\
+               #include <SPI.h>\n\
+               #endif\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+}
+
+#[test]
+fn active_scan_does_not_open_block_comment_or_raw_string_inside_literals_or_line_comments() {
+    for src in [
+        "const char* s = \"/*\";\n#ifdef NEVER_DEFINED\n#include <dead.h>\n#endif\n#include <SPI.h>\n",
+        "const char* s = \"R\\\"(\";\n#ifdef NEVER_DEFINED\n#include <dead.h>\n#endif\n#include <SPI.h>\n",
+        "// /* not a block comment\n#ifdef NEVER_DEFINED\n#include <dead.h>\n#endif\n#include <SPI.h>\n",
+        "// R\"( not a raw string\n#ifdef NEVER_DEFINED\n#include <dead.h>\n#endif\n#include <SPI.h>\n",
+        "char c = '\"'; /* real comment\n#ifdef NEVER_DEFINED\n*/\n#include <SPI.h>\n",
+        "const uint32_t BAUD = 115'200; /* real comment\n#ifdef NEVER_DEFINED\n*/\n#include <SPI.h>\n",
+    ] {
+        let refs = scan_active(src, &HashMap::new());
+        let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, vec!["SPI.h"], "failed for {src:?}: got {refs:?}");
+    }
+}
+
+#[test]
+fn active_scan_self_include_guard_ignores_leading_block_comment() {
+    let known: HashSet<String> = ["FOO_H".to_string(), "LOCAL_FEATURE".to_string()].into();
+    let src = "/*\n#ifdef EXAMPLE\n#endif\n*/\n\
+               #ifndef FOO_H\n\
+               #define FOO_H\n\
+               #define LOCAL_FEATURE 1\n\
+               #ifdef LOCAL_FEATURE\n\
+               #include <wanted.h>\n\
+               #else\n\
+               #include <unwanted.h>\n\
+               #endif\n\
+               #endif\n";
+    let refs = scan_active_with_known(src, &HashMap::new(), &known);
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["wanted.h"], "got {refs:?}");
+}
+
+#[test]
+fn active_scan_handles_block_comment_in_if_condition() {
+    let mut defines = HashMap::new();
+    defines.insert("A".to_string(), "1".to_string());
+    defines.insert("B".to_string(), "1".to_string());
+    let src = "#if defined(A) /* comment */ && defined(B)\n\
+               #include <SPI.h>\n\
+               #endif\n";
+    let refs = scan_active(src, &defines);
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+
+    // When B is absent, the RHS after the inline comment must still be evaluated.
+    defines.remove("B");
+    let pruned = scan_active(src, &defines);
+    assert!(
+        pruned.is_empty(),
+        "RHS after inline comment must prune when B is absent: {pruned:?}"
+    );
+}
+
+#[test]
+fn active_scan_handles_multiline_block_comment_closing_before_directive() {
+    let src = "/* header\n*/ #ifdef NEVER_DEFINED\n#include <dead.h>\n#endif\n#include <SPI.h>\n";
+    let refs = scan_active(src, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(refs[0].span, Span { line: 5, col: 1 });
+
+    // When code preceded `/*`, `#ifdef` after `*/` is NOT at line start.
+    let not_directive = "int x = 1; /* comment\n*/ #ifdef NEVER_DEFINED\n#include <SPI.h>\n";
+    let refs = scan_active(not_directive, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+}
+
+#[test]
+fn active_scan_tracks_raw_string_opened_on_define_and_inside_dead_branch() {
+    let define_raw =
+        "#define DOC R\"TAG(\n#ifdef NEVER_DEFINED\n#include <evil.h>\n)TAG\"\n#include <SPI.h>\n";
+    let refs = scan_active(define_raw, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(refs[0].span, Span { line: 5, col: 1 });
+
+    let dead_raw = "#ifdef NEVER_DEFINED\nconst char* s = R\"TAG(\n#endif\n)TAG\";\n#include <dead.h>\n#endif\n#include <SPI.h>\n";
+    let refs = scan_active(dead_raw, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(refs[0].span, Span { line: 7, col: 1 });
+}
+
+#[test]
+fn active_scan_handles_crlf_and_utf8_around_comments_and_raw_strings() {
+    let crlf = "/*\r\n#ifdef NEVER_DEFINED\r\n*/\r\nconst char* s = R\"(\r\n#if 0\r\n)\";\r\n#define USE_SPI 1\r\n#ifdef USE_SPI\r\n#include <SPI.h>\r\n#endif\r\n";
+    let refs = scan_active(crlf, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(refs[0].span, Span { line: 9, col: 1 });
+
+    let utf8 = "/* café\n#ifdef NEVER_DEFINED\n*/\n#define USE_SPI 1 // résumé\n#ifdef /* 日本語 */ USE_SPI\n#include <SPI.h>\n#endif\n";
+    let refs = scan_active(utf8, &HashMap::new());
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+}
+
+#[test]
+fn defined_macro_names_ignores_block_comments_and_raw_strings() {
+    let src = "/*\n#define COMMENTED_OUT 1\n*/\nconst char* s = R\"(\n#define IN_RAW 1\n)\";\n#define REAL_MACRO 1\n";
+    let names = defined_macro_names(src);
+    assert_eq!(names, vec!["REAL_MACRO"]);
+}
