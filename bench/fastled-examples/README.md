@@ -13,11 +13,12 @@ fresh `FileKvStore`:
 - **Cold** — empty cache. Wall-clock includes the scanner walk over the
   FastLED `src/` tree (~1000 files), the 2-pass LDF reconciliation, and
   the cache write. This dominates total time.
-- **Warm** — cache pre-populated. Wall-clock includes the cache-key
-  compute (sorted seed/header content hashing, bounded by `cache_key`
-  itself) and the bincode decode of the cached `Selection`.
-  `from_cache = true` is asserted so silent re-misses surface
-  immediately.
+- **Warm** — cache pre-populated, measured `--warm-samples` times
+  (default 5). Wall-clock includes the cache-key compute (sorted
+  seed/header content hashing, bounded by `cache_key` itself) and the
+  bincode decode of the cached `Selection`. Every call asserts
+  `from_cache = true` so silent re-misses surface immediately. The row
+  reports the **median** of the samples plus their spread (`warm max`).
 
 The framework library set is a synthetic Teensyduino-class stub built
 via `MiniFramework`. The bench measures resolver throughput, not the
@@ -40,10 +41,15 @@ FASTLED_DIR=/path/to/fastled \
   soldr cargo run --release -p fbuild-bench-fastled-examples --bin bench-fastled-examples \
   -- --json bench/fastled-examples/report.json
 
-# Enforce AC#5 (≤ 50 ms warm per example). Exits 1 on breach.
+# Enforce AC#5 (≤ 50 ms median warm per example). Exits 1 on breach.
 FASTLED_DIR=/path/to/fastled \
   soldr cargo run --release -p fbuild-bench-fastled-examples --bin bench-fastled-examples \
   -- --max-warm-ms 50
+
+# Take more warm samples per example (default 5) for a noisier host.
+FASTLED_DIR=/path/to/fastled \
+  soldr cargo run --release -p fbuild-bench-fastled-examples --bin bench-fastled-examples \
+  -- --max-warm-ms 50 --warm-samples 9
 ```
 
 The crate carries two binaries (`bench-fastled-examples` and
@@ -58,8 +64,16 @@ treat a partial matrix as a failure, not a pass.
 
 `--max-warm-ms <f64>` is the CI gate for AC#5. When provided, the
 binary prints the full results table, then exits 1 if any example's
-warm timing exceeds the threshold; the error message lists every
-breach. The threshold is also echoed in the report header (`- Warm
+**median** warm timing exceeds the threshold; the error message lists
+every breach with both its median and its worst sample.
+
+The median (over `--warm-samples`, default 5) is what keeps the gate
+honest on a shared host. With a single sample, 2 of 8 consecutive runs
+on 2026-12-07 breached while every example's steady band sat at
+36-45 ms: Chromancer hit 50.69 ms while a sibling `nix eval` held four
+cores, and Blink hit 58.89 ms on the first run after a load spike. A
+real resolver regression lifts every sample, so the median still
+breaches; one scheduling hiccup no longer does. The threshold is also echoed in the report header (`- Warm
 threshold: 50.00 ms`) and recorded under the top-level `max_warm_ms`
 key in the JSON report, with the breach list under `breaches`.
 
@@ -172,6 +186,28 @@ not host load. No resolver regression against 2026-11-01 / 2026-11-11 /
 2026-12-05 (the cold spread here is the same 78-107 ms band, warm overlaps
 all three captures).
 
+Captured 2026-12-08 on the same NixOS / 16-core host at fbuild `origin/main`
+`c9b8a3c7` (post-#2296) against FastLED `master` `9c1a4aff28`, eight runs of
+the `--max-warm-ms 50` command above, host 1-min load 3.2-11.5/16 (a sibling
+`nix eval` spiked to 400% CPU mid-capture). This is the capture that added
+multi-sample median gating:
+
+| example       | cold (ms) | warm median (ms) | warm max (ms) |
+|---------------|----------:|-----------------:|--------------:|
+| Blink         |  87-116   |  36.2-39.8       |  58.9  |
+| Pacifica      |  80-93    |  35.9-43.4       |  43.4  |
+| Animartrix    |  87-105   |  40.0-45.2       |  45.2  |
+| Audio         |  79-92    |  35.6-41.0       |  41.0  |
+| BlurBenchmark |  80-91    |  35.8-44.7       |  44.7  |
+| Chromancer    |  78-99    |  36.4-50.7       |  50.7  |
+
+Two of the eight single-shot runs breached (Chromancer 50.69 ms at load 11.5,
+Blink 58.89 ms on the run after the spike) while the other six exited 0 and
+all 48 warm samples had a median of 38.9 ms. Even the breached samples sit in
+the same 36-45 ms band as every earlier capture, i.e. the failures were
+scheduling noise, not a resolver regression — exactly the false red the
+median gate removes.
+
 ## Curated example set
 
 The harness intentionally runs a small representative subset rather than
@@ -185,9 +221,10 @@ The current set spans:
 
 ## CI
 
-The `fastled-examples` job in `.github/workflows/bench-205.yml` runs on
-every PR that touches the resolver crates, this bench, or the workflow
-itself. CI checks out FastLED at a pinned release tag (currently
+The `fastled-examples` job in `.github/workflows/bench-205.yml` runs from
+`ci-full` — on every push/merge_group, and on a PR once it carries the
+`ci-full` label (the same tier that runs the resolver's cold/warm
+criterion benches). CI checks out FastLED at a pinned release tag (currently
 `3.10.3`) so measurements are reproducible, then runs the bench with
 `--max-warm-ms 50` and uploads the JSON report as an artifact. The
 threshold is the AC#5 enforcement gate (see "AC#5 enforcement" above);
