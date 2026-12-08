@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use fbuild_core::{FbuildError, Result, path::NormalizedPath};
 use prost::Message;
@@ -487,6 +487,74 @@ fn split_archive_path(path: &str) -> (String, String) {
     }
 }
 
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn has_unsafe_components(s: &str) -> bool {
+    Path::new(s)
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// Validate a raw archive entry path and split it into `(slice_name, rel)`.
+///
+/// Rejects empty paths, backslashes, NUL bytes, Windows drive prefixes, empty
+/// leading segments after the slice prefix (e.g. `toolchains//tmp/escaped`),
+/// and any `RootDir`, `Prefix`, or `ParentDir` component. Benign filenames
+/// containing literal `..` inside a normal component (e.g. `foo..bar.h`) are
+/// allowed.
+fn parse_safe_archive_path(path: &str) -> Result<(String, String)> {
+    let unsafe_err = || FbuildError::PackageError(format!("refusing unsafe archive path {path:?}"));
+    if path.is_empty()
+        || path.contains('\\')
+        || path.contains('\0')
+        || has_windows_drive_prefix(path)
+        || has_unsafe_components(path)
+    {
+        return Err(unsafe_err());
+    }
+    let (slice_name, rel) = split_archive_path(path);
+    if slice_name.is_empty()
+        || rel.starts_with('/')
+        || has_windows_drive_prefix(&rel)
+        || has_unsafe_components(&rel)
+    {
+        return Err(unsafe_err());
+    }
+    Ok((slice_name, rel))
+}
+
+/// Resolve an entry's destination path inside `slice_source(slice, cache_dir)`
+/// and verify that it stays within the slice root.
+fn resolve_restore_dest(
+    slice: &SliceDef,
+    cache_dir: &Path,
+    path: &str,
+    rel: &str,
+) -> Result<NormalizedPath> {
+    let unsafe_err = || FbuildError::PackageError(format!("refusing unsafe archive path {path:?}"));
+    let base = slice_source(slice, cache_dir);
+    if slice.is_file {
+        if !rel.is_empty() || path.contains('/') {
+            return Err(unsafe_err());
+        }
+        return Ok(base);
+    }
+    if rel.is_empty() {
+        return Err(unsafe_err());
+    }
+    let dest = base.join(rel);
+    let within_slice = dest
+        .relative_to(&base)
+        .is_some_and(|tail| !tail.as_os_str().is_empty());
+    if !within_slice {
+        return Err(unsafe_err());
+    }
+    Ok(dest)
+}
+
 // ─── restore ─────────────────────────────────────────────────────────────────
 
 /// Extract every slice in the archive back into `cache_dir` (and the fbuild
@@ -515,22 +583,12 @@ pub fn restore(archive: &Path, cache_dir: &Path) -> Result<CacheManifest> {
         if path == MANIFEST_ENTRY {
             continue;
         }
-        // Reject path traversal.
-        if path.contains("..") {
-            return Err(FbuildError::PackageError(format!(
-                "refusing unsafe archive path {path:?}"
-            )));
-        }
-        let (slice_name, rel) = split_archive_path(&path);
+        let (slice_name, rel) = parse_safe_archive_path(&path)?;
         let Some(slice) = find_slice(&slice_name) else {
             // Unknown slice (forward-compat) — skip rather than fail.
             continue;
         };
-        let dest = if slice.is_file {
-            slice_source(slice, cache_dir)
-        } else {
-            slice_source(slice, cache_dir).join(&rel)
-        };
+        let dest = resolve_restore_dest(slice, cache_dir, &path, &rel)?;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 FbuildError::PackageError(format!("mkdir {}: {e}", parent.display()))
@@ -547,256 +605,5 @@ pub fn restore(archive: &Path, cache_dir: &Path) -> Result<CacheManifest> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write(root: &Path, rel: &str, contents: &str) {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, contents).unwrap();
-    }
-
-    fn seed_cache(cache: &Path) {
-        write(cache, "toolchains/arm/bin/gcc.txt", "GCC");
-        write(cache, "toolchains/arm/lib/libc.a", "LIBC");
-        write(cache, "platforms/lpc8xx/core.h", "CORE");
-        write(cache, "archives/arm-gcc.tar.gz", "TARBALL");
-        write(cache, "installed/marker", "OK");
-        write(cache, "index.sqlite", "SQLITE-DB");
-    }
-
-    fn seed_build_payload(cache: &Path) {
-        write(cache, "core/0123abcd/main.cpp.o", "OBJ");
-        write(cache, "framework-libs/4567ef/libWiFi.a", "LIB");
-        write(cache, "library-selection/esp32/89ab.pb", "SEL");
-    }
-
-    const BUILD_PAYLOAD: [&str; 3] = ["core", "framework-libs", "library-selection"];
-
-    #[test]
-    fn default_save_leaves_out_build_payload_slices() {
-        let src = tempfile::tempdir().unwrap();
-        seed_cache(src.path());
-        seed_build_payload(src.path());
-        let archive = src.path().join("out.tar.zst");
-
-        let saved = save(
-            src.path(),
-            &archive,
-            &SliceSelection::Default,
-            &[],
-            DEFAULT_ZSTD_LEVEL,
-        )
-        .unwrap();
-
-        let names: Vec<_> = saved.slices.iter().map(|s| s.name.as_str()).collect();
-        for payload in BUILD_PAYLOAD {
-            assert!(
-                !names.contains(&payload),
-                "per-board payload slice {payload} must be opt-in: {names:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn build_payload_slices_round_trip_when_included() {
-        let src = tempfile::tempdir().unwrap();
-        seed_cache(src.path());
-        seed_build_payload(src.path());
-        let archive = src.path().join("payload.tar.zst");
-
-        let saved = save(
-            src.path(),
-            &archive,
-            &SliceSelection::Explicit(BUILD_PAYLOAD.iter().map(|s| s.to_string()).collect()),
-            &[],
-            DEFAULT_ZSTD_LEVEL,
-        )
-        .unwrap();
-        let names: Vec<_> = saved.slices.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, BUILD_PAYLOAD.to_vec());
-
-        let dst = tempfile::tempdir().unwrap();
-        restore(&archive, dst.path()).unwrap();
-        for rel in [
-            "core/0123abcd/main.cpp.o",
-            "framework-libs/4567ef/libWiFi.a",
-            "library-selection/esp32/89ab.pb",
-        ] {
-            assert_eq!(
-                std::fs::read(src.path().join(rel)).unwrap(),
-                std::fs::read(dst.path().join(rel)).unwrap(),
-                "mismatch restoring {rel}"
-            );
-        }
-        assert!(
-            !dst.path().join("toolchains").exists(),
-            "a payload archive must not carry packages"
-        );
-    }
-
-    #[test]
-    fn round_trip_default_slices_reproduces_tree() {
-        let src = tempfile::tempdir().unwrap();
-        seed_cache(src.path());
-        let archive = src.path().join("out.tar.zst");
-
-        let saved = save(
-            src.path(),
-            &archive,
-            &SliceSelection::Default,
-            &[],
-            DEFAULT_ZSTD_LEVEL,
-        )
-        .unwrap();
-        assert!(
-            saved.total_files() >= 6,
-            "manifest files: {}",
-            saved.total_files()
-        );
-        assert!(archive.is_file());
-
-        // Restore into a fresh cache dir and compare byte-for-byte.
-        let dst = tempfile::tempdir().unwrap();
-        let restored = restore(&archive, dst.path()).unwrap();
-        assert_eq!(restored.total_files(), saved.total_files());
-
-        for rel in [
-            "toolchains/arm/bin/gcc.txt",
-            "toolchains/arm/lib/libc.a",
-            "platforms/lpc8xx/core.h",
-            "archives/arm-gcc.tar.gz",
-            "installed/marker",
-            "index.sqlite",
-        ] {
-            assert_eq!(
-                std::fs::read(src.path().join(rel)).unwrap(),
-                std::fs::read(dst.path().join(rel)).unwrap(),
-                "mismatch restoring {rel}"
-            );
-        }
-    }
-
-    #[test]
-    fn verify_passes_for_clean_archive_and_reads_manifest() {
-        let src = tempfile::tempdir().unwrap();
-        seed_cache(src.path());
-        let archive = src.path().join("out.tar.zst");
-        save(
-            src.path(),
-            &archive,
-            &SliceSelection::Default,
-            &[],
-            DEFAULT_ZSTD_LEVEL,
-        )
-        .unwrap();
-
-        let m = verify(&archive).unwrap();
-        assert_eq!(m.format_version, FORMAT_VERSION);
-        // list == read_manifest yields the same slices.
-        let m2 = read_manifest(&archive).unwrap();
-        assert_eq!(m, m2);
-        assert!(
-            m.slices
-                .iter()
-                .any(|s| s.name == "toolchains" && s.file_count == 2)
-        );
-        assert!(
-            m.slices
-                .iter()
-                .any(|s| s.name == "index" && s.file_count == 1)
-        );
-    }
-
-    #[test]
-    fn include_exclude_selects_slices() {
-        let src = tempfile::tempdir().unwrap();
-        seed_cache(src.path());
-        let archive = src.path().join("out.tar.zst");
-        let saved = save(
-            src.path(),
-            &archive,
-            &SliceSelection::Explicit(vec!["toolchains".into(), "archives".into()]),
-            &["archives".into()],
-            DEFAULT_ZSTD_LEVEL,
-        )
-        .unwrap();
-        let names: Vec<_> = saved.slices.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["toolchains"],
-            "only toolchains survives include−exclude"
-        );
-    }
-
-    #[test]
-    fn unknown_slice_name_is_an_error() {
-        let src = tempfile::tempdir().unwrap();
-        let archive = src.path().join("out.tar.zst");
-        let err = save(
-            src.path(),
-            &archive,
-            &SliceSelection::Explicit(vec!["not_a_slice".into()]),
-            &[],
-            DEFAULT_ZSTD_LEVEL,
-        )
-        .unwrap_err();
-        assert!(format!("{err}").contains("unknown cache slice"));
-    }
-
-    #[test]
-    fn verify_detects_corruption() {
-        let src = tempfile::tempdir().unwrap();
-        seed_cache(src.path());
-        let archive = src.path().join("out.tar.zst");
-        let m = save(src.path(), &archive, &SliceSelection::Default, &[], 3).unwrap();
-
-        // Tamper: re-save with a mutated file but splice the OLD manifest back
-        // in is complex; instead assert verify() passes here and corruption is
-        // caught by the hash mismatch path via a hand-built bad manifest.
-        let bad = CacheManifest {
-            slices: m
-                .slices
-                .iter()
-                .map(|s| SliceInfo {
-                    content_hash: "deadbeef".into(),
-                    ..s.clone()
-                })
-                .collect(),
-            ..m.clone()
-        };
-        // A manifest whose hashes don't match the payload must fail verify.
-        // Re-pack with the bad manifest by writing a fresh archive.
-        let archive2 = src.path().join("bad.tar.zst");
-        write_archive_with_manifest(src.path(), &archive2, &bad);
-        let err = verify(&archive2).unwrap_err();
-        assert!(
-            format!("{err}").contains("failed verification"),
-            "got: {err}"
-        );
-    }
-
-    /// Test helper: pack the default slices but embed a caller-supplied
-    /// (possibly wrong) manifest, to exercise the verify() mismatch path.
-    fn write_archive_with_manifest(cache_dir: &Path, out: &Path, manifest: &CacheManifest) {
-        let file = File::create(out).unwrap();
-        let encoder = zstd::stream::write::Encoder::new(file, 3)
-            .unwrap()
-            .auto_finish();
-        let mut tar = tar::Builder::new(encoder);
-        tar.mode(tar::HeaderMode::Deterministic);
-        append_bytes(&mut tar, MANIFEST_ENTRY, &manifest.encode_to_vec()).unwrap();
-        for slice in SLICES.iter().filter(|s| s.default) {
-            for (rel, abs) in slice_files(slice, cache_dir).unwrap() {
-                let bytes = std::fs::read(&abs).unwrap();
-                append_bytes(
-                    &mut tar,
-                    &archive_path(slice.name, &rel, slice.is_file),
-                    &bytes,
-                )
-                .unwrap();
-            }
-        }
-        tar.finish().unwrap();
-    }
-}
+#[path = "cache_archive_tests.rs"]
+mod tests;
