@@ -74,9 +74,18 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Budgets in this module exist to prove WHICH message comes back, never the
+    /// wall clock: a test that also races the scheduler is a flake. CI's Dell
+    /// pool (6-CPU quota, `load=204.62 nproc=64`) starved a `spawn_blocking`
+    /// thread for a full 5.0 s and delivered a panic 16 ms after a 5 s budget
+    /// expired, reddening `linux / Check` on a PR that never touched this crate
+    /// (FastLED/fbuild#2297, run 47977839721). A budget no scheduler stall can
+    /// exhaust keeps the panic report deterministic.
+    const GENEROUS: Duration = Duration::from_secs(60);
+
     #[tokio::test]
     async fn returns_result_within_budget() {
-        let out = run_port_bound("op", "p", Duration::from_secs(5), Duration::ZERO, || Ok(7))
+        let out = run_port_bound("op", "p", GENEROUS, Duration::ZERO, || Ok(7))
             .await
             .unwrap();
         assert_eq!(out, 7);
@@ -92,7 +101,7 @@ mod tests {
             "native verify",
             "/dev/ttyACM1",
             Duration::from_millis(50),
-            Duration::from_secs(5),
+            GENEROUS,
             move || {
                 std::thread::sleep(Duration::from_millis(300));
                 flag.store(true, Ordering::SeqCst);
@@ -135,14 +144,31 @@ mod tests {
 
     #[tokio::test]
     async fn panic_is_reported() {
+        let err = run_port_bound::<(), _>("op", "p", GENEROUS, Duration::ZERO, || panic!("boom"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("op: blocking task panicked"),
+            "{err}"
+        );
+    }
+
+    /// The exact shape that reddened CI (FastLED/fbuild#2297): the blocking
+    /// thread reached its panic only AFTER the budget expired, so the grace --
+    /// not the join result -- decided the message. With no grace left the
+    /// report names a timeout and the port as still held, which is why
+    /// [`panic_is_reported`] needs a budget no scheduler stall can exhaust.
+    #[tokio::test]
+    async fn a_panic_after_the_budget_is_reported_as_a_timeout() {
         let err =
-            run_port_bound::<(), _>("op", "p", Duration::from_secs(5), Duration::ZERO, || {
+            run_port_bound::<(), _>("op", "p", Duration::from_millis(20), Duration::ZERO, || {
+                std::thread::sleep(Duration::from_millis(150));
                 panic!("boom")
             })
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("op: blocking task panicked"),
+            err.to_string().contains("op timed out after 0s on p"),
             "{err}"
         );
     }
