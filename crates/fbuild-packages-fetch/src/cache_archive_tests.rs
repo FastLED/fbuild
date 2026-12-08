@@ -235,7 +235,13 @@ fn write_archive_with_manifest(cache_dir: &Path, out: &Path, manifest: &CacheMan
         .auto_finish();
     let mut tar = tar::Builder::new(encoder);
     tar.mode(tar::HeaderMode::Deterministic);
-    append_bytes(&mut tar, MANIFEST_ENTRY, &manifest.encode_to_vec()).unwrap();
+    append_bytes(
+        &mut tar,
+        MANIFEST_ENTRY,
+        &manifest.encode_to_vec(),
+        FILE_MODE_DEFAULT,
+    )
+    .unwrap();
     for slice in SLICES.iter().filter(|s| s.default) {
         for (rel, abs) in slice_files(slice, cache_dir).unwrap() {
             let bytes = std::fs::read(&abs).unwrap();
@@ -243,6 +249,7 @@ fn write_archive_with_manifest(cache_dir: &Path, out: &Path, manifest: &CacheMan
                 &mut tar,
                 &archive_path(slice.name, &rel, slice.is_file),
                 &bytes,
+                FILE_MODE_DEFAULT,
             )
             .unwrap();
         }
@@ -266,7 +273,13 @@ fn write_raw_archive(out: &Path, entries: &[(&str, &[u8])]) {
         .auto_finish();
     let mut tar = tar::Builder::new(encoder);
     tar.mode(tar::HeaderMode::Deterministic);
-    append_bytes(&mut tar, MANIFEST_ENTRY, &manifest.encode_to_vec()).unwrap();
+    append_bytes(
+        &mut tar,
+        MANIFEST_ENTRY,
+        &manifest.encode_to_vec(),
+        FILE_MODE_DEFAULT,
+    )
+    .unwrap();
     for (raw_path, bytes) in entries {
         append_raw_entry(&mut tar, raw_path, bytes);
     }
@@ -424,4 +437,184 @@ fn restore_skips_safe_unknown_slice_for_forward_compat() {
         "OK"
     );
     assert!(!cache_dir.join("future_slice").exists());
+}
+
+fn archive_entry_modes(archive: &Path) -> BTreeMap<String, u32> {
+    let mut tar = open_tar(archive).unwrap();
+    let mut modes = BTreeMap::new();
+    for entry in tar.entries().unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path().unwrap().to_string_lossy().to_string();
+        let mode = entry.header().mode().unwrap();
+        modes.insert(path, mode);
+    }
+    modes
+}
+
+fn write_archive_with_modes(out: &Path, entries: &[(&str, &[u8], u32)]) {
+    let manifest = CacheManifest {
+        format_version: FORMAT_VERSION,
+        fbuild_version: env!("CARGO_PKG_VERSION").to_string(),
+        slices: Vec::new(),
+    };
+    let file = File::create(out).unwrap();
+    let encoder = zstd::stream::write::Encoder::new(file, 3)
+        .unwrap()
+        .auto_finish();
+    let mut tar = tar::Builder::new(encoder);
+    tar.mode(tar::HeaderMode::Deterministic);
+    append_bytes(
+        &mut tar,
+        MANIFEST_ENTRY,
+        &manifest.encode_to_vec(),
+        FILE_MODE_DEFAULT,
+    )
+    .unwrap();
+    for (path, bytes, mode) in entries {
+        append_bytes(&mut tar, path, bytes, *mode).unwrap();
+    }
+    tar.finish().unwrap();
+}
+
+#[test]
+fn save_verify_restore_preserves_unix_executable_permissions() {
+    let src = tempfile::tempdir().unwrap();
+    write(
+        src.path(),
+        "toolchains/arm/bin/arm-none-eabi-gcc",
+        "#!/bin/sh\necho gcc\n",
+    );
+    write(
+        src.path(),
+        "installed/esptool/esptool",
+        "#!/bin/sh\necho esptool\n",
+    );
+    write(src.path(), "toolchains/arm/lib/libc.a", "LIBC-ARCHIVE");
+
+    let src_gcc = src.path().join("toolchains/arm/bin/arm-none-eabi-gcc");
+    let src_esptool = src.path().join("installed/esptool/esptool");
+    fbuild_core::platform::fs::set_executable(&src_gcc).unwrap();
+    fbuild_core::platform::fs::set_executable(&src_esptool).unwrap();
+
+    let archive = src.path().join("cache.tar.zst");
+    let saved = save(
+        src.path(),
+        &archive,
+        &SliceSelection::Default,
+        &[],
+        DEFAULT_ZSTD_LEVEL,
+    )
+    .unwrap();
+    let verified = verify(&archive).unwrap();
+    assert_eq!(verified, saved);
+
+    let dst = tempfile::tempdir().unwrap();
+    let restored = restore(&archive, dst.path()).unwrap();
+    assert_eq!(restored, saved);
+
+    let dst_gcc = dst.path().join("toolchains/arm/bin/arm-none-eabi-gcc");
+    let dst_esptool = dst.path().join("installed/esptool/esptool");
+    let dst_data = dst.path().join("toolchains/arm/lib/libc.a");
+    assert_eq!(std::fs::read(&dst_gcc).unwrap(), b"#!/bin/sh\necho gcc\n");
+    assert_eq!(
+        std::fs::read(&dst_esptool).unwrap(),
+        b"#!/bin/sh\necho esptool\n"
+    );
+    assert_eq!(std::fs::read(&dst_data).unwrap(), b"LIBC-ARCHIVE");
+
+    let modes = archive_entry_modes(&archive);
+    assert_eq!(modes.get(MANIFEST_ENTRY).copied(), Some(0o644));
+    assert_eq!(modes.get("toolchains/arm/lib/libc.a").copied(), Some(0o644));
+
+    if fbuild_core::platform::host::is_unix() {
+        assert!(
+            fbuild_core::platform::fs::is_executable(&std::fs::metadata(&dst_gcc).unwrap()),
+            "restored toolchain binary must remain executable"
+        );
+        assert!(
+            fbuild_core::platform::fs::is_executable(&std::fs::metadata(&dst_esptool).unwrap()),
+            "restored installed binary must remain executable"
+        );
+        assert!(
+            !fbuild_core::platform::fs::is_executable(&std::fs::metadata(&dst_data).unwrap()),
+            "restored data file must remain non-executable"
+        );
+        assert_eq!(
+            modes.get("toolchains/arm/bin/arm-none-eabi-gcc").copied(),
+            Some(0o755),
+            "executable entry must be recorded with deterministic 0o755 mode"
+        );
+        assert_eq!(
+            modes.get("installed/esptool/esptool").copied(),
+            Some(0o755),
+            "installed executable entry must be recorded with deterministic 0o755 mode"
+        );
+    } else {
+        assert_eq!(
+            modes.get("toolchains/arm/bin/arm-none-eabi-gcc").copied(),
+            Some(0o644)
+        );
+        assert_eq!(modes.get("installed/esptool/esptool").copied(), Some(0o644));
+    }
+
+    // Re-saving the restored cache must reproduce the manifest and entry modes deterministically.
+    let archive2 = dst.path().join("cache-resaved.tar.zst");
+    let resaved = save(
+        dst.path(),
+        &archive2,
+        &SliceSelection::Default,
+        &[],
+        DEFAULT_ZSTD_LEVEL,
+    )
+    .unwrap();
+    assert_eq!(verify(&archive2).unwrap(), saved);
+    assert_eq!(resaved, saved);
+    assert_eq!(archive_entry_modes(&archive2), modes);
+}
+
+#[test]
+fn restore_honors_tar_header_executable_modes() {
+    let work = tempfile::tempdir().unwrap();
+    let archive = work.path().join("modes.tar.zst");
+    write_archive_with_modes(
+        &archive,
+        &[
+            ("toolchains/bin/tool755", b"BIN755", 0o755),
+            ("toolchains/bin/tool711", b"BIN711", 0o711),
+            ("toolchains/bin/tool_suid", b"BINSUID", 0o4755),
+            ("toolchains/lib/data644", b"DATA644", 0o644),
+        ],
+    );
+
+    let dst = tempfile::tempdir().unwrap();
+    restore(&archive, dst.path()).unwrap();
+
+    let tool755 = dst.path().join("toolchains/bin/tool755");
+    let tool711 = dst.path().join("toolchains/bin/tool711");
+    let tool_suid = dst.path().join("toolchains/bin/tool_suid");
+    let data644 = dst.path().join("toolchains/lib/data644");
+
+    assert_eq!(std::fs::read(&tool755).unwrap(), b"BIN755");
+    assert_eq!(std::fs::read(&tool711).unwrap(), b"BIN711");
+    assert_eq!(std::fs::read(&tool_suid).unwrap(), b"BINSUID");
+    assert_eq!(std::fs::read(&data644).unwrap(), b"DATA644");
+
+    if fbuild_core::platform::host::is_unix() {
+        assert!(
+            fbuild_core::platform::fs::is_executable(&std::fs::metadata(&tool755).unwrap()),
+            "0o755 tar entry must restore as executable"
+        );
+        assert!(
+            fbuild_core::platform::fs::is_executable(&std::fs::metadata(&tool711).unwrap()),
+            "0o711 tar entry must restore as executable"
+        );
+        assert!(
+            fbuild_core::platform::fs::is_executable(&std::fs::metadata(&tool_suid).unwrap()),
+            "0o4755 tar entry must restore as executable"
+        );
+        assert!(
+            !fbuild_core::platform::fs::is_executable(&std::fs::metadata(&data644).unwrap()),
+            "0o644 tar entry must remain non-executable"
+        );
+    }
 }
