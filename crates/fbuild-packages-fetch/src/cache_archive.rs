@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use fbuild_core::{FbuildError, Result, path::NormalizedPath};
 use prost::Message;
@@ -487,6 +487,74 @@ fn split_archive_path(path: &str) -> (String, String) {
     }
 }
 
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn has_unsafe_components(s: &str) -> bool {
+    Path::new(s)
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// Validate a raw archive entry path and split it into `(slice_name, rel)`.
+///
+/// Rejects empty paths, backslashes, NUL bytes, Windows drive prefixes, empty
+/// leading segments after the slice prefix (e.g. `toolchains//tmp/escaped`),
+/// and any `RootDir`, `Prefix`, or `ParentDir` component. Benign filenames
+/// containing literal `..` inside a normal component (e.g. `foo..bar.h`) are
+/// allowed.
+fn parse_safe_archive_path(path: &str) -> Result<(String, String)> {
+    let unsafe_err = || FbuildError::PackageError(format!("refusing unsafe archive path {path:?}"));
+    if path.is_empty()
+        || path.contains('\\')
+        || path.contains('\0')
+        || has_windows_drive_prefix(path)
+        || has_unsafe_components(path)
+    {
+        return Err(unsafe_err());
+    }
+    let (slice_name, rel) = split_archive_path(path);
+    if slice_name.is_empty()
+        || rel.starts_with('/')
+        || has_windows_drive_prefix(&rel)
+        || has_unsafe_components(&rel)
+    {
+        return Err(unsafe_err());
+    }
+    Ok((slice_name, rel))
+}
+
+/// Resolve an entry's destination path inside `slice_source(slice, cache_dir)`
+/// and verify that it stays within the slice root.
+fn resolve_restore_dest(
+    slice: &SliceDef,
+    cache_dir: &Path,
+    path: &str,
+    rel: &str,
+) -> Result<NormalizedPath> {
+    let unsafe_err = || FbuildError::PackageError(format!("refusing unsafe archive path {path:?}"));
+    let base = slice_source(slice, cache_dir);
+    if slice.is_file {
+        if !rel.is_empty() || path.contains('/') {
+            return Err(unsafe_err());
+        }
+        return Ok(base);
+    }
+    if rel.is_empty() {
+        return Err(unsafe_err());
+    }
+    let dest = base.join(rel);
+    let within_slice = dest
+        .relative_to(&base)
+        .is_some_and(|tail| !tail.as_os_str().is_empty());
+    if !within_slice {
+        return Err(unsafe_err());
+    }
+    Ok(dest)
+}
+
 // ─── restore ─────────────────────────────────────────────────────────────────
 
 /// Extract every slice in the archive back into `cache_dir` (and the fbuild
@@ -515,22 +583,12 @@ pub fn restore(archive: &Path, cache_dir: &Path) -> Result<CacheManifest> {
         if path == MANIFEST_ENTRY {
             continue;
         }
-        // Reject path traversal.
-        if path.contains("..") {
-            return Err(FbuildError::PackageError(format!(
-                "refusing unsafe archive path {path:?}"
-            )));
-        }
-        let (slice_name, rel) = split_archive_path(&path);
+        let (slice_name, rel) = parse_safe_archive_path(&path)?;
         let Some(slice) = find_slice(&slice_name) else {
             // Unknown slice (forward-compat) — skip rather than fail.
             continue;
         };
-        let dest = if slice.is_file {
-            slice_source(slice, cache_dir)
-        } else {
-            slice_source(slice, cache_dir).join(&rel)
-        };
+        let dest = resolve_restore_dest(slice, cache_dir, &path, &rel)?;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 FbuildError::PackageError(format!("mkdir {}: {e}", parent.display()))
@@ -798,5 +856,181 @@ mod tests {
             }
         }
         tar.finish().unwrap();
+    }
+
+    /// Test helper: write a `.tar.zst` with a valid manifest and arbitrary raw
+    /// entry paths (bypassing `tar::Header::set_path` validation so tests can
+    /// craft tar-slip payloads like `toolchains//tmp/escaped.txt`, `..`, `\`,
+    /// or paths longer than 100 bytes).
+    fn write_raw_archive(out: &Path, entries: &[(&str, &[u8])]) {
+        let manifest = CacheManifest {
+            format_version: FORMAT_VERSION,
+            fbuild_version: env!("CARGO_PKG_VERSION").to_string(),
+            slices: Vec::new(),
+        };
+        let file = File::create(out).unwrap();
+        let encoder = zstd::stream::write::Encoder::new(file, 3)
+            .unwrap()
+            .auto_finish();
+        let mut tar = tar::Builder::new(encoder);
+        tar.mode(tar::HeaderMode::Deterministic);
+        append_bytes(&mut tar, MANIFEST_ENTRY, &manifest.encode_to_vec()).unwrap();
+        for (raw_path, bytes) in entries {
+            append_raw_entry(&mut tar, raw_path, bytes);
+        }
+        tar.finish().unwrap();
+    }
+
+    fn append_raw_entry<W: Write>(tar: &mut tar::Builder<W>, raw_path: &str, bytes: &[u8]) {
+        let path_bytes = raw_path.as_bytes();
+        if path_bytes.len() > 99 {
+            let mut long_bytes = path_bytes.to_vec();
+            long_bytes.push(0);
+            let mut long_hdr = tar::Header::new_gnu();
+            let long_name = b"././@LongLink";
+            long_hdr.as_gnu_mut().unwrap().name[..long_name.len()].copy_from_slice(long_name);
+            long_hdr.set_entry_type(tar::EntryType::GNULongName);
+            long_hdr.set_size(long_bytes.len() as u64);
+            long_hdr.set_mode(0o644);
+            long_hdr.set_cksum();
+            tar.append(&long_hdr, long_bytes.as_slice()).unwrap();
+        }
+        let mut header = tar::Header::new_gnu();
+        let short_len = path_bytes.len().min(99);
+        header.as_gnu_mut().unwrap().name[..short_len].copy_from_slice(&path_bytes[..short_len]);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append(&header, bytes).unwrap();
+    }
+
+    #[test]
+    fn restore_rejects_absolute_escaping_entry_path_without_writing_outside_cache() {
+        let work = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("escaped.txt");
+        let abs_outside = NormalizedPath::new(&outside_file).display_slash();
+        let crafted_entry = format!("toolchains/{abs_outside}");
+
+        let archive = work.path().join("evil.tar.zst");
+        write_raw_archive(&archive, &[(&crafted_entry, b"ESCAPED")]);
+
+        let cache_dir = work.path().join("cache");
+        let err = restore(&archive, &cache_dir).unwrap_err();
+        assert!(
+            matches!(err, FbuildError::PackageError(_)),
+            "expected PackageError, got: {err:?}"
+        );
+        assert!(
+            !outside_file.exists(),
+            "restore must never create files outside cache_dir: {}",
+            outside_file.display()
+        );
+    }
+
+    #[test]
+    fn restore_allows_double_dot_inside_normal_filename() {
+        let src = tempfile::tempdir().unwrap();
+        write(src.path(), "toolchains/foo..bar.h", "HEADER-1");
+        write(src.path(), "toolchains/gcc/a..b/c..d.h", "HEADER-2");
+        write(src.path(), "toolchains/..hidden", "HIDDEN");
+
+        let archive = src.path().join("benign_dots.tar.zst");
+        save(
+            src.path(),
+            &archive,
+            &SliceSelection::Explicit(vec!["toolchains".into()]),
+            &[],
+            3,
+        )
+        .unwrap();
+
+        let dst = tempfile::tempdir().unwrap();
+        restore(&archive, dst.path()).unwrap();
+
+        for (rel, expected) in [
+            ("toolchains/foo..bar.h", "HEADER-1"),
+            ("toolchains/gcc/a..b/c..d.h", "HEADER-2"),
+            ("toolchains/..hidden", "HIDDEN"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(dst.path().join(rel)).unwrap(),
+                expected,
+                "mismatch restoring {rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_rejects_unsafe_entry_path_variants() {
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("escaped.txt");
+        let abs_outside = NormalizedPath::new(&outside_file).display_slash();
+        let unsafe_paths = [
+            format!("toolchains/{abs_outside}"),
+            format!("toolchains//{abs_outside}"),
+            abs_outside.clone(),
+            "toolchains//escaped.txt".to_string(),
+            "toolchains///escaped.txt".to_string(),
+            "/escaped.txt".to_string(),
+            "toolchains/../escaped.txt".to_string(),
+            "toolchains/sub/../../escaped.txt".to_string(),
+            "toolchains/sub/../ok.txt".to_string(),
+            "../escaped.txt".to_string(),
+            r"toolchains/sub\escaped.txt".to_string(),
+            r"toolchains\..\escaped.txt".to_string(),
+            "toolchains/C:/escaped.txt".to_string(),
+            "toolchains/C:escaped.txt".to_string(),
+            "C:/escaped.txt".to_string(),
+            "toolchains/".to_string(),
+            "toolchains".to_string(),
+            "toolchains/.".to_string(),
+            format!("unknown_slice/{abs_outside}"),
+            "unknown_slice//escaped.txt".to_string(),
+            "unknown_slice/../escaped.txt".to_string(),
+            format!("index/{abs_outside}"),
+            "index//escaped.txt".to_string(),
+            "index/extra".to_string(),
+            "index/".to_string(),
+        ];
+
+        for bad_path in &unsafe_paths {
+            let work = tempfile::tempdir().unwrap();
+            let archive = work.path().join("bad.tar.zst");
+            write_raw_archive(&archive, &[(bad_path, b"BAD")]);
+
+            let cache_dir = work.path().join("cache");
+            let result = restore(&archive, &cache_dir);
+            assert!(
+                matches!(result, Err(FbuildError::PackageError(_))),
+                "expected PackageError for {bad_path:?}, got: {result:?}"
+            );
+            assert!(
+                !outside_file.exists(),
+                "restore wrote outside cache_dir for {bad_path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_skips_safe_unknown_slice_for_forward_compat() {
+        let work = tempfile::tempdir().unwrap();
+        let archive = work.path().join("future.tar.zst");
+        write_raw_archive(
+            &archive,
+            &[
+                ("future_slice/foo..bar.h", b"FUTURE"),
+                ("toolchains/ok.txt", b"OK"),
+            ],
+        );
+
+        let cache_dir = work.path().join("cache");
+        restore(&archive, &cache_dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cache_dir.join("toolchains/ok.txt")).unwrap(),
+            "OK"
+        );
+        assert!(!cache_dir.join("future_slice").exists());
     }
 }
