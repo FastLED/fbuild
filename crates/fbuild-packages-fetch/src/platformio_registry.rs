@@ -255,13 +255,13 @@ impl RegistryClient {
         let cached = match std::fs::read(&path) {
             Ok(bytes) => {
                 let payload: ResolvedPayload = serde_json::from_slice(&bytes)?;
-                if payload.name != spec.name
+                if !payload.name.eq_ignore_ascii_case(&spec.name)
                     || payload.kind != kind
                     || payload.system != system
                     || spec
                         .owner
                         .as_deref()
-                        .is_some_and(|owner| owner != payload.owner)
+                        .is_some_and(|owner| !payload.owner.eq_ignore_ascii_case(owner))
                 {
                     return Err(RegistryError::Resolution(ResolutionError::InvalidMetadata(
                         format!("cached registry payload does not match {}", path.display()),
