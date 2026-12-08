@@ -22,34 +22,45 @@ async fn resolve_open_family_is_total_and_bounded() {
 /// cap, so it needs its own bound. A stalled `available_ports()` walk must
 /// fall back at the bound instead of holding the attach.
 ///
-/// The stalled inference blocks on a channel the TEST releases, and there is
-/// no wall-clock assertion: the only way this can resolve to the fallback is
-/// the bound firing. That is deliberate (2026-12-08). The old form slept
-/// 500 ms on a blocking thread and asserted the resolver returned in under
-/// 400 ms; on a starved Dell runner (`load=49`, nproc=64) the 20 ms tokio
-/// timer woke 622 ms late, so the sleep won the race and required
+/// The stalled inference parks until the TEST releases it, and the assertion
+/// is causal (the resolver returned before the inference finished) rather than
+/// a wall-clock margin. The old form slept 500 ms and asserted the resolver
+/// returned within 400 ms: on a starved Dell runner (`load=49`, nproc=64) the
+/// 20 ms tokio timer woke 622 ms late, the sleep won the race, and required
 /// `glibc 2.17 floor / Check` went red on main (job 147597653566) while the
-/// sibling linux runner passed the same sha. A scheduler-sensitive wall
-/// clock must not gate a test about which branch the timer takes.
+/// sibling linux runner passed the same sha. Host scheduling must not decide
+/// which branch this test observes.
 #[tokio::test]
 async fn resolve_family_bounded_falls_back_when_inference_stalls() {
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inference_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release_flag = std::sync::Arc::clone(&released);
+    let done_flag = std::sync::Arc::clone(&inference_done);
     let family = resolve_family_bounded(
         "COM_SLOW_ENUM",
         move || {
-            // Self-releasing after 5 s (10x the bound, and far past the
-            // 0.6 s timer skew seen on a starved runner) keeps a lost bound
-            // a FAILURE rather than a hung CI job.
-            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            // Park until the test releases us; the 5 s cap means a LOST bound
+            // is a test failure rather than a hung CI job.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !release_flag.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
             Some(crate::boards::BoardFamily::Esp32NativeUsbCdc)
         },
         Duration::from_millis(20),
         None,
     )
     .await;
-    // Release the abandoned blocking resolver so no thread outlives the test.
-    drop(release_tx);
+    let waited_for_inference = inference_done.load(std::sync::atomic::Ordering::SeqCst);
+    released.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(family, crate::boards::BoardFamily::CdcAcmBridge);
+    assert!(
+        !waited_for_inference,
+        "resolver waited for the stalled inference instead of returning at its bound"
+    );
 }
 
 /// The bound must not discard a family that arrives in time.
