@@ -15,6 +15,9 @@ mod parser;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+#[path = "tests_extends.rs"]
+mod tests_extends;
+#[cfg(test)]
 #[path = "tests_extra_configs.rs"]
 mod tests_extra_configs;
 #[cfg(test)]
