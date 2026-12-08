@@ -334,7 +334,15 @@ async fn detach_then_close_releases_port_for_lone_monitor() {
     );
 }
 
-#[tokio::test]
+/// Virtual time, because the assertion is about a *timer*.
+///
+/// The old wall-clock form gave the 10 ms grace a 50 ms window. A starved
+/// runner (CI job 147317930771: the 50 ms sleep took 3.9 s) then woke both
+/// timers at once and the observation task won the race, so a correct
+/// implementation failed with "should physically release the port after
+/// delay". Paused time auto-advances only when every task is parked, so the
+/// grace timer always fires before the observation window closes.
+#[tokio::test(start_paused = true)]
 async fn grace_close_removes_idle_port_after_delay() {
     let mgr = Arc::new(SharedSerialManager::new());
     let port = "COM_TEST_GRACE_CLOSE";
@@ -364,15 +372,27 @@ async fn grace_close_removes_idle_port_after_delay() {
     );
 
     assert!(mgr.close_port_after_grace_if_idle(port, client, Duration::from_millis(10)));
-    tokio::time::sleep(Duration::from_millis(50)).await;
 
+    // Inside the grace window the port is still open: the close is delayed,
+    // not immediate.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert!(
+        mgr.sessions.get(port).is_some(),
+        "the port must stay open for the whole grace window"
+    );
+
+    // Past the deadline (and the window) the timer must have released it.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         mgr.sessions.get(port).is_none(),
         "idle grace close should physically release the port after delay"
     );
 }
 
-#[tokio::test]
+/// Paused time for the same reason as the close test, and so the assertion
+/// cannot pass by accident: with a real clock a starved runner could assert
+/// "still open" before the pending close task ever ran.
+#[tokio::test(start_paused = true)]
 async fn grace_close_is_canceled_by_new_reader() {
     let mgr = Arc::new(SharedSerialManager::new());
     let port = "COM_TEST_GRACE_CANCEL";
