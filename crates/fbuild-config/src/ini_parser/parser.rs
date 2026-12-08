@@ -35,19 +35,21 @@ pub(super) fn parse_ini(
             continue;
         }
 
-        // Section header: [section_name]
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            // Flush previous key-value
-            if let (Some(ref section), Some(ref key)) = (&current_section, &current_key) {
-                let section_map = sections.entry(section.clone()).or_default();
-                section_map.insert(key.clone(), current_value.trim().to_string());
-                current_key = None;
-                current_value.clear();
-            }
+        // Section header: [section_name] (with optional trailing inline comment)
+        if trimmed.starts_with('[') {
+            let header = strip_inline_comment(trimmed);
+            if let Some(inner) = header.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                // Flush previous key-value
+                if let (Some(ref section), Some(ref key)) = (&current_section, &current_key) {
+                    let section_map = sections.entry(section.clone()).or_default();
+                    section_map.insert(key.clone(), current_value.trim().to_string());
+                    current_key = None;
+                    current_value.clear();
+                }
 
-            let name = trimmed[1..trimmed.len() - 1].trim().to_string();
-            current_section = Some(name);
-            continue;
+                current_section = Some(inner.trim().to_string());
+                continue;
+            }
         }
 
         // Continuation line (starts with whitespace) — append to current value

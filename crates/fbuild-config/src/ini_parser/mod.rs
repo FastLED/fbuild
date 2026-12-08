@@ -21,6 +21,9 @@ mod tests_extends;
 #[path = "tests_extra_configs.rs"]
 mod tests_extra_configs;
 #[cfg(test)]
+#[path = "tests_inline_comments.rs"]
+mod tests_inline_comments;
+#[cfg(test)]
 #[path = "tests_library_archive.rs"]
 mod tests_library_archive;
 mod values;

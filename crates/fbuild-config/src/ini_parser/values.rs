@@ -1,17 +1,45 @@
 //! Value-string helpers: inline-comment stripping, flag tokenization,
 //! and multi-value list parsing.
 
-/// Strip inline comments (` ; comment` or ` # comment`).
-/// Be careful not to strip hash/semicolons that are part of values.
+/// Strip inline comments (` ; comment`, ` # comment`, `\t; comment`, or `\t# comment`).
+///
+/// Tracks single- and double-quoted strings (honoring backslash escapes inside
+/// quotes) so `#` and `;` inside quoted values are preserved, and requires
+/// preceding horizontal whitespace (`' '` or `'\t'`) so tokens like
+/// `#include <foo>` or `https://example.com#v1` are untouched.
 pub(super) fn strip_inline_comment(s: &str) -> String {
-    // Only strip comments that are preceded by whitespace
-    // This avoids stripping "#include" or URLs with "#"
-    let bytes = s.as_bytes();
-    for i in 1..bytes.len() {
-        if bytes[i - 1] == b' ' && (bytes[i] == b';' || bytes[i] == b'#') {
-            return s[..i].trim().to_string();
+    let mut quote: Option<char> = None;
+    let mut prev_is_ws = false;
+    let mut chars = s.char_indices().peekable();
+
+    while let Some((idx, c)) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == '\\' {
+                    // Honor backslash escapes inside quotes (e.g. `\"`, `\'`, `\\`).
+                    chars.next();
+                } else if c == q {
+                    quote = None;
+                }
+                prev_is_ws = false;
+            }
+            None => {
+                if c == '\\' && matches!(chars.peek(), Some(&(_, '"' | '\''))) {
+                    // Bare escaped quote (e.g. `-DFOO=\"Bar\"`) does not open a quoted span.
+                    chars.next();
+                    prev_is_ws = false;
+                } else if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    prev_is_ws = false;
+                } else if prev_is_ws && (c == ';' || c == '#') {
+                    return s[..idx].trim().to_string();
+                } else {
+                    prev_is_ws = c == ' ' || c == '\t';
+                }
+            }
         }
     }
+
     s.trim().to_string()
 }
 
