@@ -817,3 +817,63 @@ fn compile_scratch_root_is_the_object_dir_not_the_project() {
         PathBuf::from("/proj")
     );
 }
+
+/// Regression for FastLED/fbuild#2310: a prerequisite under a path containing
+/// spaces is escaped as `/tmp/My\ Project/inc/cfg.h` in the depfile. The
+/// pre-fix parser ran `split_whitespace()` first, so the escaped path arrived
+/// as two tokens, `metadata()` failed, and every rebuild of such a project
+/// recompiled from scratch.
+#[test]
+fn test_depfile_dependency_under_a_space_containing_path_forces_rebuild() {
+    use filetime::{FileTime, set_file_mtime};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let inc = tmp.path().join("My Project").join("inc");
+    std::fs::create_dir_all(&inc).unwrap();
+    let hdr = inc.join("cfg.h");
+    let obj = tmp.path().join("obj.o");
+    let dep = tmp.path().join("obj.d");
+    std::fs::write(&hdr, "#define X 1").unwrap();
+    std::fs::write(&obj, b"obj").unwrap();
+    let escaped = hdr.display().to_string().replace(' ', "\\ ");
+    std::fs::write(&dep, format!("obj.o: {escaped}\n")).unwrap();
+
+    set_file_mtime(&obj, FileTime::from_unix_time(1_000_100, 0)).unwrap();
+    set_file_mtime(&hdr, FileTime::from_unix_time(1_000_200, 0)).unwrap();
+
+    let object_time = std::fs::metadata(&obj).unwrap().modified().unwrap();
+    let stale = dependency_is_newer_than_object(&dep, object_time, None).unwrap();
+    assert!(
+        stale,
+        "a header under a space-containing path must force a rebuild (#2310)"
+    );
+}
+
+/// Complement for #2310: the same escaped path must NOT force a rebuild when
+/// the header is older than the object — the fix must not turn every
+/// space-containing depfile into an unconditional recompile.
+#[test]
+fn test_depfile_dependency_under_a_space_containing_path_can_be_current() {
+    use filetime::{FileTime, set_file_mtime};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let inc = tmp.path().join("My Project").join("inc");
+    std::fs::create_dir_all(&inc).unwrap();
+    let hdr = inc.join("cfg.h");
+    let obj = tmp.path().join("obj.o");
+    let dep = tmp.path().join("obj.d");
+    std::fs::write(&hdr, "#define X 1").unwrap();
+    std::fs::write(&obj, b"obj").unwrap();
+    let escaped = hdr.display().to_string().replace(' ', "\\ ");
+    std::fs::write(&dep, format!("obj.o: {escaped}\n")).unwrap();
+
+    set_file_mtime(&hdr, FileTime::from_unix_time(1_000_000, 0)).unwrap();
+    set_file_mtime(&obj, FileTime::from_unix_time(1_000_100, 0)).unwrap();
+
+    let object_time = std::fs::metadata(&obj).unwrap().modified().unwrap();
+    let stale = dependency_is_newer_than_object(&dep, object_time, None).unwrap();
+    assert!(
+        !stale,
+        "an unchanged header under a space-containing path must stay current (#2310)"
+    );
+}
