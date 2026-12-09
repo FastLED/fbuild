@@ -1,9 +1,11 @@
 //! Tests for the shared subprocess runner (`run_qemu_process`) and an ignored
 //! integration test that exercises a real ESP32-S3 fixture under QEMU.
 
+use super::avr8js_headless::{RunAvr8jsHeadlessOptions, run_avr8js_headless};
 use super::shared::{RunQemuOptions, resolve_esp32_toolchain_gcc_path, run_qemu_process};
 use crate::handlers::operations::MonitorOutcome;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub(super) fn test_process_command(lines: &[&str]) -> (PathBuf, Vec<String>) {
     if fbuild_core::platform::host::is_windows() {
@@ -475,5 +477,211 @@ async fn simavr_runner_timeout() {
         MonitorOutcome::RecoverDownloadMode { .. } => {
             panic!("emulator process must never emit ESP RecoverDownloadMode");
         }
+    }
+}
+
+/// Resolve `sleep` by absolute path on Unix so parallel tests that clear
+/// process-wide `PATH` (e.g. `tests_npm_cache`) cannot break these tests.
+fn unix_sleep_path() -> &'static str {
+    if std::path::Path::new("/bin/sleep").exists() {
+        "/bin/sleep"
+    } else {
+        "/usr/bin/sleep"
+    }
+}
+
+/// Resolve `System32/<name>` on Windows without relying on `PATH`.
+fn windows_system32_exe(name: &str) -> PathBuf {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let exe = fbuild_core::platform::executable::native_name(name);
+    PathBuf::from(system_root).join("System32").join(exe)
+}
+
+/// Build a command that sleeps silently for ~`delay_secs` (exceeding the 1s
+/// recv poll interval) before printing `lines` and exiting 0.
+fn delayed_test_process_command(delay_secs: f64, lines: &[&str]) -> (PathBuf, Vec<String>) {
+    if fbuild_core::platform::host::is_windows() {
+        let cmd_exe = windows_system32_exe("cmd");
+        let ping_exe = windows_system32_exe("ping");
+        // `ping -n N` sends N pings 1s apart (~N-1 seconds of silence).
+        let ping_count = (delay_secs.ceil() as u64).max(1) + 1;
+        let echoes = lines
+            .iter()
+            .map(|line| format!("echo {}", line))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let script = format!(
+            "\"{}\" -n {} 127.0.0.1 >nul & {}",
+            ping_exe.display(),
+            ping_count,
+            echoes
+        );
+        (cmd_exe, vec!["/C".to_string(), script])
+    } else {
+        let echoes = lines
+            .iter()
+            .map(|line| format!("printf '%s\\n' '{}'", line.replace('\'', "'\"'\"'")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let script = format!("{} {}; {}", unix_sleep_path(), delay_secs, echoes);
+        (PathBuf::from("/bin/sh"), vec!["-c".to_string(), script])
+    }
+}
+
+/// Build a long-running command with no grandchild holding stdio open so
+/// `child.kill()` immediately closes stdout/stderr.
+fn long_running_test_process_command() -> (PathBuf, Vec<String>) {
+    if fbuild_core::platform::host::is_windows() {
+        let ping_exe = windows_system32_exe("ping");
+        (
+            ping_exe,
+            vec!["-n".to_string(), "11".to_string(), "127.0.0.1".to_string()],
+        )
+    } else {
+        (PathBuf::from(unix_sleep_path()), vec!["10".to_string()])
+    }
+}
+
+/// FastLED/fbuild#2320: when `timeout_secs` is `None`, the 1-second recv poll
+/// interval must not prematurely kill an emulator that is silent for >1s.
+#[tokio::test]
+async fn run_qemu_process_does_not_kill_after_1s_when_timeout_is_none() {
+    let (exe, args) = delayed_test_process_command(1.5, &["READY"]);
+    let result = run_qemu_process(
+        &exe,
+        &args,
+        RunQemuOptions {
+            elf_path: None,
+            addr2line_path: None,
+            timeout_secs: None,
+            halt_on_error: None,
+            halt_on_success: Some("READY"),
+            expect: None,
+            show_timestamp: false,
+            verbose: false,
+            process_label: "QEMU",
+            project_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        result.stdout.contains("READY"),
+        "expected READY in stdout, got {:?} (outcome={:?})",
+        result.stdout,
+        result.outcome
+    );
+    match result.outcome {
+        MonitorOutcome::Success(msg) => {
+            assert!(msg.contains("halt-on-success pattern matched"), "{msg}");
+        }
+        other => panic!("expected Success outcome, got {:?}", other),
+    }
+}
+
+/// FastLED/fbuild#2320 control test: an explicit `timeout_secs` must still
+/// time out and kill the child process promptly.
+#[tokio::test]
+async fn run_qemu_process_explicit_timeout_still_kills_child() {
+    let (exe, args) = long_running_test_process_command();
+    let started = Instant::now();
+    let result = run_qemu_process(
+        &exe,
+        &args,
+        RunQemuOptions {
+            elf_path: None,
+            addr2line_path: None,
+            timeout_secs: Some(0.5),
+            halt_on_error: None,
+            halt_on_success: Some("READY"),
+            expect: None,
+            show_timestamp: false,
+            verbose: false,
+            process_label: "QEMU",
+            project_dir: None,
+        },
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+
+    match result.outcome {
+        MonitorOutcome::Timeout { expect_found } => {
+            assert!(!expect_found);
+        }
+        other => panic!("expected Timeout outcome, got {:?}", other),
+    }
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "explicit 0.5s timeout took too long ({elapsed:?}); child may not have been killed"
+    );
+}
+
+/// FastLED/fbuild#2320: `run_avr8js_headless` shares the same recv-poll loop
+/// and must likewise keep waiting past 1s when `timeout_secs` is `None`.
+#[tokio::test]
+async fn run_avr8js_headless_does_not_kill_after_1s_when_timeout_is_none() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cache = temp.path();
+    let module_dir = cache.join("node_modules").join("avr8js");
+    std::fs::create_dir_all(&module_dir).unwrap();
+    std::fs::write(module_dir.join("package.json"), "{}").unwrap();
+    let hex = cache.join("unused.hex");
+    std::fs::write(&hex, "").unwrap();
+
+    let (node_path, script_path) = if fbuild_core::platform::host::is_windows() {
+        let ping_exe = windows_system32_exe("ping");
+        let script = cache.join("unused.mjs");
+        std::fs::write(&script, "").unwrap();
+        let fake_node = cache.join("fake_node.cmd");
+        std::fs::write(
+            &fake_node,
+            format!(
+                "@echo off\r\n\"{}\" -n 3 127.0.0.1 >nul\r\necho READY\r\n",
+                ping_exe.display()
+            ),
+        )
+        .unwrap();
+        (fake_node, script)
+    } else {
+        let script = cache.join("stub.sh");
+        std::fs::write(
+            &script,
+            format!("{} 1.5\nprintf '%s\\n' 'READY'\n", unix_sleep_path()),
+        )
+        .unwrap();
+        (PathBuf::from("/bin/sh"), script)
+    };
+
+    let result = run_avr8js_headless(
+        &node_path,
+        &script_path,
+        &hex,
+        16_000_000,
+        cache,
+        RunAvr8jsHeadlessOptions {
+            timeout_secs: None,
+            halt_on_error: None,
+            halt_on_success: Some("READY"),
+            expect: None,
+            show_timestamp: false,
+            verbose: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        result.stdout.contains("READY"),
+        "expected READY in stdout, got {:?} (outcome={:?})",
+        result.stdout,
+        result.outcome
+    );
+    match result.outcome {
+        MonitorOutcome::Success(msg) => {
+            assert!(msg.contains("halt-on-success pattern matched"), "{msg}");
+        }
+        other => panic!("expected Success outcome, got {:?}", other),
     }
 }
