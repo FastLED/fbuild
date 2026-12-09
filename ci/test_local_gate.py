@@ -5,8 +5,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from ci.local_gate import (
-    JsonValue,
     JobProof,
+    JsonValue,
     RunProof,
     RunSelection,
     load_aware_test_threads,
@@ -97,9 +97,14 @@ class RunProofTests(unittest.TestCase):
         verify_run(self.proof, self.root, self.sha)
         with self.assertRaises(ValueError):
             verify_run(
-                replace(self.proof, total=4, completed=4,
-                        jobs=(*self.proof.jobs, JobProof("verify", "completed", "success"))),
-                self.root, self.sha,
+                replace(
+                    self.proof,
+                    total=4,
+                    completed=4,
+                    jobs=(*self.proof.jobs, JobProof("verify", "completed", "success")),
+                ),
+                self.root,
+                self.sha,
             )
 
     def test_failed_or_skipped_python_suite_fails(self) -> None:
@@ -160,7 +165,13 @@ class RunProofTests(unittest.TestCase):
         verify_run(skipped, self.root, self.sha, selection)
         for candidate in (
             # A declared skip that ran is not the event-confined job.
-            replace(skipped, jobs=(*self.proof.jobs, JobProof("queue-cache-janitor", "completed", "success"))),
+            replace(
+                skipped,
+                jobs=(
+                    *self.proof.jobs,
+                    JobProof("queue-cache-janitor", "completed", "success"),
+                ),
+            ),
             # It cannot vanish from the report either.
             replace(skipped, total=2, completed=2, jobs=self.proof.jobs),
         ):

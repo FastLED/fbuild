@@ -11,6 +11,7 @@ Prints a JSON array of workflow file names (sorted) for the dispatcher job in
 nightly-platforms.yml. An unknown diff (first push, force-push, missing base)
 selects every board rather than silently skipping coverage.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -118,22 +119,31 @@ def changed_files(base: str, head: str):
         check=False,
     )
     if result.returncode != 0:
-        print(f"git diff {base}..{head} failed; selecting all boards:\n{result.stderr}", file=sys.stderr)
+        print(
+            f"git diff {base}..{head} failed; selecting all boards:\n{result.stderr}",
+            file=sys.stderr,
+        )
         return None
     return [line for line in result.stdout.splitlines() if line]
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--all", action="store_true", help="select every board (scheduled sweep)")
+    ap.add_argument(
+        "--all", action="store_true", help="select every board (scheduled sweep)"
+    )
     ap.add_argument("--base", default="", help="diff base commit (push event `before`)")
     ap.add_argument("--head", default="HEAD", help="diff head commit")
-    ap.add_argument("--matrix", action="store_true", help="print template_build.yml matrix records")
+    ap.add_argument(
+        "--matrix", action="store_true", help="print template_build.yml matrix records"
+    )
     args = ap.parse_args()
 
     sot = load_sot()
     changed = None if args.all else changed_files(args.base, args.head)
-    workflows = select_workflows(sot["boards"], sot["families"], load_common_paths(), changed)
+    workflows = select_workflows(
+        sot["boards"], sot["families"], load_common_paths(), changed
+    )
     if args.matrix:
         print(json.dumps(matrix_entries(sot["boards"], sot["families"], workflows)))
     else:

@@ -40,11 +40,12 @@ import io
 import shutil
 import stat
 import sys
-import tomllib
 import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
@@ -84,6 +85,7 @@ EXTENSION_NAMES = {"_native.abi3.so", "_native.pyd"}
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
@@ -96,7 +98,11 @@ def read_project_meta() -> tuple[str, str, str, str, str]:
     readme = ""
     readme_field = proj.get("readme")
     if readme_field:
-        readme_path = ROOT / (readme_field if isinstance(readme_field, str) else readme_field.get("file", ""))
+        readme_path = ROOT / (
+            readme_field
+            if isinstance(readme_field, str)
+            else readme_field.get("file", "")
+        )
         if readme_path.exists():
             readme = readme_path.read_text(encoding="utf-8")
     return (
@@ -116,6 +122,7 @@ def record_hash(data: bytes) -> str:
 # ---------------------------------------------------------------------------
 # Wheel build
 # ---------------------------------------------------------------------------
+
 
 def build_wheel(  # noqa: C901
     name: str,
@@ -169,9 +176,7 @@ def build_wheel(  # noqa: C901
         metadata += f"Description-Content-Type: text/markdown\n\n{readme}\n"
 
     wheel_meta = (
-        f"Wheel-Version: 1.0\n"
-        f"Generator: fbuild-publish\n"
-        f"Root-Is-Purelib: false\n"
+        f"Wheel-Version: 1.0\nGenerator: fbuild-publish\nRoot-Is-Purelib: false\n"
     )
     for pt in plat_tags:
         wheel_meta += f"Tag: {tag_prefix}-{pt}\n"
@@ -185,16 +190,22 @@ def build_wheel(  # noqa: C901
     # (S_IFREG | 0o755); 2.1.20 had 0x01ed0000.
     exec_perms = (
         stat.S_IFREG
-        | stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-        | stat.S_IRGRP | stat.S_IXGRP
-        | stat.S_IROTH | stat.S_IXOTH
+        | stat.S_IRUSR
+        | stat.S_IWUSR
+        | stat.S_IXUSR
+        | stat.S_IRGRP
+        | stat.S_IXGRP
+        | stat.S_IROTH
+        | stat.S_IXOTH
     )
 
     WHEEL_DIR.mkdir(parents=True, exist_ok=True)
     wheel_path = WHEEL_DIR / wheel_filename
     record_rows: list[tuple[str, str, int]] = []
 
-    def add_file(whl: zipfile.ZipFile, arcname: str, data: bytes, executable: bool = False) -> None:
+    def add_file(
+        whl: zipfile.ZipFile, arcname: str, data: bytes, executable: bool = False
+    ) -> None:
         info = zipfile.ZipInfo(arcname)
         info.compress_type = zipfile.ZIP_DEFLATED
         if executable:
@@ -214,7 +225,12 @@ def build_wheel(  # noqa: C901
     with zipfile.ZipFile(wheel_path, "w", zipfile.ZIP_DEFLATED) as whl:
         # CLI binaries → .data/scripts/
         for binary in cli_binaries:
-            add_file(whl, f"{data_dir}/scripts/{binary.name}", binary.read_bytes(), executable=True)
+            add_file(
+                whl,
+                f"{data_dir}/scripts/{binary.name}",
+                binary.read_bytes(),
+                executable=True,
+            )
 
         # Python shims + extension → fbuild/ package
         if has_extension:
@@ -251,7 +267,9 @@ def build_wheel(  # noqa: C901
     return wheel_path
 
 
-def build_all_wheels(name: str, version: str, summary: str, requires_python: str, readme: str) -> list[Path]:
+def build_all_wheels(
+    name: str, version: str, summary: str, requires_python: str, readme: str
+) -> list[Path]:
     log(f"\n=== Build wheels ({name} {version}) ===")
 
     if WHEEL_DIR.exists():
@@ -260,7 +278,9 @@ def build_all_wheels(name: str, version: str, summary: str, requires_python: str
     wheels: list[Path] = []
     missing: list[str] = []
     for subdir, plat_tags in PLATFORMS.items():
-        whl = build_wheel(name, version, summary, requires_python, readme, subdir, plat_tags)
+        whl = build_wheel(
+            name, version, summary, requires_python, readme, subdir, plat_tags
+        )
         if whl:
             wheels.append(whl)
         else:
@@ -402,7 +422,9 @@ def measured_upload_storage(
     files = list(wheels)
     project = pypi_project_bytes(pypi_json)
     required = sum(path.stat().st_size for path in files)
-    return PyPIStorage(project, required, limit_bytes, f" for {len(files)} built wheel(s)")
+    return PyPIStorage(
+        project, required, limit_bytes, f" for {len(files)} built wheel(s)"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -411,13 +433,22 @@ def main(argv: list[str] | None = None) -> int:
     import json
 
     parser = argparse.ArgumentParser(description="PyPI storage headroom preflight.")
-    parser.add_argument("--pypi-json", type=Path, required=True, help="saved /pypi/<name>/json")
+    parser.add_argument(
+        "--pypi-json", type=Path, required=True, help="saved /pypi/<name>/json"
+    )
     parser.add_argument("--version", default="", help="version being completed")
     parser.add_argument("--expected-wheels", type=int, default=0)
     parser.add_argument(
-        "--wheel", type=Path, action="extend", nargs="+", default=[], help="built wheel(s)"
+        "--wheel",
+        type=Path,
+        action="extend",
+        nargs="+",
+        default=[],
+        help="built wheel(s)",
     )
-    parser.add_argument("--limit-bytes", type=int, default=PYPI_PROJECT_SIZE_LIMIT_BYTES)
+    parser.add_argument(
+        "--limit-bytes", type=int, default=PYPI_PROJECT_SIZE_LIMIT_BYTES
+    )
     args = parser.parse_args(argv)
 
     data = json.loads(args.pypi_json.read_text(encoding="utf-8"))

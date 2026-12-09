@@ -15,9 +15,10 @@ import platform
 import subprocess
 import sys
 import tempfile
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+import tomllib
 
 from ci.local_suites import LOCAL_UNITTEST_MODULES
 
@@ -46,7 +47,13 @@ class RunSelection:
 
 # `pool` (the forge-pool runner selector) runs only when the repository
 # variable FORGE_POOL_LABELS is set, which a local replay never has.
-UBUNTU_SELECTION = RunSelection(WORKFLOW, None, "workflow_dispatch", REQUIRED_JOBS, frozenset({"glibc-floor", "pool"}))
+UBUNTU_SELECTION = RunSelection(
+    WORKFLOW,
+    None,
+    "workflow_dispatch",
+    REQUIRED_JOBS,
+    frozenset({"glibc-floor", "pool"}),
+)
 
 
 def wire_string(raw: dict[str, JsonValue], key: str) -> str:
@@ -196,10 +203,7 @@ def verify_run(
             raise ValueError(f"event-excluded job {job_id} did not skip")
     if any(
         job.status != "completed"
-        or (
-            job.conclusion != "success"
-            and job.job_id not in selection.skipped_jobs
-        )
+        or (job.conclusion != "success" and job.job_id not in selection.skipped_jobs)
         for job in proof.jobs
     ):
         raise ValueError("selected job evidence includes a non-successful job")
@@ -267,7 +271,12 @@ def load_aware_test_threads(cpus: int, load: float) -> int:
 def replay_concurrency() -> list[str]:
     threads = load_aware_test_threads(len(os.sched_getaffinity(0)), os.getloadavg()[0])
     print(f"Local replay concurrency: {threads} jobs and test threads", flush=True)
-    return ["--env", f"CARGO_BUILD_JOBS={threads}", "--env", f"RUST_TEST_THREADS={threads}"]
+    return [
+        "--env",
+        f"CARGO_BUILD_JOBS={threads}",
+        "--env",
+        f"RUST_TEST_THREADS={threads}",
+    ]
 
 
 def run_ubuntu(sha: str) -> None:
@@ -344,7 +353,10 @@ def main() -> None:
         raise ValueError("commit the worktree before running the local gate")
     if lane is None:
         validate_ci_scripts()
-    if platform.system() != "Linux" or platform.machine().lower() not in {"x86_64", "amd64"}:
+    if platform.system() != "Linux" or platform.machine().lower() not in {
+        "x86_64",
+        "amd64",
+    }:
         raise ValueError("the local gate requires a native Linux x64 host")
     sha = output(["git", "rev-parse", "HEAD"]).strip()
     if lane in (None, "linux-minimal"):

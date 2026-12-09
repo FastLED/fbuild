@@ -59,7 +59,9 @@ class ClassifyChangesTests(unittest.TestCase):
         crates, needs_workspace, has_rust = classify_changes(
             ["crates/fbuild-core/Cargo.toml"]
         )
-        self.assertFalse(needs_workspace, "per-crate Cargo.toml must NOT trigger workspace")
+        self.assertFalse(
+            needs_workspace, "per-crate Cargo.toml must NOT trigger workspace"
+        )
         self.assertEqual(crates, {"fbuild-core"})
         self.assertFalse(has_rust)
 
@@ -76,9 +78,7 @@ class ClassifyChangesTests(unittest.TestCase):
     def test_windows_backslash_paths_are_normalized(self):
         # `git status -z` on Windows can emit backslash separators;
         # the classifier must treat them as `/`.
-        crates, _, has_rust = classify_changes(
-            ["crates\\fbuild-core\\src\\lib.rs"]
-        )
+        crates, _, has_rust = classify_changes(["crates\\fbuild-core\\src\\lib.rs"])
         self.assertTrue(has_rust)
         self.assertEqual(crates, {"fbuild-core"})
 

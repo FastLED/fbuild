@@ -72,8 +72,11 @@ def build_image(rebuild: bool) -> None:
 
 def ensure_volumes() -> None:
     for name in VOLUMES:
-        run(["docker", "volume", "create", name], env=docker_env(),
-            stdout=subprocess.DEVNULL)
+        run(
+            ["docker", "volume", "create", name],
+            env=docker_env(),
+            stdout=subprocess.DEVNULL,
+        )
 
 
 def wipe_volumes() -> None:
@@ -83,31 +86,50 @@ def wipe_volumes() -> None:
 
 def show_status() -> None:
     for name, mount in VOLUMES.items():
-        r = run(["docker", "volume", "inspect", name, "--format",
-                 "{{.Name}} -> {{.Mountpoint}}"],
-                env=docker_env(), capture_output=True, text=True)
+        r = run(
+            [
+                "docker",
+                "volume",
+                "inspect",
+                name,
+                "--format",
+                "{{.Name}} -> {{.Mountpoint}}",
+            ],
+            env=docker_env(),
+            capture_output=True,
+            text=True,
+        )
         state = r.stdout.strip() if r.returncode == 0 else "(absent)"
         print(f"  {name} @ {mount}: {state}")
 
 
-def run_container(out_dir: Path, iterations: int, scenarios: str,
-                  env_name: str) -> int:
+def run_container(out_dir: Path, iterations: int, scenarios: str, env_name: str) -> int:
     cmd = [
-        "docker", "run", "--rm", "--init",
+        "docker",
+        "run",
+        "--rm",
+        "--init",
         # perf_event_open + BPF need privileged on Docker Desktop/WSL2.
         "--privileged",
-        "-v", f"{REPO_ROOT}:/work",
-        "-v", f"{out_dir}:/out",
+        "-v",
+        f"{REPO_ROOT}:/work",
+        "-v",
+        f"{out_dir}:/out",
     ]
     for name, mount in VOLUMES.items():
         cmd += ["-v", f"{name}:{mount}"]
     cmd += [
-        "-e", f"FBUILD_PROFILE_ITERS={iterations}",
-        "-e", f"FBUILD_PROFILE_SCENARIOS={scenarios}",
-        "-e", f"FBUILD_PROFILE_ENV={env_name}",
-        "-w", "/work",
+        "-e",
+        f"FBUILD_PROFILE_ITERS={iterations}",
+        "-e",
+        f"FBUILD_PROFILE_SCENARIOS={scenarios}",
+        "-e",
+        f"FBUILD_PROFILE_ENV={env_name}",
+        "-w",
+        "/work",
         IMAGE,
-        "bash", "ci/docker-profile/profile_entry.sh",
+        "bash",
+        "ci/docker-profile/profile_entry.sh",
     ]
     # No -t: mintty/Git-Bash fools isatty() and docker then errors with
     # "the input device is not a TTY".
@@ -133,13 +155,16 @@ def summarize(out_dir: Path) -> None:
     meta = out_dir / "meta.json"
     if meta.exists():
         lines += [f"```json\n{meta.read_text().strip()}\n```", ""]
-    lines += ["| scenario | runs | median s | min s | max s | failures |",
-              "|---|---|---|---|---|---|"]
+    lines += [
+        "| scenario | runs | median s | min s | max s | failures |",
+        "|---|---|---|---|---|---|",
+    ]
     for scenario, walls in by_scenario.items():
         lines.append(
             f"| {scenario} | {len(walls)} | {statistics.median(walls):.1f} "
             f"| {min(walls):.1f} | {max(walls):.1f} "
-            f"| {failures.get(scenario, 0)} |")
+            f"| {failures.get(scenario, 0)} |"
+        )
     text = "\n".join(lines) + "\n"
     (out_dir / "summary.md").write_text(text)
     print(text)
@@ -149,20 +174,35 @@ def main() -> int:
     assert __doc__ is not None
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--iterations", "-n", type=int, default=3)
-    ap.add_argument("--scenarios", default="cold,warm,hot",
-                    help="comma list of cold,warm,hot")
-    ap.add_argument("--env", dest="env_name", default="demo",
-                    help="platformio env to build (default: demo)")
-    ap.add_argument("--out", type=Path, default=None,
-                    help="artifact dir (default ci/docker-profile/out/<ts>)")
-    ap.add_argument("--rebuild-image", action="store_true",
-                    help="docker build --no-cache")
-    ap.add_argument("--skip-image", action="store_true",
-                    help="reuse existing image without rebuilding layers")
-    ap.add_argument("--wipe", action="store_true",
-                    help="remove harness volumes and exit")
-    ap.add_argument("--status", action="store_true",
-                    help="show harness volume state and exit")
+    ap.add_argument(
+        "--scenarios", default="cold,warm,hot", help="comma list of cold,warm,hot"
+    )
+    ap.add_argument(
+        "--env",
+        dest="env_name",
+        default="demo",
+        help="platformio env to build (default: demo)",
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="artifact dir (default ci/docker-profile/out/<ts>)",
+    )
+    ap.add_argument(
+        "--rebuild-image", action="store_true", help="docker build --no-cache"
+    )
+    ap.add_argument(
+        "--skip-image",
+        action="store_true",
+        help="reuse existing image without rebuilding layers",
+    )
+    ap.add_argument(
+        "--wipe", action="store_true", help="remove harness volumes and exit"
+    )
+    ap.add_argument(
+        "--status", action="store_true", help="show harness volume state and exit"
+    )
     args = ap.parse_args()
 
     if args.wipe:
@@ -172,15 +212,17 @@ def main() -> int:
         show_status()
         return 0
 
-    out_dir = args.out or (HARNESS_DIR / "out" /
-                           _dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    out_dir = args.out or (
+        HARNESS_DIR / "out" / _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if not args.skip_image:
         build_image(args.rebuild_image)
     ensure_volumes()
-    rc = run_container(out_dir.resolve(), args.iterations, args.scenarios,
-                       args.env_name)
+    rc = run_container(
+        out_dir.resolve(), args.iterations, args.scenarios, args.env_name
+    )
     summarize(out_dir)
     print(f"artifacts: {out_dir}")
     return rc

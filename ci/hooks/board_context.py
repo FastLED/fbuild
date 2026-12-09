@@ -18,7 +18,6 @@ import json
 import re
 import sys
 
-
 # Keywords that strongly suggest a board-related issue
 BOARD_KEYWORDS = [
     r"\bboard\b",

@@ -19,7 +19,10 @@ class ReclaimAndroidNdksTest(unittest.TestCase):
         cases = [
             ({}, "linux"),
             ({"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}, "linux"),
-            ({"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, "win32"),
+            (
+                {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"},
+                "win32",
+            ),
         ]
         for environment, platform in cases:
             with self.subTest(environment=environment, platform=platform):
@@ -47,7 +50,8 @@ class ReclaimAndroidNdksTest(unittest.TestCase):
         metadata.parent.mkdir(parents=True)
         metadata.write_text(
             '<sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03">'
-            f'<localPackage path="{package}"/></sdk:sdk-repository>', encoding="utf-8"
+            f'<localPackage path="{package}"/></sdk:sdk-repository>',
+            encoding="utf-8",
         )
 
     def test_only_installed_ndk_package_ids_are_selected(self):
@@ -56,8 +60,12 @@ class ReclaimAndroidNdksTest(unittest.TestCase):
             self.install_metadata(root, "27.3", "ndk;27.3")
             self.install_metadata(root, "29.0", "ndk;29.0")
             (root / "cmake").mkdir()
-            (root / "cmake" / "package.xml").write_text('<localPackage path="cmake;3.31"/>')
-            self.assertEqual(["ndk;27.3", "ndk;29.0"], reclaim_android_ndks.installed_ndks(root))
+            (root / "cmake" / "package.xml").write_text(
+                '<localPackage path="cmake;3.31"/>'
+            )
+            self.assertEqual(
+                ["ndk;27.3", "ndk;29.0"], reclaim_android_ndks.installed_ndks(root)
+            )
 
     def test_missing_ndks_are_a_noop_without_sdkmanager(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,14 +80,18 @@ class ReclaimAndroidNdksTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reclaim_android_ndks.reclaim(root, root)
 
-    @unittest.skipUnless(os.name == "posix", "SDK manager executable fixture uses a POSIX shell")
+    @unittest.skipUnless(
+        os.name == "posix", "SDK manager executable fixture uses a POSIX shell"
+    )
     def test_sdkmanager_receives_exact_inventory_and_explicit_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.install_metadata(root, "27.3", "ndk;27.3")
             manager = root / "cmdline-tools" / "latest" / "bin" / "sdkmanager"
             manager.parent.mkdir(parents=True)
-            manager.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/calls"\n')
+            manager.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/calls"\n'
+            )
             manager.chmod(0o755)
             reclaim_android_ndks.reclaim(root, root)
             self.assertEqual(

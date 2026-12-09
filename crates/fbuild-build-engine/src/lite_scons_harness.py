@@ -75,24 +75,39 @@ import traceback
 import types
 from typing import Any
 
-
 # --------------------------------------------------------------------------
 # Scope tables (carry the existing MockEnv contract forward 1:1 so the
 # Rust-side BuildOverlay decoder can consume either harness's output).
 # --------------------------------------------------------------------------
 
 SUPPORTED_SCOPES = {
-    "CPPDEFINES", "CPPPATH", "CCFLAGS", "CFLAGS", "CXXFLAGS",
-    "ASFLAGS", "LINKFLAGS", "LIBPATH", "LIBS",
+    "CPPDEFINES",
+    "CPPPATH",
+    "CCFLAGS",
+    "CFLAGS",
+    "CXXFLAGS",
+    "ASFLAGS",
+    "LINKFLAGS",
+    "LIBPATH",
+    "LIBS",
 }
 MUTABLE_SCOPES = SUPPORTED_SCOPES | {"BUILD_FLAGS"}
 
 KNOWN_VAR_SCOPES = {
-    "PROGNAME", "PROGSUFFIX", "BUILD_DIR",
-    "MKSPIFFSTOOL", "MKFSTOOL",
-    "UPLOAD_PROTOCOL", "UPLOADER", "UPLOADCMD",
-    "PIOENV", "PROJECT_DIR", "PROJECT_SRC_DIR", "PROJECT_BUILD_DIR",
-    "ESPTOOL", "PIOPLATFORM",
+    "PROGNAME",
+    "PROGSUFFIX",
+    "BUILD_DIR",
+    "MKSPIFFSTOOL",
+    "MKFSTOOL",
+    "UPLOAD_PROTOCOL",
+    "UPLOADER",
+    "UPLOADCMD",
+    "PIOENV",
+    "PROJECT_DIR",
+    "PROJECT_SRC_DIR",
+    "PROJECT_BUILD_DIR",
+    "ESPTOOL",
+    "PIOPLATFORM",
 }
 
 
@@ -131,13 +146,18 @@ class Action:
                 ret: Any = self.action(target=target, source=source, env=env)
                 rc = 0 if (ret is None or ret == 0) else int(ret)
                 return {
-                    "kind": "callable", "repr": repr(self), "rc": rc,
-                    "stdout": "", "stderr": "",
+                    "kind": "callable",
+                    "repr": repr(self),
+                    "rc": rc,
+                    "stdout": "",
+                    "stderr": "",
                     "wallclock_ms": int((time.monotonic() - started) * 1000),
                 }
             except Exception as exc:
                 return {
-                    "kind": "callable", "repr": repr(self), "rc": 1,
+                    "kind": "callable",
+                    "repr": repr(self),
+                    "rc": 1,
                     "stdout": "",
                     "stderr": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}",
                     "wallclock_ms": int((time.monotonic() - started) * 1000),
@@ -145,18 +165,28 @@ class Action:
         cmd = env.subst(str(self.action))
         try:
             proc = subprocess.run(
-                cmd, shell=True, capture_output=True, text=True,
-                cwd=env._vars.get("PROJECT_DIR"), timeout=120,
+                cmd,
+                shell=True,
+                capture_output=True,
+                text=True,
+                cwd=env._vars.get("PROJECT_DIR"),
+                timeout=120,
             )
             return {
-                "kind": "command", "repr": cmd, "rc": proc.returncode,
-                "stdout": proc.stdout[-4096:], "stderr": proc.stderr[-4096:],
+                "kind": "command",
+                "repr": cmd,
+                "rc": proc.returncode,
+                "stdout": proc.stdout[-4096:],
+                "stderr": proc.stderr[-4096:],
                 "wallclock_ms": int((time.monotonic() - started) * 1000),
             }
         except subprocess.TimeoutExpired:
             return {
-                "kind": "command", "repr": cmd, "rc": 124,
-                "stdout": "", "stderr": "timed out after 120s",
+                "kind": "command",
+                "repr": cmd,
+                "rc": 124,
+                "stdout": "",
+                "stderr": "timed out after 120s",
                 "wallclock_ms": int((time.monotonic() - started) * 1000),
             }
 
@@ -185,9 +215,14 @@ class Node:
         self.path = path
         self.is_dir = is_dir
 
-    def __str__(self): return self.path
-    def __repr__(self): return f"<{'Dir' if self.is_dir else 'File'} {self.path!r}>"
-    def __fspath__(self): return self.path
+    def __str__(self):
+        return self.path
+
+    def __repr__(self):
+        return f"<{'Dir' if self.is_dir else 'File'} {self.path!r}>"
+
+    def __fspath__(self):
+        return self.path
 
 
 # --------------------------------------------------------------------------
@@ -208,8 +243,17 @@ class Environment:
     actions/middleware/builder_calls land in one output bucket.
     """
 
-    def __init__(self, label, project_dir, env_name, project_options,
-                 board_config, platform_name, platformio_home, ledger):
+    def __init__(
+        self,
+        label,
+        project_dir,
+        env_name,
+        project_options,
+        board_config,
+        platform_name,
+        platformio_home,
+        ledger,
+    ):
         self._label = label
         self._project_dir = project_dir
         self._env_name = env_name
@@ -236,7 +280,8 @@ class Environment:
     # ----- subst -----------------------------------------------------
 
     def subst(self, text, max_depth=8):
-        if not isinstance(text, str): return text
+        if not isinstance(text, str):
+            return text
         last, cur, depth = None, text, 0
         while cur != last and depth < max_depth:
             last = cur
@@ -258,19 +303,24 @@ class Environment:
             if len(value) == 2 and not isinstance(value[0], (list, tuple, dict)):
                 return [{"kind": "kv", "key": str(value[0]), "value": value[1]}]
             out = []
-            for v in value: out.extend(self._normalize_define(v))
+            for v in value:
+                out.extend(self._normalize_define(v))
             return out
-        if isinstance(value, dict): return [value]
+        if isinstance(value, dict):
+            return [value]
         return [str(value)]
 
     def _normalize_path(self, value):
-        if value is None: return None
+        if value is None:
+            return None
         r = self.subst(str(value))
-        if not os.path.isabs(r): r = os.path.join(self._project_dir, r)
+        if not os.path.isabs(r):
+            r = os.path.join(self._project_dir, r)
         return {"kind": "path", "value": r}
 
     def _normalize(self, scope, value):
-        if scope == "CPPDEFINES": return self._normalize_define(value)
+        if scope == "CPPDEFINES":
+            return self._normalize_define(value)
         if scope in ("CPPPATH", "LIBPATH"):
             if isinstance(value, (list, tuple)):
                 return [self._normalize_path(v) for v in value]
@@ -285,7 +335,12 @@ class Environment:
                 if isinstance(value, dict):
                     for name, builder in value.items():
                         # Closure-capture both builder and its registered name.
-                        self._methods[name] = lambda *a, _b=builder, _n=name, **kw: self._record_builder_call(_b, _n, a, kw)
+                        self._methods[name] = (
+                            lambda *a,
+                            _b=builder,
+                            _n=name,
+                            **kw: self._record_builder_call(_b, _n, a, kw)
+                        )
                 continue
             if scope not in MUTABLE_SCOPES and scope not in KNOWN_VAR_SCOPES:
                 # Permissive: stash in _vars so subsequent reads work.
@@ -295,11 +350,14 @@ class Environment:
                     existing = self._vars.get(scope)
                     if isinstance(existing, list):
                         new = value if isinstance(value, list) else [value]
-                        if mode == "append":         existing.extend(new)
+                        if mode == "append":
+                            existing.extend(new)
                         elif mode == "append_unique":
                             for v in new:
-                                if v not in existing: existing.append(v)
-                        else:                         existing[:0] = new
+                                if v not in existing:
+                                    existing.append(v)
+                        else:
+                            existing[:0] = new
                     else:
                         self._vars[scope] = value
                 continue
@@ -308,41 +366,60 @@ class Environment:
                 continue
             items = self._normalize(scope, value)
             current = self._scopes[scope]
-            if mode == "replace": self._scopes[scope] = items
-            elif mode == "append": current.extend(items)
+            if mode == "replace":
+                self._scopes[scope] = items
+            elif mode == "append":
+                current.extend(items)
             elif mode == "append_unique":
                 for it in items:
-                    if it not in current: current.append(it)
-            elif mode == "prepend": self._scopes[scope] = items + current
+                    if it not in current:
+                        current.append(it)
+            elif mode == "prepend":
+                self._scopes[scope] = items + current
 
     def _record_builder_call(self, builder, name, args, kwargs):
         target = args[0] if args else kwargs.get("target", f"{name}_target")
         sources = args[1] if len(args) > 1 else kwargs.get("source", [])
         srcs = sources if isinstance(sources, list) else [sources]
-        self._ledger.builder_calls.append({
-            "builder": name, "target": str(target),
-            "sources": [str(s) for s in srcs],
-        })
+        self._ledger.builder_calls.append(
+            {
+                "builder": name,
+                "target": str(target),
+                "sources": [str(s) for s in srcs],
+            }
+        )
         return Node(str(target))
 
     # ----- script-facing API -----------------------------------------
 
-    def Append(self, **kwargs):       self._mutate("append", kwargs)
-    def AppendUnique(self, **kwargs): self._mutate("append_unique", kwargs)
-    def Prepend(self, **kwargs):      self._mutate("prepend", kwargs)
-    def Replace(self, **kwargs):      self._mutate("replace", kwargs)
+    def Append(self, **kwargs):
+        self._mutate("append", kwargs)
+
+    def AppendUnique(self, **kwargs):
+        self._mutate("append_unique", kwargs)
+
+    def Prepend(self, **kwargs):
+        self._mutate("prepend", kwargs)
+
+    def Replace(self, **kwargs):
+        self._mutate("replace", kwargs)
 
     def get(self, key, default=None):
-        if key in self._vars: return self._vars[key]
-        if key in self._scopes: return self._scopes[key]
+        if key in self._vars:
+            return self._vars[key]
+        if key in self._scopes:
+            return self._scopes[key]
         # Scripts treat env.get(K) and GetProjectOption(K) as interchangeable
         # (#553 spike caught this — bug 1 of 3).
         if key in self._project_options:
             return self._project_options[key]
         return default
 
-    def Dump(self): return dict(self._vars, **self._scopes)
-    def Action(self, *args, **kwargs): return Action(*args, **kwargs)
+    def Dump(self):
+        return dict(self._vars, **self._scopes)
+
+    def Action(self, *args, **kwargs):
+        return Action(*args, **kwargs)
 
     def VerboseAction(self, action, message=None):
         if not isinstance(action, Action):
@@ -350,43 +427,57 @@ class Environment:
         return action
 
     def Execute(self, action):
-        if not isinstance(action, Action): action = Action(action)
+        if not isinstance(action, Action):
+            action = Action(action)
         rec = action.execute(self)
         self._ledger.executed_actions.append(rec)
         return rec["rc"]
 
     def AddPreAction(self, target, action):
-        if not isinstance(action, Action): action = Action(action)
+        if not isinstance(action, Action):
+            action = Action(action)
         self._pre_actions.setdefault(str(target), []).append(action)
-        self._ledger.recorded_pre_actions.append({
-            "target": str(target), "action_repr": repr(action),
-        })
+        self._ledger.recorded_pre_actions.append(
+            {
+                "target": str(target),
+                "action_repr": repr(action),
+            }
+        )
 
     def AddPostAction(self, target, action):
-        if not isinstance(action, Action): action = Action(action)
+        if not isinstance(action, Action):
+            action = Action(action)
         self._post_actions.setdefault(str(target), []).append(action)
-        self._ledger.recorded_post_actions.append({
-            "target": str(target), "action_repr": repr(action),
-        })
+        self._ledger.recorded_post_actions.append(
+            {
+                "target": str(target),
+                "action_repr": repr(action),
+            }
+        )
 
     def AddCustomTarget(self, name, dependencies=None, actions=None, **kwargs):
         action_reprs = []
         if actions:
-            for a in (actions if isinstance(actions, list) else [actions]):
-                if not isinstance(a, Action): a = Action(a)
+            for a in actions if isinstance(actions, list) else [actions]:
+                if not isinstance(a, Action):
+                    a = Action(a)
                 action_reprs.append(repr(a))
-        self._ledger.custom_targets.append({
-            "name": name,
-            "deps": [str(d) for d in (dependencies or [])],
-            "actions": action_reprs,
-            "kwargs": {k: str(v) for k, v in kwargs.items()},
-        })
+        self._ledger.custom_targets.append(
+            {
+                "name": name,
+                "deps": [str(d) for d in (dependencies or [])],
+                "actions": action_reprs,
+                "kwargs": {k: str(v) for k, v in kwargs.items()},
+            }
+        )
 
     def AddBuildMiddleware(self, callback, regex=None):
-        self._ledger.middleware.append({
-            "callback_repr": getattr(callback, "__name__", repr(callback)),
-            "regex": regex,
-        })
+        self._ledger.middleware.append(
+            {
+                "callback_repr": getattr(callback, "__name__", repr(callback)),
+                "regex": regex,
+            }
+        )
 
     def AddMethod(self, callable_obj, name=None):
         nm = name or callable_obj.__name__
@@ -399,8 +490,15 @@ class Environment:
         for `-I` / `-L` / `-l`. The #553 spike caught the space-form variant
         (bug 2 of 3); real SCons handles both.
         """
-        out = {"CPPDEFINES": [], "CPPPATH": [], "CCFLAGS": [],
-               "CXXFLAGS": [], "LINKFLAGS": [], "LIBPATH": [], "LIBS": []}
+        out = {
+            "CPPDEFINES": [],
+            "CPPPATH": [],
+            "CCFLAGS": [],
+            "CXXFLAGS": [],
+            "LINKFLAGS": [],
+            "LIBPATH": [],
+            "LIBS": [],
+        }
         tokens = flag_str.split()
         i = 0
         while i < len(tokens):
@@ -413,17 +511,35 @@ class Environment:
                 else:
                     out["CPPDEFINES"].append(arg)
             elif t.startswith("-I"):
-                arg = t[2:] if len(t) > 2 else (tokens[i + 1] if i + 1 < len(tokens) else "")
-                if len(t) == 2: i += 1
-                if arg: out["CPPPATH"].append(arg)
+                arg = (
+                    t[2:]
+                    if len(t) > 2
+                    else (tokens[i + 1] if i + 1 < len(tokens) else "")
+                )
+                if len(t) == 2:
+                    i += 1
+                if arg:
+                    out["CPPPATH"].append(arg)
             elif t.startswith("-L"):
-                arg = t[2:] if len(t) > 2 else (tokens[i + 1] if i + 1 < len(tokens) else "")
-                if len(t) == 2: i += 1
-                if arg: out["LIBPATH"].append(arg)
+                arg = (
+                    t[2:]
+                    if len(t) > 2
+                    else (tokens[i + 1] if i + 1 < len(tokens) else "")
+                )
+                if len(t) == 2:
+                    i += 1
+                if arg:
+                    out["LIBPATH"].append(arg)
             elif t.startswith("-l"):
-                arg = t[2:] if len(t) > 2 else (tokens[i + 1] if i + 1 < len(tokens) else "")
-                if len(t) == 2: i += 1
-                if arg: out["LIBS"].append(arg)
+                arg = (
+                    t[2:]
+                    if len(t) > 2
+                    else (tokens[i + 1] if i + 1 < len(tokens) else "")
+                )
+                if len(t) == 2:
+                    i += 1
+                if arg:
+                    out["LIBS"].append(arg)
             elif t.startswith("-Wl,"):
                 out["LINKFLAGS"].append(t)
             else:
@@ -431,32 +547,58 @@ class Environment:
             i += 1
         return out
 
-    def File(self, path): return Node(self.subst(str(path)))
-    def Dir(self, path):  return Node(self.subst(str(path)), is_dir=True)
+    def File(self, path):
+        return Node(self.subst(str(path)))
+
+    def Dir(self, path):
+        return Node(self.subst(str(path)), is_dir=True)
+
     def Flatten(self, seq):
         out = []
+
         def walk(x):
             if isinstance(x, (list, tuple)):
-                for v in x: walk(v)
-            else: out.append(x)
+                for v in x:
+                    walk(v)
+            else:
+                out.append(x)
+
         walk(seq)
         return out
 
-    def IsCleanTarget(self): return False
-    def IsIntegrationDump(self): return False
-    def GetBuildType(self):     return self._project_options.get("build_type", "release")
-    def GetProjectOption(self, key, default=None): return self._project_options.get(key, default)
-    def GetProjectOptions(self): return list(self._project_options.items())
+    def IsCleanTarget(self):
+        return False
+
+    def IsIntegrationDump(self):
+        return False
+
+    def GetBuildType(self):
+        return self._project_options.get("build_type", "release")
+
+    def GetProjectOption(self, key, default=None):
+        return self._project_options.get(key, default)
+
+    def GetProjectOptions(self):
+        return list(self._project_options.items())
 
     def GetProjectConfig(self):
         class _Cfg:
-            def __init__(self, opts): self._opts = opts
-            def get(self, section, key, fallback=None): return self._opts.get(key, fallback)
-            def has_option(self, section, key): return key in self._opts
+            def __init__(self, opts):
+                self._opts = opts
+
+            def get(self, section, key, fallback=None):
+                return self._opts.get(key, fallback)
+
+            def has_option(self, section, key):
+                return key in self._opts
+
         return _Cfg(self._project_options)
 
-    def BoardConfig(self): return _BoardConfig(self._board_config)
-    def PioPlatform(self): return _PioPlatform(self._platform_name, self._platformio_home)
+    def BoardConfig(self):
+        return _BoardConfig(self._board_config)
+
+    def PioPlatform(self):
+        return _PioPlatform(self._platform_name, self._platformio_home)
 
     def SConscript(self, path, exports=None):
         """Recursively eval a SCons fragment. Real SCons resolves the
@@ -474,12 +616,14 @@ class Environment:
         prev_dir = self._vars.get("__CURRENT_SCRIPT_DIR__")
         self._vars["__CURRENT_SCRIPT_DIR__"] = os.path.dirname(full)
         scope = {
-            "__file__": full, "__name__": "__main__",
+            "__file__": full,
+            "__name__": "__main__",
             "env": self,
             "Import": lambda *names: None,
             "DefaultEnvironment": lambda: self,
         }
-        if exports: scope.update(exports)
+        if exports:
+            scope.update(exports)
         try:
             with open(full, "r", encoding="utf-8") as fh:
                 exec(compile(fh.read(), full, "exec"), scope)
@@ -491,11 +635,14 @@ class Environment:
             else:
                 self._vars["__CURRENT_SCRIPT_DIR__"] = prev_dir
 
-    def Clone(self, **kwargs): return self  # lite scope — no per-clone isolation
+    def Clone(self, **kwargs):
+        return self  # lite scope — no per-clone isolation
 
     def __getitem__(self, key):
-        if key in self._vars: return self._vars[key]
-        if key in self._scopes: return self._scopes[key]
+        if key in self._vars:
+            return self._vars[key]
+        if key in self._scopes:
+            return self._scopes[key]
         raise KeyError(key)
 
     def __setitem__(self, key, value):
@@ -528,14 +675,14 @@ class Environment:
         ccflags.extend(self._scopes["CCFLAGS"])
         out = {
             "cppdefines": [],
-            "cpppath":    self._scopes["CPPPATH"],
-            "ccflags":    ccflags,
-            "cflags":     self._scopes["CFLAGS"],
-            "cxxflags":   self._scopes["CXXFLAGS"],
-            "asflags":    self._scopes["ASFLAGS"],
-            "linkflags":  self._scopes["LINKFLAGS"],
-            "libpath":    self._scopes["LIBPATH"],
-            "libs":       self._scopes["LIBS"],
+            "cpppath": self._scopes["CPPPATH"],
+            "ccflags": ccflags,
+            "cflags": self._scopes["CFLAGS"],
+            "cxxflags": self._scopes["CXXFLAGS"],
+            "asflags": self._scopes["ASFLAGS"],
+            "linkflags": self._scopes["LINKFLAGS"],
+            "libpath": self._scopes["LIBPATH"],
+            "libs": self._scopes["LIBS"],
         }
         # CPPDEFINES re-normalise for in-place tuple appends — same fix as MockEnv.
         for entry in self._scopes["CPPDEFINES"]:
@@ -544,7 +691,9 @@ class Environment:
 
 
 class _BoardConfig:
-    def __init__(self, data): self._data = data
+    def __init__(self, data):
+        self._data = data
+
     def get(self, key, default=None):
         # fbuild's Rust side hands us a flat dict whose keys are already
         # dotted (e.g. {"build.mcu": "atmega328p"}), matching the existing
@@ -557,19 +706,28 @@ class _BoardConfig:
             return self._data[key]
         ref = self._data
         for part in str(key).split("."):
-            if isinstance(ref, dict) and part in ref: ref = ref[part]
-            else: return default
+            if isinstance(ref, dict) and part in ref:
+                ref = ref[part]
+            else:
+                return default
         return ref
+
     def __getitem__(self, key):
         v = self.get(key, None)
-        if v is None: raise KeyError(key)
+        if v is None:
+            raise KeyError(key)
         return v
 
 
 class _PioPlatform:
-    def __init__(self, name, home): self.name, self._home = name or "", home or ""
-    def is_embedded(self): return True
-    def get_package_dir(self, package): return os.path.join(self._home, "packages", package)
+    def __init__(self, name, home):
+        self.name, self._home = name or "", home or ""
+
+    def is_embedded(self):
+        return True
+
+    def get_package_dir(self, package):
+        return os.path.join(self._home, "packages", package)
 
 
 # --------------------------------------------------------------------------
@@ -628,6 +786,7 @@ def install_scons_module(env):
 
     def Import(*names):
         import inspect
+
         current = inspect.currentframe()
         assert current is not None  # CPython always provides frames
         frame = current.f_back
@@ -668,12 +827,15 @@ def run_script(env, script_path):
     sys.path.insert(0, env._vars["PROJECT_DIR"])
     try:
         scope = {
-            "__file__": script_path, "__name__": "__main__",
+            "__file__": script_path,
+            "__name__": "__main__",
             "env": env,
             "Import": sys.modules["SCons.Script"].Import,
             "DefaultEnvironment": lambda *a, **kw: env,
-            "Builder": Builder, "Action": Action,
-            "COMMAND_LINE_TARGETS": [], "ARGUMENTS": {},
+            "Builder": Builder,
+            "Action": Action,
+            "COMMAND_LINE_TARGETS": [],
+            "ARGUMENTS": {},
         }
         with open(script_path, "r", encoding="utf-8") as fh:
             exec(compile(fh.read(), script_path, "exec"), scope)
@@ -742,12 +904,24 @@ def main():
     ledger.snapshot_dir(project_dir)
 
     env = Environment(
-        "env", project_dir, env_name, project_options,
-        board_config, platform_name, platformio_home, ledger,
+        "env",
+        project_dir,
+        env_name,
+        project_options,
+        board_config,
+        platform_name,
+        platformio_home,
+        ledger,
     )
     projenv = Environment(
-        "projenv", project_dir, env_name, project_options,
-        board_config, platform_name, platformio_home, ledger,
+        "projenv",
+        project_dir,
+        env_name,
+        project_options,
+        board_config,
+        platform_name,
+        platformio_home,
+        ledger,
     )
 
     install_scons_module(env)
@@ -757,7 +931,7 @@ def main():
         script_entries = [
             resolve_script_entry(env, item) for item in data.get("extra_scripts", [])
         ]
-        pre_scripts  = [path for scope, path in script_entries if scope == "pre"]
+        pre_scripts = [path for scope, path in script_entries if scope == "pre"]
         post_scripts = [path for scope, path in script_entries if scope == "post"]
         for path in pre_scripts:
             run_script_captured(env, ledger, path)
@@ -770,19 +944,19 @@ def main():
         ledger.errors.append(traceback.format_exc())
 
     result = {
-        "env":     env.export_state(),
+        "env": env.export_state(),
         "projenv": projenv.export_state(),
-        "notes":   ledger.notes,
+        "notes": ledger.notes,
         "unsupported": unsupported,
         "lite_scons_records": {
-            "executed_actions":      ledger.executed_actions,
-            "generated_files":       ledger.newly_generated(project_dir),
-            "recorded_pre_actions":  ledger.recorded_pre_actions,
+            "executed_actions": ledger.executed_actions,
+            "generated_files": ledger.newly_generated(project_dir),
+            "recorded_pre_actions": ledger.recorded_pre_actions,
             "recorded_post_actions": ledger.recorded_post_actions,
-            "custom_targets":        ledger.custom_targets,
-            "middleware":            ledger.middleware,
-            "builder_calls":         ledger.builder_calls,
-            "errors":                ledger.errors,
+            "custom_targets": ledger.custom_targets,
+            "middleware": ledger.middleware,
+            "builder_calls": ledger.builder_calls,
+            "errors": ledger.errors,
         },
     }
     sys.stdout.flush()

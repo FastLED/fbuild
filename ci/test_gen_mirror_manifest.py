@@ -436,12 +436,16 @@ class TestStateDbCheck(unittest.TestCase):
 class TestIndexMirrorsAndSerial(unittest.TestCase):
     """Index `mirrors[]` and monotonic `serial` survive regeneration (#2239)."""
 
-    def test_mirrors_are_preserved_and_serial_bumps_only_when_content_changes(self) -> None:
+    def test_mirrors_are_preserved_and_serial_bumps_only_when_content_changes(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "mirror"
             mirrors = [
                 gen.parse_mirror_spec("r2=https://pub-test.r2.dev@100"),
-                gen.parse_mirror_spec("do-sfo3=https://fbuild.sfo3.digitaloceanspaces.com@50"),
+                gen.parse_mirror_spec(
+                    "do-sfo3=https://fbuild.sfo3.digitaloceanspaces.com@50"
+                ),
             ]
             gen.write_site(
                 out_dir,

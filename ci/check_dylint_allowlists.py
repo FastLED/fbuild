@@ -19,9 +19,8 @@ exemption that silently does not exist:
   lists has any effect).
 """
 
-from pathlib import Path, PurePosixPath
 import sys
-
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 

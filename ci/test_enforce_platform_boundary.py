@@ -136,7 +136,11 @@ class EnforcePlatformBoundaryTests(unittest.TestCase):
     def test_no_filesystem_mechanics_remain_outside_the_boundary(self) -> None:
         # Filesystem mechanics belong behind the platform boundary.
         self.assertEqual(
-            [(row.path, row.kind, row.normalized) for row in self.expected if row.capability == "fs"],
+            [
+                (row.path, row.kind, row.normalized)
+                for row in self.expected
+                if row.capability == "fs"
+            ],
             [],
         )
 

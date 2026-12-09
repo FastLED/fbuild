@@ -10,9 +10,10 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -83,7 +84,9 @@ class CommandCase(unittest.TestCase):
     def test_unnecessary_ignore_fails(self) -> None:
         result = self.run_check("stale.py", STALE_IGNORE)
         self.assertNotEqual(result.returncode, 0, "a stale ignore must fail")
-        self.assertIn("reportUnnecessaryTypeIgnoreComment", result.stdout + result.stderr)
+        self.assertIn(
+            "reportUnnecessaryTypeIgnoreComment", result.stdout + result.stderr
+        )
 
     def test_third_party_import_resolves(self) -> None:
         result = self.run_check("third_party.py", THIRD_PARTY)
@@ -94,11 +97,14 @@ class PolicyCase(unittest.TestCase):
     def test_policy_is_not_loosened(self) -> None:
         config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         settings = config["tool"]["basedpyright"]
-        self.assertIn(settings["typeCheckingMode"], ("standard", "strict", "recommended", "all"))
+        self.assertIn(
+            settings["typeCheckingMode"], ("standard", "strict", "recommended", "all")
+        )
         self.assertEqual(settings["reportUnnecessaryTypeIgnoreComment"], "error")
         # No rule may be switched off wholesale; fix or narrowly ignore instead.
         disabled = sorted(
-            key for key, value in settings.items()
+            key
+            for key, value in settings.items()
             if key.startswith("report") and value in (False, "none")
         )
         self.assertEqual(disabled, [])

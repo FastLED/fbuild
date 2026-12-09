@@ -17,7 +17,6 @@ import sys
 import unittest
 from pathlib import Path
 
-
 HOOK_PATH = Path(__file__).resolve().parent / "forbidden_commands.py"
 spec = importlib.util.spec_from_file_location("forbidden_commands", HOOK_PATH)
 assert spec is not None and spec.loader is not None
@@ -70,9 +69,7 @@ class FindForbidden(unittest.TestCase):
         self.assertEqual(hit[0], "dfu-util")
 
     def test_fbuild_deploy_is_allowed(self) -> None:
-        self.assertIsNone(
-            forbidden.find_forbidden("fbuild deploy -e lpc845brk")
-        )
+        self.assertIsNone(forbidden.find_forbidden("fbuild deploy -e lpc845brk"))
 
     def test_unrelated_command_is_allowed(self) -> None:
         self.assertIsNone(forbidden.find_forbidden("ls -la"))
@@ -96,9 +93,7 @@ class BenignMentionFiltering(unittest.TestCase):
         )
 
     def test_grep_for_string_pyocd_is_allowed(self) -> None:
-        self.assertIsNone(
-            forbidden.find_forbidden("grep -r 'pyocd' docs/")
-        )
+        self.assertIsNone(forbidden.find_forbidden("grep -r 'pyocd' docs/"))
 
     def test_echo_mentioning_esptool_is_allowed(self) -> None:
         self.assertIsNone(
@@ -106,9 +101,7 @@ class BenignMentionFiltering(unittest.TestCase):
         )
 
     def test_cat_through_grep_for_dfu_util_is_allowed(self) -> None:
-        self.assertIsNone(
-            forbidden.find_forbidden("cat README.md | grep dfu-util")
-        )
+        self.assertIsNone(forbidden.find_forbidden("cat README.md | grep dfu-util"))
 
     def test_quoted_picotool_mention_in_pr_body_is_allowed(self) -> None:
         self.assertIsNone(

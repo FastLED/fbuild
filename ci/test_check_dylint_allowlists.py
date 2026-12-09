@@ -36,7 +36,6 @@ from tempfile import TemporaryDirectory
 
 from ci import check_dylint_allowlists as gate
 
-
 INCLUDE = 'const ALLOWLIST: &str = include_str!("allowlist.txt");'
 
 

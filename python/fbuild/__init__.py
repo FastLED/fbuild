@@ -19,7 +19,6 @@ from fbuild._native import (  # noqa: F401
     find_firmware,
 )
 
-
 __all__ = [
     "AsyncDaemon",
     "AsyncDaemonConnection",

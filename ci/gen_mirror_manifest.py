@@ -301,7 +301,11 @@ def committed_shard_prefix(out_dir: Path) -> str | None:
                 continue
             tail = quote(component["id"], safe="/")
             first = urls[0]
-            if isinstance(first, str) and first.endswith(tail) and len(first) > len(tail):
+            if (
+                isinstance(first, str)
+                and first.endswith(tail)
+                and len(first) > len(tail)
+            ):
                 return first[: -len(tail)]
     return None
 
@@ -471,9 +475,10 @@ def _hash_all(
     failures: list[str] = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
-            pool.submit(
-                hash_object, k, listed.size, s3=s3, bucket_name=bucket_name
-            ): (k, listed)
+            pool.submit(hash_object, k, listed.size, s3=s3, bucket_name=bucket_name): (
+                k,
+                listed,
+            )
             for k, listed in todo.items()
         }
         for n, future in enumerate(as_completed(futures), 1):
@@ -690,9 +695,7 @@ def write_site(
         else None
     )
     initial_serial = (
-        prev_serial
-        if prev_serial is not None
-        else (1 if active_mirrors else None)
+        prev_serial if prev_serial is not None else (1 if active_mirrors else None)
     )
     docs = build_documents(
         hashed,
@@ -703,9 +706,8 @@ def write_site(
         mirrors=active_mirrors,
         serial=initial_serial,
     )
-    if (
-        prev_index is not None
-        and json.loads(docs["manifest.json"]) != json.loads(prev_index)
+    if prev_index is not None and json.loads(docs["manifest.json"]) != json.loads(
+        prev_index
     ):
         index_obj = json.loads(docs["manifest.json"])
         if prev_serial is not None or active_mirrors:
@@ -790,7 +792,9 @@ def main() -> int:
     parser.add_argument("--bucket", default=None, help="override bucket name")
     parser.add_argument("--region", default=None, help="override S3 region")
     parser.add_argument("--endpoint", default=None, help="override S3 endpoint URL")
-    parser.add_argument("--public-base", default=None, help="override public HTTPS base URL")
+    parser.add_argument(
+        "--public-base", default=None, help="override public HTTPS base URL"
+    )
     parser.add_argument(
         "--shard-public-base",
         default=None,

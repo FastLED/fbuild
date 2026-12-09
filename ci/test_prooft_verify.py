@@ -16,18 +16,24 @@ import os
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import tomllib
 import yaml
 
 from ci import check_python_lint, local_gate, prooft_verify
 
 ROOT = Path(__file__).resolve().parents[1]
 LINT_CHECKS = {"fmt", "lint", "clippy", "dylint", "types", "check", "static"}
-PR_ENV = {"EVENT_NAME": "pull_request", "BASE_SHA": "b" * 40, "HEAD_SHA": "a" * 40, "PR_TITLE": "t", "FORK": "false"}
+PR_ENV = {
+    "EVENT_NAME": "pull_request",
+    "BASE_SHA": "b" * 40,
+    "HEAD_SHA": "a" * 40,
+    "PR_TITLE": "t",
+    "FORK": "false",
+}
 
 
 def load_push():
@@ -40,7 +46,9 @@ def load_push():
 
 
 class VerifierTests(unittest.TestCase):
-    def run_main(self, env: dict[str, str], returncodes: list[int]) -> tuple[int, list[list[str]], str]:
+    def run_main(
+        self, env: dict[str, str], returncodes: list[int]
+    ) -> tuple[int, list[list[str]], str]:
         calls: list[list[str]] = []
         codes = list(returncodes)
 
@@ -79,9 +87,15 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual(["git", "fetch", "-q", "origin", "a" * 40], calls[0])
         plan = calls[1]
-        self.assertEqual(["uvx", "--from", prooft_verify.PROOFT_SOURCE, "prooft"], plan[:4])
+        self.assertEqual(
+            ["uvx", "--from", prooft_verify.PROOFT_SOURCE, "prooft"], plan[:4]
+        )
         self.assertRegex(prooft_verify.PROOFT_SOURCE, r"@[0-9a-f]{40}$")
-        for flag, value in (("--base", "b" * 40), ("--head", "a" * 40), ("--title", "t")):
+        for flag, value in (
+            ("--base", "b" * 40),
+            ("--head", "a" * 40),
+            ("--title", "t"),
+        ):
             self.assertEqual(value, plan[plan.index(flag) + 1])
         self.assertIn("--github-output", plan)
 
@@ -96,25 +110,41 @@ class VerifierTests(unittest.TestCase):
 
         def api(argv, **_kwargs):
             self.assertEqual(["gh", "api", "repos/FastLED/fbuild/pulls/42"], argv[:3])
-            return subprocess.CompletedProcess(argv, 0, f'["{pr}", "FastLED/fbuild", "feature", "open", false]')
+            return subprocess.CompletedProcess(
+                argv, 0, f'["{pr}", "FastLED/fbuild", "feature", "open", false]'
+            )
 
         plan = subprocess.CompletedProcess([], 0)
         history = subprocess.CompletedProcess([], 0, base)
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(prooft_verify, "fetch", return_value=True) as fetch,
-            patch.object(prooft_verify.subprocess, "run", side_effect=[history, plan]) as run,
+            patch.object(
+                prooft_verify.subprocess, "run", side_effect=[history, plan]
+            ) as run,
             patch.object(prooft_verify, "queue_pr_head", return_value=pr) as lookup,
         ):
             self.assertEqual(0, prooft_verify.main())
         lookup.assert_called_once_with(env["QUEUE_REF"], env["GITHUB_REPOSITORY"])
         self.assertEqual([pr, queued], [call.args[0] for call in fetch.call_args_list])
         self.assertEqual(
-            ["queue", "--base", base, "--pr-head", pr, "--queue-head", queued, "--github-output"],
+            [
+                "queue",
+                "--base",
+                base,
+                "--pr-head",
+                pr,
+                "--queue-head",
+                queued,
+                "--github-output",
+            ],
             run.call_args.args[0][6:],
         )
         with patch.object(prooft_verify.subprocess, "run", api):
-            self.assertEqual(pr, prooft_verify.queue_pr_head(env["QUEUE_REF"], env["GITHUB_REPOSITORY"]))
+            self.assertEqual(
+                pr,
+                prooft_verify.queue_pr_head(env["QUEUE_REF"], env["GITHUB_REPOSITORY"]),
+            )
 
     def test_merge_method_credits_only_verified_identical_trees(self) -> None:
         base, queued, pr, other = "b" * 40, "a" * 40, "c" * 40, "d" * 40
@@ -133,9 +163,12 @@ class VerifierTests(unittest.TestCase):
                 patch.object(prooft_verify, "plan", return_value=0) as plan,
                 patch.object(prooft_verify, "run_all", return_value=0) as run_all,
                 patch.object(
-                    prooft_verify.subprocess, "run",
-                    side_effect=[subprocess.CompletedProcess([], 0, " ".join(values))
-                                 for values in (parents, trees)],
+                    prooft_verify.subprocess,
+                    "run",
+                    side_effect=[
+                        subprocess.CompletedProcess([], 0, " ".join(values))
+                        for values in (parents, trees)
+                    ],
                 ) as git,
             ):
                 self.assertEqual(0, prooft_verify.queue(base, queued))
@@ -143,7 +176,13 @@ class VerifierTests(unittest.TestCase):
                 plan.assert_called_once_with("plan", "--base", base, "--head", pr)
             elif command == "queue":
                 plan.assert_called_once_with(
-                    "queue", "--base", base, "--pr-head", pr, "--queue-head", queued,
+                    "queue",
+                    "--base",
+                    base,
+                    "--pr-head",
+                    pr,
+                    "--queue-head",
+                    queued,
                 )
             else:
                 plan.assert_not_called()
@@ -155,7 +194,9 @@ class VerifierTests(unittest.TestCase):
                 )
 
     def test_invalid_queue_metadata_runs_everything(self) -> None:
-        code, calls, written = self.run_main({**PR_ENV, "EVENT_NAME": "merge_group"}, [])
+        code, calls, written = self.run_main(
+            {**PR_ENV, "EVENT_NAME": "merge_group"}, []
+        )
         self.assertEqual((0, []), (code, calls))
         self.assert_runs_everything(written)
 
@@ -173,12 +214,18 @@ class PolicyTests(unittest.TestCase):
         self.policy = yaml.safe_load((ROOT / "ci-attestations.yml").read_text())
 
     def test_ci_minimal_dylint_job_is_mapped_to_rust_all_lint(self) -> None:
-        self.assertEqual(["rust/all/lint"], self.policy["jobs"]["ci-minimal.yml:dylint"])
+        self.assertEqual(
+            ["rust/all/lint"], self.policy["jobs"]["ci-minimal.yml:dylint"]
+        )
         self.assertEqual("soldr", self.policy["lanes"]["rust"]["run"])
         self.assertEqual("lint", self.policy["lanes"]["rust"]["stage"])
 
     def test_gate_020_python_lint_gates_are_declared(self) -> None:
-        for gate in ("python/all/basedpyright", "python/all/ruff-check", "python/all/ruff-format"):
+        for gate in (
+            "python/all/basedpyright",
+            "python/all/ruff-check",
+            "python/all/ruff-format",
+        ):
             self.assertEqual({"lane": "py-static"}, self.policy["gates"][gate])
         commands = check_python_lint.python_lint_commands(["ci/check_python_lint.py"])
         self.assertEqual(3, len(commands))
@@ -196,11 +243,15 @@ class PolicyTests(unittest.TestCase):
     def test_every_mapped_gate_is_declared(self) -> None:
         for job, gates in self.policy["jobs"].items():
             for gate in gates:
-                self.assertIn(gate, self.policy["gates"], f"{job} maps undeclared gate {gate}")
+                self.assertIn(
+                    gate, self.policy["gates"], f"{job} maps undeclared gate {gate}"
+                )
 
     def test_no_test_stage_lanes_or_test_jobs_exist_gate_019(self) -> None:
         for lane, spec in self.policy["lanes"].items():
-            self.assertEqual("lint", spec.get("stage"), f"GATE-019: lane {lane} must be stage: lint")
+            self.assertEqual(
+                "lint", spec.get("stage"), f"GATE-019: lane {lane} must be stage: lint"
+            )
         self.assertNotIn("ci-minimal.yml:linux", self.policy["jobs"])
 
 
@@ -215,7 +266,11 @@ class PushTests(unittest.TestCase):
         """prooft's rule: the declared stage, else lint when every gate is a lint check."""
         if "stage" in self.lanes[lane]:
             return self.lanes[lane]["stage"]
-        checks = {gate.rsplit("/", 1)[1] for gate, spec in self.policy["gates"].items() if spec["lane"] == lane}
+        checks = {
+            gate.rsplit("/", 1)[1]
+            for gate, spec in self.policy["gates"].items()
+            if spec["lane"] == lane
+        }
         return "lint" if checks and checks <= LINT_CHECKS else "test"
 
     def test_push_execs_the_pinned_prooft_runner_with_the_callers_args(self) -> None:
@@ -226,7 +281,9 @@ class PushTests(unittest.TestCase):
             load_push()
         argv = prooft_verify.prooft_argv("--push", "--no-pr")
         execvp.assert_called_once_with(argv[0], argv)
-        self.assertEqual(["uvx", "--from", prooft_verify.PROOFT_SOURCE, "prooft"], argv[:4])
+        self.assertEqual(
+            ["uvx", "--from", prooft_verify.PROOFT_SOURCE, "prooft"], argv[:4]
+        )
 
     def test_push_enables_remote_build_when_paired(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,16 +299,31 @@ class PushTests(unittest.TestCase):
 
     def test_push_never_publishes_attests_or_skips_lint_itself(self) -> None:
         code = "\n".join(
-            line for line in (ROOT / "push").read_text().splitlines() if not line.lstrip().startswith("#")
+            line
+            for line in (ROOT / "push").read_text().splitlines()
+            if not line.lstrip().startswith("#")
         )
-        for banned in ("git push", "gh pr", "subprocess", "local_gate", "--no-lint", '"run"', '"soldr"', '"apply"'):
+        for banned in (
+            "git push",
+            "gh pr",
+            "subprocess",
+            "local_gate",
+            "--no-lint",
+            '"run"',
+            '"soldr"',
+            '"apply"',
+        ):
             self.assertNotIn(banned, code)
 
     def test_rust_lint_lane_runs_soldr_and_tests_stay_remote(self) -> None:
         self.assertEqual("soldr", self.lanes["rust"]["run"])
         self.assertEqual("lint", self.stage("rust"))
         self.assertEqual("lint", self.stage("py-static"))
-        self.assertIn("glibc-floor", local_gate.UBUNTU_SELECTION.skipped_jobs, "the release cross-link stays remote")
+        self.assertIn(
+            "glibc-floor",
+            local_gate.UBUNTU_SELECTION.skipped_jobs,
+            "the release cross-link stays remote",
+        )
 
 
 if __name__ == "__main__":

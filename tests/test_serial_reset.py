@@ -6,6 +6,7 @@ They will FAIL until the Rust implementation is added.
 
 from __future__ import annotations
 
+
 def test_serial_monitor_has_reset_device() -> None:
     """SerialMonitor must expose a reset_device method."""
     from fbuild._native import SerialMonitor
@@ -38,6 +39,4 @@ def test_serial_monitor_reset_device_accepts_wait_for_output() -> None:
     assert "wait_for_output" in params, (
         f"reset_device missing wait_for_output parameter. Has: {params}"
     )
-    assert "timeout" in params, (
-        f"reset_device missing timeout parameter. Has: {params}"
-    )
+    assert "timeout" in params, f"reset_device missing timeout parameter. Has: {params}"

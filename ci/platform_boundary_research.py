@@ -64,8 +64,12 @@ SINGLE_NATIVE_USE = re.compile(
     r"\s*(?:as\s+[A-Za-z_][A-Za-z0-9_]*\s*)?;"
 )
 COMPILE_HOST_CONST = re.compile(r"\bstd\s*::\s*env\s*::\s*consts\s*::\s*(?:OS|ARCH)\b")
-COMPILE_HOST_MACRO = re.compile(r"\b(?:env|option_env)\s*!\s*\(\s*\"CARGO_CFG_TARGET_[A-Z_]+\"")
-CONCRETE_MODULE = re.compile(r"\b(?:platform_imp|platform_win|platform_windows|platform_linux|platform_macos)\b")
+COMPILE_HOST_MACRO = re.compile(
+    r"\b(?:env|option_env)\s*!\s*\(\s*\"CARGO_CFG_TARGET_[A-Z_]+\""
+)
+CONCRETE_MODULE = re.compile(
+    r"\b(?:platform_imp|platform_win|platform_windows|platform_linux|platform_macos)\b"
+)
 TARGET_TABLE = re.compile(r"^\s*\[target\.(.+)\.(?:build-|dev-)?dependencies\]\s*$")
 DEPENDENCY = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
 FUNCTION_START = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
@@ -209,14 +213,19 @@ def enclosing_function(text: str, offset: int) -> str:
     return ""
 
 
-def classify(path: str, kind: str, normalized: str = "", context: str = "") -> tuple[str, str]:  # noqa: C901
+def classify(  # noqa: C901
+    path: str, kind: str, normalized: str = "", context: str = ""
+) -> tuple[str, str]:
     """Assign the phase-1 owner class; phase 2 validates this per occurrence."""
     if path.startswith("crates/fbuild-core/src/platform/") and path.endswith("/ipc.rs"):
         return "ipc", "host_mechanic"
     if path == "crates/fbuild-core/\x43argo.toml":
         unix_table = "[target.'cfg(unix)'.dependencies]"
         windows_table = "[target.'cfg(windows)'.dependencies]"
-        if kind == "target_dependency_table" and normalized in {unix_table, windows_table}:
+        if kind == "target_dependency_table" and normalized in {
+            unix_table,
+            windows_table,
+        }:
             return "fs", "host_mechanic"
         if kind == "native_dependency" and (normalized, context) in {
             ("libc", unix_table),
@@ -246,9 +255,14 @@ def classify(path: str, kind: str, normalized: str = "", context: str = "") -> t
         return "device", "host_mechanic"
     if "/fbuild-daemon/src/broker/" in f"/{path}/" or "daemon_client" in path:
         return "ipc", "host_mechanic"
-    if any(token in path for token in ("containment", "subprocess", "process_identity")):
+    if any(
+        token in path for token in ("containment", "subprocess", "process_identity")
+    ):
         return "process", "host_mechanic"
-    if any(token in path for token in ("path.rs", "response_file", "disk_cache", "install_lock")):
+    if any(
+        token in path
+        for token in ("path.rs", "response_file", "disk_cache", "install_lock")
+    ):
         return "fs", "host_mechanic"
     if any(token in path for token in ("emulator", "esptool", "library_compiler")):
         return "host_executable", "host_artifact_policy"
@@ -276,13 +290,17 @@ def scan_rust(path: Path, root: Path = ROOT) -> list[Finding]:
     ):
         for match in start_pattern.finditer(code):
             opening = code.find("[" if closing == "]" else "(", match.start())
-            end = matching_delimiter(code, opening, "[" if closing == "]" else "(", closing)
+            end = matching_delimiter(
+                code, opening, "[" if closing == "]" else "(", closing
+            )
             construct = code[match.start() : end + 1]
             if not (HOST_KEYS & set(IDENTIFIER.findall(construct))):
                 continue
             normalized = normalized_construct(construct)
             line = line_at(original, match.start())
-            capability, classification = classify(relative, kind, normalized, enclosing_function(code, match.start()))
+            capability, classification = classify(
+                relative, kind, normalized, enclosing_function(code, match.start())
+            )
             findings.append(
                 Finding(
                     relative,
@@ -340,7 +358,13 @@ def scan_rust(path: Path, root: Path = ROOT) -> list[Finding]:
                 )
             )
     compile_host_matches = list(COMPILE_HOST_CONST.finditer(code))
-    compile_host_matches.extend(match for match in COMPILE_HOST_MACRO.finditer(original) if code[match.start() : match.start() + len(match.group(0).split("!", 1)[0])].strip())
+    compile_host_matches.extend(
+        match
+        for match in COMPILE_HOST_MACRO.finditer(original)
+        if code[
+            match.start() : match.start() + len(match.group(0).split("!", 1)[0])
+        ].strip()
+    )
     for match in sorted(compile_host_matches, key=lambda item: item.start()):
         normalized = normalized_construct(match.group(0))
         line = line_at(original, match.start())
@@ -386,12 +410,16 @@ def scan_manifests(root: Path = ROOT) -> list[Finding]:
     for manifest in sorted((root / "crates").glob("*/Cargo.toml")):
         relative = manifest.relative_to(root).as_posix()
         current_target: str | None = None
-        for line_number, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
+        for line_number, line in enumerate(
+            manifest.read_text(encoding="utf-8").splitlines(), 1
+        ):
             table = TARGET_TABLE.match(line)
             if table:
                 normalized = normalized_construct(table.group(0))
                 current_target = normalized
-                capability, classification = classify(relative, "target_dependency_table", normalized)
+                capability, classification = classify(
+                    relative, "target_dependency_table", normalized
+                )
                 findings.append(
                     Finding(
                         relative,
@@ -431,7 +459,9 @@ def scan_manifests(root: Path = ROOT) -> list[Finding]:
 
 
 def inventory(root: Path = ROOT) -> list[Finding]:
-    findings = [finding for path in source_files(root) for finding in scan_rust(path, root)]
+    findings = [
+        finding for path in source_files(root) for finding in scan_rust(path, root)
+    ]
     findings.extend(scan_manifests(root))
     return sorted(findings)
 
@@ -451,16 +481,24 @@ def totals(findings: list[Finding]) -> str:
         (
             f"rows={len(findings)}",
             "kinds=" + ",".join(f"{key}:{kinds[key]}" for key in sorted(kinds)),
-            "capabilities=" + ",".join(f"{key}:{capabilities[key]}" for key in sorted(capabilities)),
-            "classifications=" + ",".join(f"{key}:{classifications[key]}" for key in sorted(classifications)),
+            "capabilities="
+            + ",".join(f"{key}:{capabilities[key]}" for key in sorted(capabilities)),
+            "classifications="
+            + ",".join(
+                f"{key}:{classifications[key]}" for key in sorted(classifications)
+            ),
         )
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="fail if the committed inventory drifts")
-    parser.add_argument("--write", action="store_true", help="rewrite the research inventory")
+    parser.add_argument(
+        "--check", action="store_true", help="fail if the committed inventory drifts"
+    )
+    parser.add_argument(
+        "--write", action="store_true", help="rewrite the research inventory"
+    )
     parser.add_argument("--host-label", help="label printed for cross-host CI evidence")
     parser.add_argument("--print-totals", action="store_true")
     args = parser.parse_args(argv)

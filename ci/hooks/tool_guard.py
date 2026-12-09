@@ -18,7 +18,6 @@ import json
 import re
 import sys
 
-
 RUST_TOOLS = {"cargo", "rustc", "rustfmt", "clippy-driver", "cargo-clippy", "cargo-fmt"}
 PYTHON_TOOLS = {"python", "python3", "pip", "pip3"}
 
@@ -179,7 +178,11 @@ def check_command(command):  # noqa: C901
 
         if first_word in PYTHON_TOOLS:
             if first_word.startswith("pip"):
-                suggestion = f"uv pip {' '.join(seg.split()[1:])}" if len(seg.split()) > 1 else "uv pip ..."
+                suggestion = (
+                    f"uv pip {' '.join(seg.split()[1:])}"
+                    if len(seg.split()) > 1
+                    else "uv pip ..."
+                )
                 return (
                     first_word,
                     f"Use `{suggestion}` instead of bare `{first_word}`. "
@@ -196,13 +199,16 @@ def check_command(command):  # noqa: C901
 
 def deny(reason):
     """Output a JSON deny response."""
-    json.dump({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }, sys.stdout)
+    json.dump(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        },
+        sys.stdout,
+    )
 
 
 def extract_command(data):

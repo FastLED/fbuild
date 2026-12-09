@@ -44,7 +44,6 @@ import os
 import re
 import sys
 
-
 # Each forbidden command is a regex against the START of the Bash
 # command string (after stripping leading whitespace + simple `env
 # VAR=val` prefixes). Patterns must be standalone-word matches so
@@ -129,10 +128,10 @@ def find_forbidden(command: str) -> tuple[str, str] | None:
     Iterates banned tools by descending name length so longer names
     (`esptool.py`) match before their prefixes (`esptool`).
     """
-    for tool, advice in sorted(
-        FORBIDDEN_COMMANDS.items(), key=lambda kv: -len(kv[0])
-    ):
-        if not re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(tool)}(?![A-Za-z0-9_])", command):
+    for tool, advice in sorted(FORBIDDEN_COMMANDS.items(), key=lambda kv: -len(kv[0])):
+        if not re.search(
+            rf"(?<![A-Za-z0-9_.-]){re.escape(tool)}(?![A-Za-z0-9_])", command
+        ):
             continue
         if is_benign_mention(command, tool):
             continue

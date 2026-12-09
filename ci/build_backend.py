@@ -85,15 +85,15 @@ import csv
 import hashlib
 import io
 import json
-import re
-import stat
-import sysconfig
-import zipfile
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
+import sysconfig
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional

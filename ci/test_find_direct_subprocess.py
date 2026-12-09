@@ -55,8 +55,12 @@ class DirectSpawnDetectionTest(unittest.TestCase):
         self.assertEqual(len(scan_text(text)), 3)
 
     def test_reason_marker_on_same_line_allowlists(self) -> None:
-        hits = scan_text('let c = Command::new("git"); // allow-direct-spawn: detached editor\n')
-        self.assertEqual([(h.allowlisted, h.reason) for h in hits], [(True, "detached editor")])
+        hits = scan_text(
+            'let c = Command::new("git"); // allow-direct-spawn: detached editor\n'
+        )
+        self.assertEqual(
+            [(h.allowlisted, h.reason) for h in hits], [(True, "detached editor")]
+        )
         self.assertEqual(unmigrated(hits), [])
 
     def test_reason_marker_on_previous_line_allowlists(self) -> None:
@@ -67,7 +71,11 @@ class DirectSpawnDetectionTest(unittest.TestCase):
     def test_marker_without_a_reason_does_not_allowlist(self) -> None:
         # Regression: this used to come back allowlisted as "<no reason given>",
         # which made a forgotten migration indistinguishable from a hold-out.
-        for spelling in ("// allow-direct-spawn\n", "// allow-direct-spawn:\n", "// allow-direct-spawn:   \r\n"):
+        for spelling in (
+            "// allow-direct-spawn\n",
+            "// allow-direct-spawn:\n",
+            "// allow-direct-spawn:   \r\n",
+        ):
             with self.subTest(spelling=spelling):
                 hits = scan_text(spelling + SPAWN)
                 self.assertEqual(len(hits), 1)

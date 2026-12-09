@@ -34,7 +34,9 @@ PIN_SCAN_EXCLUDED = HISTORICAL_1941 | {
     "ci/test_rust_toolchain_pins.py",
 }
 SELECTOR = r"(?P<selector>[A-Za-z0-9][A-Za-z0-9._-]*)"
-PATH_SELECTOR = r"(?P<selector>\d+(?:\.\d+){0,2}|stable|beta|nightly(?:-\d{4}-\d{2}-\d{2})?)"
+PATH_SELECTOR = (
+    r"(?P<selector>\d+(?:\.\d+){0,2}|stable|beta|nightly(?:-\d{4}-\d{2}-\d{2})?)"
+)
 PIN_FIELD_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
@@ -94,7 +96,10 @@ def validate_discovered_pins(relative: str, text: str) -> list[str]:
     for line_number, line in enumerate(text.splitlines(), 1):
         versions: set[str] = set()
         for pattern in patterns:
-            if pattern is PIN_FIELD_PATTERNS[1] and Path(relative).suffix not in {".yml", ".yaml"}:
+            if pattern is PIN_FIELD_PATTERNS[1] and Path(relative).suffix not in {
+                ".yml",
+                ".yaml",
+            }:
                 # `toolchain:` is also an ordinary Rust struct field; only
                 # workflow YAML declares a Rust toolchain with that spelling.
                 continue
@@ -103,7 +108,9 @@ def validate_discovered_pins(relative: str, text: str) -> list[str]:
                 versions.add(match.group("selector"))
         for version in versions:
             if version != PIN and not is_intentional_exception(relative, version):
-                failures.append(f"noncanonical Rust pin {version} in {relative}:{line_number}")
+                failures.append(
+                    f"noncanonical Rust pin {version} in {relative}:{line_number}"
+                )
     return failures
 
 

@@ -40,7 +40,10 @@ def write(path: Path, text: str, mode: int = 0o644) -> Path:
 
 
 def toolchain(root: Path, libgcc: str = "$root/lib/libgcc.a") -> Path:
-    write(root / "package.json", json.dumps({"name": "toolchain-xtensa-esp-elf", "version": "13.2.0+x"}))
+    write(
+        root / "package.json",
+        json.dumps({"name": "toolchain-xtensa-esp-elf", "version": "13.2.0+x"}),
+    )
     for chip in ("esp32", "esp32s3"):
         write(root / "bin" / f"xtensa-{chip}-elf-gcc", GCC % {"libgcc": libgcc}, 0o755)
     write(root / "bin" / "xtensa-esp-elf-ar", "#!/bin/sh\n", 0o755)
@@ -60,7 +63,10 @@ def toolchain(root: Path, libgcc: str = "$root/lib/libgcc.a") -> Path:
 
 
 def members(archive: Path) -> list[str]:
-    with archive.open("rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
+    with (
+        archive.open("rb") as raw,
+        zstandard.ZstdDecompressor().stream_reader(raw) as stream,
+    ):
         with tarfile.open(fileobj=stream, mode="r|") as tar:
             return [m.name for m in tar]
 
@@ -83,11 +89,17 @@ class ChipSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = toolchain(Path(tmp) / "tc")
             result = slice_toolchain(root, Path(tmp) / "out")
-            self.assertEqual([r["chip"] for r in result["slices"]], ["esp32", "esp32s3"])
+            self.assertEqual(
+                [r["chip"] for r in result["slices"]], ["esp32", "esp32s3"]
+            )
             self.assertEqual(sorted(result["manifest_slices"]), ["esp32", "esp32s3"])
             for record in result["slices"]:
-                self.assertEqual(record["name"].split("-")[-1], record["chip"] + ".tar.zst")
-                self.assertNotIn(INSTALL_MARKER, members(Path(tmp) / "out" / record["name"]))
+                self.assertEqual(
+                    record["name"].split("-")[-1], record["chip"] + ".tar.zst"
+                )
+                self.assertNotIn(
+                    INSTALL_MARKER, members(Path(tmp) / "out" / record["name"])
+                )
 
     def test_unknown_chip_refuses_and_lists_available(self):
         with tempfile.TemporaryDirectory() as tmp:

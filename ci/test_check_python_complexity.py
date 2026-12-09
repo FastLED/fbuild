@@ -12,9 +12,10 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -75,7 +76,9 @@ class RatchetCase(unittest.TestCase):
         self.root = Path(self._tmp.name)
         # Copy the repository's real config so the test cannot drift from the
         # policy it is guarding.
-        (self.root / "pyproject.toml").write_bytes((ROOT / "pyproject.toml").read_bytes())
+        (self.root / "pyproject.toml").write_bytes(
+            (ROOT / "pyproject.toml").read_bytes()
+        )
 
     def run_ruff(self, name: str, body: str) -> subprocess.CompletedProcess[str]:
         (self.root / name).write_text(body, encoding="utf-8")

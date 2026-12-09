@@ -46,9 +46,7 @@ TEST_PATH_PREFIXES = (
 IDENTITY_STRING_RE = re.compile(
     r"(?i)\b(?:0x)?([0-9a-f]{4})\s*:\s*(?:0x)?([0-9a-f]{4})\b"
 )
-TUPLE_PAIR_RE = re.compile(
-    r"(?i)[\[(]\s*0x([0-9a-f]{4})\s*,\s*0x([0-9a-f]{4})\s*[\])]"
-)
+TUPLE_PAIR_RE = re.compile(r"(?i)[\[(]\s*0x([0-9a-f]{4})\s*,\s*0x([0-9a-f]{4})\s*[\])]")
 NAMED_LITERAL_RE = re.compile(
     r"(?i)\b(?:vid|pid|[a-z0-9_]+_(?:vid|pid))\b\s*"
     r"(?::\s*[a-z_][a-z0-9_:<>]*)?\s*(?:==|!=|=|:)\s*"
@@ -58,7 +56,7 @@ JSON_FIELD_RE = re.compile(
     r'(?i)"(vid|pid)"\s*:\s*"?(0x[0-9a-f]{4}|[0-9a-f]{4}|[0-9]{1,5})"?'
 )
 EMBED_RE = re.compile(
-    r'(?i)include_(?:bytes|str)!\s*\([^\n)]*(?:usb[^\n)]*(?:ids|vid|pid)|(?:ids|vid|pid)[^\n)]*usb)'
+    r"(?i)include_(?:bytes|str)!\s*\([^\n)]*(?:usb[^\n)]*(?:ids|vid|pid)|(?:ids|vid|pid)[^\n)]*usb)"
 )
 CATALOGUE_RE = re.compile(
     r"(?i)\b(?:board_fingerprints|environment_to_vcom|mcu_to_vid|seed_mcu|usb_vid_pid_catalog)\b"
@@ -110,7 +108,7 @@ def _code_braces(  # noqa: C901
     escaped = False
     while i < len(line):
         if raw_hashes is not None:
-            delimiter = '"' + ('#' * raw_hashes)
+            delimiter = '"' + ("#" * raw_hashes)
             end = line.find(delimiter, i)
             if end < 0:
                 return delta, in_block_comment, raw_hashes
@@ -222,8 +220,7 @@ def scan_text(path: str, source: str) -> list[Finding]:
                 continue
             if (
                 reason == "named VID/PID literal"
-                and (path.replace("\\", "/"), stripped)
-                in IDENTITY_LITERAL_EXCEPTIONS
+                and (path.replace("\\", "/"), stripped) in IDENTITY_LITERAL_EXCEPTIONS
             ):
                 continue
             key = (line_number, reason)
@@ -264,8 +261,7 @@ def main() -> int:
         )
         for finding in findings:
             print(
-                f"  {finding.path}:{finding.line}: {finding.reason}: "
-                f"{finding.excerpt}",
+                f"  {finding.path}:{finding.line}: {finding.reason}: {finding.excerpt}",
                 file=sys.stderr,
             )
         return 1

@@ -1,9 +1,9 @@
 """The actual reusable Ubuntu graph must have complete shared proof coverage."""
 
-import tomllib
 import unittest
 from pathlib import Path
 
+import tomllib
 from ci_lint.workflow_replay_config import parse_replay
 from ci_lint.workflow_replay_static import check_replay_static
 from ci_lint.workflow_scan import get_on_section, load_workflows
@@ -41,7 +41,8 @@ class SharedReplayTests(unittest.TestCase):
             },
         )
         cross_link = [
-            job for job in config.jobs
+            job
+            for job in config.jobs
             if job.source_job == "check-ubuntu.yml:glibc-floor"
         ]
         self.assertEqual(len(cross_link), 1)

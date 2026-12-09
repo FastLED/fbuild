@@ -16,6 +16,7 @@ Run as:
 
 Output: ci/bench-results/<label>.json
 """
+
 from __future__ import annotations
 
 import json
@@ -70,29 +71,43 @@ def _bench_env() -> dict:
 
 def warm_state() -> None:
     # FastLED/fbuild#812: 10-minute cap on the pre-warm uv sync.
-    subprocess.run(UV_SYNC, cwd=str(REPO_ROOT), check=False,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                   env=_bench_env(),
-                   timeout=600)
+    subprocess.run(
+        UV_SYNC,
+        cwd=str(REPO_ROOT),
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_bench_env(),
+        timeout=600,
+    )
 
 
 def force_rebuild() -> None:
     # FastLED/fbuild#812: 10-minute cap on the reinstall (rebuilds fbuild
     # from source, which is the dominant time in a cold scenario).
-    subprocess.run(UV_REINSTALL, cwd=str(REPO_ROOT), check=False,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                   env=_bench_env(),
-                   timeout=600)
+    subprocess.run(
+        UV_REINSTALL,
+        cwd=str(REPO_ROOT),
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_bench_env(),
+        timeout=600,
+    )
 
 
-def measure_scenario(name: str, before: Callable[[], object], cmds: list[tuple[str, list[str]]]) -> dict:
+def measure_scenario(
+    name: str, before: Callable[[], object], cmds: list[tuple[str, list[str]]]
+) -> dict:
     print(f"\n=== {name} ===", flush=True)
     before()
     out: dict = {"commands": []}
     for label, cmd in cmds:
         elapsed, rc = time_command(cmd)
         print(f"  [{label}] {' '.join(cmd)}: {elapsed:.3f}s (rc={rc})", flush=True)
-        out["commands"].append({"label": label, "cmd": cmd, "elapsed_s": elapsed, "returncode": rc})
+        out["commands"].append(
+            {"label": label, "cmd": cmd, "elapsed_s": elapsed, "returncode": rc}
+        )
     return out
 
 

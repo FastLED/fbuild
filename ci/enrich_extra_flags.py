@@ -17,11 +17,10 @@ from __future__ import annotations
 
 import json
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Optional
-
-import urllib.request
-import urllib.error
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_DIR = REPO_ROOT / "crates" / "fbuild-config" / "assets" / "boards" / "json"
@@ -58,7 +57,9 @@ def fetch_upstream_json(board_id: str, platform: str) -> Optional[dict]:
     """Try each source for `platform` until we find `boards/<board_id>.json`."""
     sources = PLATFORM_SOURCES.get(platform, [])
     for repo, branch in sources:
-        url = f"https://raw.githubusercontent.com/{repo}/{branch}/boards/{board_id}.json"
+        url = (
+            f"https://raw.githubusercontent.com/{repo}/{branch}/boards/{board_id}.json"
+        )
         try:
             with urllib.request.urlopen(url, timeout=15) as resp:
                 if resp.status == 200:

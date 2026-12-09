@@ -100,20 +100,32 @@ def run_dylint(root: Path = ROOT) -> None:
     for argv, cwd in host_commands(root):
         print(f"dylint lane: ({cwd.relative_to(root)}) {' '.join(argv)}", flush=True)
         # The workspace lint keeps soldr's own target directory.
-        command_env = env if argv != lint_command() else {
-            key: value for key, value in env.items() if key != "CARGO_TARGET_DIR"
-        }
+        command_env = (
+            env
+            if argv != lint_command()
+            else {key: value for key, value in env.items() if key != "CARGO_TARGET_DIR"}
+        )
         if argv == PREPARE:
             result = subprocess.run(
-                argv, cwd=cwd, env=command_env, check=False,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                argv,
+                cwd=cwd,
+                env=command_env,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
             )
             print(result.stdout, end="", flush=True)
-            env["PATH"] = os.pathsep.join([*tool_bin_dirs(result.stdout), env.get("PATH", "")])
+            env["PATH"] = os.pathsep.join(
+                [*tool_bin_dirs(result.stdout), env.get("PATH", "")]
+            )
         else:
             result = subprocess.run(argv, cwd=cwd, env=command_env, check=False)
         if result.returncode != 0:
-            print(f"dylint lane: failed with exit code {result.returncode}", file=sys.stderr)
+            print(
+                f"dylint lane: failed with exit code {result.returncode}",
+                file=sys.stderr,
+            )
             raise SystemExit(result.returncode)
 
 

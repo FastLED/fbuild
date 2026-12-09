@@ -70,7 +70,9 @@ class Hit:
     reason: str | None
 
 
-_IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_IDENT_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+)
 
 
 def _blank(chars: list[str], start: int, end: int) -> None:
@@ -312,7 +314,9 @@ def exit_code(hits: list[Hit], fail: bool) -> int:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--fail", action="store_true", help="exit 1 when >0 unmigrated sites")
+    p.add_argument(
+        "--fail", action="store_true", help="exit 1 when >0 unmigrated sites"
+    )
     p.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = p.parse_args()
 

@@ -31,9 +31,10 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+import tomllib
 
 REGISTRY_PATH = Path(__file__).resolve().with_name("gate_script_tests.toml")
 SCHEMA = 1
@@ -94,7 +95,9 @@ def _shape_violations(registry: Registry) -> list[str]:
         if tests is None:
             problems.append(f"{stem}: listed as untested but not declared at all")
         elif tests:
-            problems.append(f"{stem}: listed as untested but declares tests {list(tests)}")
+            problems.append(
+                f"{stem}: listed as untested but declares tests {list(tests)}"
+            )
     return problems
 
 
