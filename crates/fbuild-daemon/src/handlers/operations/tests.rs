@@ -388,3 +388,164 @@ mod unbuildable_board_tests {
         );
     }
 }
+
+mod reset_preemption_tests {
+    //! FastLED/fbuild#2319: `POST /api/reset` must clear deploy recovery
+    //! pending state (`deploy_pending_ports` and `deploy_preempted_keys`) on
+    //! both success and error paths so preempted `/ws/serial-monitor` sessions
+    //! do not spin for 5 minutes.
+    use super::super::reset;
+    use super::super::reset::reset_with_runner;
+    use crate::context::DaemonContext;
+    use crate::models::ResetRequest;
+    use axum::Json;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+
+    fn fresh_ctx() -> Arc<DaemonContext> {
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        Arc::new(DaemonContext::new(8765, tx, "unknown".to_string()))
+    }
+
+    fn reset_request(port: &str) -> ResetRequest {
+        ResetRequest {
+            port: port.to_string(),
+            lease_id: None,
+            board: None,
+            verbose: false,
+            request_id: Some("req-reset-test".to_string()),
+            caller_pid: None,
+            caller_cwd: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_clears_deploy_recovery_pending_on_error_path() {
+        let ctx = fresh_ctx();
+        let (status, Json(resp)) = reset(
+            State(Arc::clone(&ctx)),
+            Json(reset_request("COM_RESET_TEST")),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!resp.success);
+        assert!(
+            !ctx.serial_manager
+                .is_deploy_recovery_pending("COM_RESET_TEST"),
+            "reset error path must clear deploy_pending_ports for COM_RESET_TEST"
+        );
+        assert!(
+            !ctx.serial_manager.is_preempted("COM_RESET_TEST").await,
+            "reset error path must release preemption for COM_RESET_TEST"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_clears_deploy_recovery_pending_on_success_path() {
+        let ctx = fresh_ctx();
+        let (status, Json(resp)) = reset_with_runner(
+            Arc::clone(&ctx),
+            reset_request("COM_RESET_TEST"),
+            |_, _, _| Ok(true),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(resp.success);
+        assert!(
+            !ctx.serial_manager
+                .is_deploy_recovery_pending("COM_RESET_TEST"),
+            "reset success path must clear deploy_pending_ports for COM_RESET_TEST"
+        );
+        assert!(
+            !ctx.serial_manager.is_preempted("COM_RESET_TEST").await,
+            "reset success path must release preemption for COM_RESET_TEST"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_clears_deploy_recovery_pending_on_reported_failure_path() {
+        let ctx = fresh_ctx();
+        let (status, Json(resp)) = reset_with_runner(
+            Arc::clone(&ctx),
+            reset_request("COM_RESET_TEST"),
+            |_, _, _| Ok(false),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(!resp.success);
+        assert!(
+            !ctx.serial_manager
+                .is_deploy_recovery_pending("COM_RESET_TEST"),
+            "reset reported-failure path must clear deploy_pending_ports"
+        );
+        assert!(!ctx.serial_manager.is_preempted("COM_RESET_TEST").await);
+    }
+
+    #[tokio::test]
+    async fn reset_clears_deploy_recovery_pending_on_runner_panic() {
+        let ctx = fresh_ctx();
+        let (status, Json(resp)) = reset_with_runner(
+            Arc::clone(&ctx),
+            reset_request("COM_RESET_TEST"),
+            |_, _, _| panic!("simulated reset driver panic"),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!resp.success);
+        assert!(
+            !ctx.serial_manager
+                .is_deploy_recovery_pending("COM_RESET_TEST"),
+            "reset panic path must clear deploy_pending_ports"
+        );
+        assert!(!ctx.serial_manager.is_preempted("COM_RESET_TEST").await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reset_raii_guard_clears_deploy_recovery_pending_on_cancellation() {
+        let ctx = fresh_ctx();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let task_ctx = Arc::clone(&ctx);
+        let handle = tokio::spawn(async move {
+            reset_with_runner(task_ctx, reset_request("COM_RESET_TEST"), move |_, _, _| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.blocking_recv();
+                Ok(true)
+            })
+            .await
+        });
+
+        entered_rx
+            .await
+            .expect("blocking reset runner must start after preemption");
+        assert!(
+            ctx.serial_manager
+                .is_deploy_recovery_pending("COM_RESET_TEST"),
+            "port must be marked recovery-pending while reset is in flight"
+        );
+        assert!(ctx.serial_manager.is_preempted("COM_RESET_TEST").await);
+
+        // Cancel the handler task mid-flight: the RAII guard must clear state on drop.
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(
+            !ctx.serial_manager
+                .is_deploy_recovery_pending("COM_RESET_TEST"),
+            "RAII guard must clear deploy_pending_ports when reset future is cancelled"
+        );
+        assert!(
+            !ctx.serial_manager.is_preempted("COM_RESET_TEST").await,
+            "RAII guard must release preemption when reset future is cancelled"
+        );
+
+        // Unblock the detached blocking thread so it exits cleanly.
+        let _ = release_tx.send(());
+    }
+}

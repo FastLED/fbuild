@@ -1068,16 +1068,29 @@ impl SharedSerialManager {
         Ok(())
     }
 
-    /// Clear preemption after deploy completes.
-    pub async fn clear_preemption(&self, port: &str) {
-        let session_key = self.resolve_port_key(port);
-        self.preemption.clear(&session_key).await;
+    /// Synchronously clear preemption after deploy or reset completes without
+    /// changing the physical port, releasing `deploy_pending_ports`,
+    /// `deploy_preempted_keys`, and waking any queued waiters. Safe to invoke
+    /// from RAII `Drop` guards.
+    pub fn clear_preemption_sync(&self, port: &str) {
+        let recovered = self
+            .deploy_preempted_keys
+            .get(port)
+            .map(|entry| entry.value().clone())
+            .unwrap_or_else(|| self.resolve_port_key(port));
+        self.complete_deploy_preemption_sync(port, &recovered);
     }
 
-    /// Release a deploy's original logical port and remember its recovered
-    /// physical endpoint. Existing WebSockets still address the original
-    /// port, so alias it to the new session after the preemption is cleared.
-    pub async fn complete_deploy_preemption(&self, original: &str, recovered: &str) {
+    /// Clear preemption after deploy or reset completes without changing the
+    /// physical port.
+    pub async fn clear_preemption(&self, port: &str) {
+        self.clear_preemption_sync(port);
+    }
+
+    /// Synchronously release a deploy's original logical port and remember its
+    /// recovered physical endpoint. Existing WebSockets still address the
+    /// original port, so alias it to the new session after preemption clears.
+    pub fn complete_deploy_preemption_sync(&self, original: &str, recovered: &str) {
         let session_key = self
             .deploy_preempted_keys
             .remove(original)
@@ -1104,12 +1117,19 @@ impl SharedSerialManager {
             .insert(original.to_string(), recovered.to_string());
         self.deploy_pending_ports.remove(original);
         self.deploy_failed_ports.remove(original);
-        self.preemption.clear(&session_key).await;
+        self.preemption.clear_sync(&session_key);
         if original != recovered {
             self.port_aliases
                 .insert(original.to_string(), recovered.to_string());
         }
-        self.preemption.clear(recovered).await;
+        self.preemption.clear_sync(recovered);
+    }
+
+    /// Release a deploy's original logical port and remember its recovered
+    /// physical endpoint. Existing WebSockets still address the original
+    /// port, so alias it to the new session after the preemption is cleared.
+    pub async fn complete_deploy_preemption(&self, original: &str, recovered: &str) {
+        self.complete_deploy_preemption_sync(original, recovered);
     }
 
     /// Finish a deploy with no safe runtime endpoint. Existing monitors must

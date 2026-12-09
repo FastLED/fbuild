@@ -121,7 +121,11 @@ impl PreemptionTracker {
         Ok(())
     }
 
-    pub async fn clear(&self, port: &str) {
+    /// Synchronously release preemption for `port` and wake any
+    /// [`Self::preempt_waiting`] callers. Safe to invoke from RAII `Drop`
+    /// guards because `preempted_ports` is a `std::sync::Mutex` and
+    /// `Notify::notify_waiters` is synchronous.
+    pub fn clear_sync(&self, port: &str) {
         let removed = {
             let mut ports = self
                 .preempted_ports
@@ -132,6 +136,10 @@ impl PreemptionTracker {
         if removed {
             self.released.notify_waiters();
         }
+    }
+
+    pub async fn clear(&self, port: &str) {
+        self.clear_sync(port);
     }
 
     /// Like [`Self::preempt`], but a port held by another request is waited
