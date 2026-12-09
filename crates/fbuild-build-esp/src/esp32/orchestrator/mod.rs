@@ -36,6 +36,10 @@ mod framework_library_cache;
 mod framework_libs;
 pub(crate) mod helpers;
 mod job_pool;
+mod library_flags;
+#[cfg(test)]
+#[path = "library_flags_tests.rs"]
+mod library_flags_tests;
 mod local_libs;
 mod packages;
 mod prebuilt_core;

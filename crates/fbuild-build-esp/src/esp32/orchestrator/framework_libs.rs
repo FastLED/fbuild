@@ -33,8 +33,7 @@ use super::helpers::{
     should_skip_failed_framework_lib,
 };
 use crate::BuildParams;
-use crate::compiler::Compiler as _;
-use crate::flag_overlay::{LanguageExtraFlags, apply_overlay_flags};
+use crate::flag_overlay::LanguageExtraFlags;
 use crate::perf_log::PerfTimer;
 
 /// Everything a framework-library compile needs, fixed before compiling.
@@ -145,8 +144,8 @@ pub(super) fn prepare_framework_libs(
     )
     .with_build_unflags(build_unflags.to_vec())
     .with_eh_frame_policy(eh_frame_policy);
-    let fw_c_flags = apply_overlay_flags(&fw_compiler.c_flags(), user_overlay, "dummy.c");
-    let fw_cpp_flags = apply_overlay_flags(&fw_compiler.cpp_flags(), user_overlay, "dummy.cpp");
+    let (fw_c_flags, fw_cpp_flags) =
+        super::library_flags::library_compile_flags(&fw_compiler, user_overlay, build_unflags);
     let fw_signature = framework_signature(include_dirs, &fw_c_flags, &fw_cpp_flags);
     let cache = FrameworkLibraryCache::new(
         &params.project_dir,

@@ -636,8 +636,6 @@ pub(super) async fn resolve_lib_deps(
     build_dir: &Path,
     compiler_cache: Option<&Path>,
 ) -> Result<fbuild_packages::library::library_manager::ResolvedLibraries> {
-    use crate::compiler::Compiler as _;
-    use crate::flag_overlay::apply_overlay_flags;
     use fbuild_packages::Toolchain;
 
     let mut defines = board.get_defines();
@@ -655,8 +653,8 @@ pub(super) async fn resolve_lib_deps(
     )
     .with_build_unflags(build_unflags.to_vec())
     .with_eh_frame_policy(eh_frame_policy);
-    let c_flags = apply_overlay_flags(&temp_compiler.c_flags(), user_overlay, "dummy.c");
-    let cpp_flags = apply_overlay_flags(&temp_compiler.cpp_flags(), user_overlay, "dummy.cpp");
+    let (c_flags, cpp_flags) =
+        super::library_flags::library_compile_flags(&temp_compiler, user_overlay, build_unflags);
 
     // Use gcc-ar for LTO archives so the linker-plugin index is written.
     let ar_path = toolchain.get_ar_path();
