@@ -128,6 +128,16 @@ impl Esp32Framework {
         }
     }
 
+    /// Override the resolved framework root directory directly.
+    ///
+    /// Useful when a framework tree is already materialized at a known path
+    /// (for example in tests exercising downstream consumers without touching
+    /// the global package cache).
+    pub fn with_install_dir(mut self, dir: &Path) -> Self {
+        self.install_dir = Some(dir.to_path_buf());
+        self
+    }
+
     /// Get the resolved root directory of the framework.
     pub(crate) fn resolved_dir(&self) -> PathBuf {
         self.install_dir

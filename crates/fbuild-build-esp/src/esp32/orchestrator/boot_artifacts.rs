@@ -15,11 +15,6 @@ use super::super::mcu_config::Esp32McuConfig;
 /// resolves nowhere is a hard error (FastLED/fbuild#955) — silently flashing
 /// a different partition table is worse than failing.
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    reason = "baseline, zackees/ci.yml#229"
-)]
 pub(super) async fn prepare_boot_artifacts(
     build_dir: &Path,
     project_dir: &Path,
@@ -29,6 +24,38 @@ pub(super) async fn prepare_boot_artifacts(
     flash_freq: &str,
     esptool_bin: Option<&Path>,
     caller_path: Option<&str>,
+) -> Result<std::time::Duration> {
+    let cache_root = fbuild_paths::get_cache_root();
+    prepare_boot_artifacts_with_cache_root(
+        build_dir,
+        project_dir,
+        framework,
+        board,
+        mcu_config,
+        flash_freq,
+        esptool_bin,
+        caller_path,
+        &cache_root,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::cognitive_complexity,
+    clippy::too_many_lines,
+    reason = "baseline, zackees/ci.yml#229"
+)]
+async fn prepare_boot_artifacts_with_cache_root(
+    build_dir: &Path,
+    project_dir: &Path,
+    framework: &fbuild_packages::library::Esp32Framework,
+    board: &fbuild_config::BoardConfig,
+    mcu_config: &Esp32McuConfig,
+    flash_freq: &str,
+    esptool_bin: Option<&Path>,
+    caller_path: Option<&str>,
+    cache_root: &Path,
 ) -> Result<std::time::Duration> {
     // FastLED/fbuild#1219: bare-name tool spawns below (`esptool` fallback,
     // python interpreter) resolve against the CLI caller's PATH when it was
@@ -92,16 +119,17 @@ pub(super) async fn prepare_boot_artifacts(
             // reuse that output instead of spawning esptool again
             // (FastLED/fbuild#1414). The key is a bare-name tool's absence:
             // an unresolvable `esptool` on PATH cannot be stamped.
-            let cache_root = fbuild_paths::get_cache_root();
-            let cache_key = esptool_bin.and_then(|bin| {
-                super::boot_artifacts_cache::ArtifactKey::new(
-                    bin,
-                    &[board.mcu.as_str(), boot_flash_mode, flash_freq, flash_size],
-                )
-            });
+            let cache_key = bootloader_cache_key(
+                esptool_bin,
+                &boot_elf,
+                board.mcu.as_str(),
+                boot_flash_mode,
+                flash_freq,
+                flash_size,
+            );
             let reused = cache_key
                 .as_ref()
-                .is_some_and(|key| key.materialize(&cache_root, &boot_dst));
+                .is_some_and(|key| key.materialize(cache_root, &boot_dst));
             if reused {
                 tracing::info!("bootloader.bin: reused cached conversion");
             } else {
@@ -128,7 +156,7 @@ pub(super) async fn prepare_boot_artifacts(
                     Ok(result) if result.success() => {
                         tracing::info!("converted bootloader ELF → bootloader.bin");
                         if let Some(key) = &cache_key {
-                            key.store(&cache_root, &boot_dst);
+                            key.store(cache_root, &boot_dst);
                         }
                     }
                     Ok(result) => {
@@ -154,8 +182,8 @@ pub(super) async fn prepare_boot_artifacts(
 
     let parts_dst = build_dir.join("partitions.bin");
     let parts_bin_src = framework.get_partitions_bin(sdk_variant);
-    if parts_bin_src.exists() {
-        // Pre-built partitions.bin available — just copy
+    if board.partitions.is_none() && parts_bin_src.exists() {
+        // Pre-built partitions.bin available and no explicit CSV configured — just copy
         std::fs::copy(&parts_bin_src, &parts_dst)?;
         tracing::info!("copied partitions.bin");
     } else {
@@ -174,14 +202,14 @@ pub(super) async fn prepare_boot_artifacts(
             // The generated table is a pure function of the CSV bytes and the
             // generator script, so a fresh project dir reuses the previous
             // output instead of spawning python (FastLED/fbuild#1414).
-            let cache_root = fbuild_paths::get_cache_root();
-            let cache_key = std::fs::read(&parts_csv).ok().and_then(|bytes| {
-                let hash = super::boot_artifacts_cache::content_hash(&bytes);
-                super::boot_artifacts_cache::ArtifactKey::new(&gen_tool, &[hash.as_str()])
-            });
+            let cache_key = super::boot_artifacts_cache::ArtifactKey::with_input_file(
+                &gen_tool,
+                parts_csv.as_path(),
+                &[],
+            );
             let reused = cache_key
                 .as_ref()
-                .is_some_and(|key| key.materialize(&cache_root, &parts_dst));
+                .is_some_and(|key| key.materialize(cache_root, &parts_dst));
             if reused {
                 tracing::info!("partitions.bin: reused cached generation");
             } else {
@@ -212,7 +240,7 @@ pub(super) async fn prepare_boot_artifacts(
                     Ok(result) if result.success() => {
                         tracing::info!("generated partitions.bin from {}", partitions_name);
                         if let Some(key) = &cache_key {
-                            key.store(&cache_root, &parts_dst);
+                            key.store(cache_root, &parts_dst);
                         }
                     }
                     Ok(result) => {
@@ -239,6 +267,25 @@ pub(super) async fn prepare_boot_artifacts(
         tracing::info!("copied boot_app0.bin");
     }
     Ok(boot_artifacts_started.elapsed())
+}
+
+/// Derive the cache key for `bootloader.bin` conversion from the esptool stamp,
+/// the input `boot_elf` content hash, and every `elf2image` flag that affects
+/// the produced image.
+fn bootloader_cache_key(
+    esptool_bin: Option<&Path>,
+    boot_elf: &Path,
+    mcu: &str,
+    boot_flash_mode: &str,
+    flash_freq: &str,
+    flash_size: &str,
+) -> Option<super::boot_artifacts_cache::ArtifactKey> {
+    let bin = esptool_bin?;
+    super::boot_artifacts_cache::ArtifactKey::with_input_file(
+        bin,
+        boot_elf,
+        &[mcu, boot_flash_mode, flash_freq, flash_size],
+    )
 }
 
 /// The interpreter inside the managed esptool's environment. fbuild installed
@@ -455,5 +502,193 @@ coredump, data, coredump,0x3F0000,0x10000,
         let resolved =
             resolve_partitions_csv(tmp.path(), missing_default.clone().into(), None).unwrap();
         assert_eq!(resolved.as_path(), missing_default.as_path());
+    }
+
+    #[test]
+    fn bootloader_cache_key_distinguishes_distinct_bootloader_elf_contents() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let esptool = tmp.path().join("esptool");
+        std::fs::write(&esptool, b"esptool-binary").unwrap();
+
+        let rev3_dir = tmp.path().join("esp32p4/bin");
+        let es_dir = tmp.path().join("esp32p4_es/bin");
+        let dup_dir = tmp.path().join("esp32p4_copy/bin");
+        std::fs::create_dir_all(&rev3_dir).unwrap();
+        std::fs::create_dir_all(&es_dir).unwrap();
+        std::fs::create_dir_all(&dup_dir).unwrap();
+
+        let rev3_elf = rev3_dir.join("bootloader_dio_80m.elf");
+        let es_elf = es_dir.join("bootloader_dio_80m.elf");
+        let dup_elf = dup_dir.join("bootloader_dio_80m.elf");
+        std::fs::write(&rev3_elf, b"elf-bytes-esp32p4-rev3").unwrap();
+        std::fs::write(&es_elf, b"elf-bytes-esp32p4-es-pre-rev3").unwrap();
+        std::fs::write(&dup_elf, b"elf-bytes-esp32p4-rev3").unwrap();
+
+        let key_rev3 =
+            bootloader_cache_key(Some(&esptool), &rev3_elf, "esp32p4", "dio", "80m", "16MB")
+                .unwrap();
+        let key_es =
+            bootloader_cache_key(Some(&esptool), &es_elf, "esp32p4", "dio", "80m", "16MB").unwrap();
+        let key_dup =
+            bootloader_cache_key(Some(&esptool), &dup_elf, "esp32p4", "dio", "80m", "16MB")
+                .unwrap();
+
+        assert_ne!(
+            key_rev3, key_es,
+            "distinct bootloader_dio_80m.elf contents must not collide on the same cache key"
+        );
+        assert_eq!(
+            key_rev3, key_dup,
+            "identical bootloader_dio_80m.elf contents at different paths should share a cache key"
+        );
+        assert!(
+            bootloader_cache_key(
+                Some(&esptool),
+                &tmp.path().join("missing.elf"),
+                "esp32p4",
+                "dio",
+                "80m",
+                "16MB",
+            )
+            .is_none(),
+            "unreadable bootloader ELF must disable caching"
+        );
+    }
+
+    struct Esp32PartitionsFixture {
+        _tmp: tempfile::TempDir,
+        project_dir: NormalizedPath,
+        build_dir: NormalizedPath,
+        fw_dir: NormalizedPath,
+        cache_root: NormalizedPath,
+        framework: fbuild_packages::library::Esp32Framework,
+        board: fbuild_config::BoardConfig,
+        mcu_config: Esp32McuConfig,
+    }
+
+    fn esp32_test_fixture(partitions: Option<&str>) -> Esp32PartitionsFixture {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let project_dir = NormalizedPath::new(tmp.path().join("project"));
+        let build_dir = NormalizedPath::new(tmp.path().join("build"));
+        let fw_dir = NormalizedPath::new(tmp.path().join("framework"));
+        let cache_root = NormalizedPath::new(tmp.path().join("cache"));
+        std::fs::create_dir_all(project_dir.as_path()).unwrap();
+        std::fs::create_dir_all(build_dir.as_path()).unwrap();
+        std::fs::create_dir_all(fw_dir.as_path().join("tools/sdk/esp32/bin")).unwrap();
+        std::fs::write(
+            fw_dir.as_path().join("tools/sdk/esp32/bin/partitions.bin"),
+            b"PREBUILT_PARTITIONS",
+        )
+        .unwrap();
+
+        let framework =
+            fbuild_packages::library::Esp32Framework::new(project_dir.as_path(), "esp32")
+                .with_install_dir(fw_dir.as_path());
+        let mut board = fbuild_config::BoardConfig::from_board_id(
+            "esp32dev",
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        board.partitions = partitions.map(str::to_string);
+        let mcu_config = crate::esp32::mcu_config::get_mcu_config("esp32").unwrap();
+
+        Esp32PartitionsFixture {
+            _tmp: tmp,
+            project_dir,
+            build_dir,
+            fw_dir,
+            cache_root,
+            framework,
+            board,
+            mcu_config,
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_missing_partitions_csv_errors_even_when_prebuilt_partitions_bin_exists() {
+        let fx = esp32_test_fixture(Some("missing.csv"));
+
+        let err = prepare_boot_artifacts_with_cache_root(
+            fx.build_dir.as_path(),
+            fx.project_dir.as_path(),
+            &fx.framework,
+            &fx.board,
+            &fx.mcu_config,
+            "40m",
+            None,
+            None,
+            fx.cache_root.as_path(),
+        )
+        .await
+        .expect_err("explicit missing.csv must fail instead of copying prebuilt partitions.bin");
+
+        assert!(
+            err.to_string().contains("missing.csv"),
+            "error should name missing.csv, got: {err}"
+        );
+        assert!(
+            !fx.build_dir.as_path().join("partitions.bin").exists(),
+            "prebuilt partitions.bin must not be copied when explicit partitions CSV is missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_custom_partitions_csv_wins_over_prebuilt_partitions_bin() {
+        let fx = esp32_test_fixture(Some("custom.csv"));
+
+        std::fs::write(
+            fx.project_dir.as_path().join("custom.csv"),
+            b"custom-partition-table",
+        )
+        .unwrap();
+        std::fs::write(
+            fx.fw_dir.as_path().join("tools/gen_esp32part.py"),
+            "import sys\nwith open(sys.argv[2], 'rb') as s, open(sys.argv[3], 'wb') as d:\n    d.write(b'GENERATED:' + s.read())\n",
+        )
+        .unwrap();
+
+        prepare_boot_artifacts_with_cache_root(
+            fx.build_dir.as_path(),
+            fx.project_dir.as_path(),
+            &fx.framework,
+            &fx.board,
+            &fx.mcu_config,
+            "40m",
+            None,
+            None,
+            fx.cache_root.as_path(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(fx.build_dir.as_path().join("partitions.bin")).unwrap(),
+            b"GENERATED:custom-partition-table",
+            "explicit custom.csv must be generated rather than copying prebuilt partitions.bin"
+        );
+    }
+
+    #[tokio::test]
+    async fn unconfigured_partitions_preserves_prebuilt_partitions_bin_fast_path() {
+        let fx = esp32_test_fixture(None);
+
+        prepare_boot_artifacts_with_cache_root(
+            fx.build_dir.as_path(),
+            fx.project_dir.as_path(),
+            &fx.framework,
+            &fx.board,
+            &fx.mcu_config,
+            "40m",
+            None,
+            None,
+            fx.cache_root.as_path(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(fx.build_dir.as_path().join("partitions.bin")).unwrap(),
+            b"PREBUILT_PARTITIONS"
+        );
     }
 }
