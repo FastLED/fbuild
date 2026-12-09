@@ -687,3 +687,6 @@ async fn refused_daemon_connection_is_recoverable() {
     })
     .await;
 }
+
+#[path = "rpc_recovery.rs"]
+mod rpc_recovery;
