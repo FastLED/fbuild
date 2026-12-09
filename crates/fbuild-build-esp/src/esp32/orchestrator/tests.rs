@@ -632,3 +632,167 @@ fn requested_frameworks_can_never_claim_idf_cmake() {
         );
     }
 }
+
+fn esp32c6_release_compiler(
+    build_unflags: Vec<String>,
+) -> super::super::esp32_compiler::Esp32Compiler {
+    let mcu_config = super::super::mcu_config::get_mcu_config("esp32c6").unwrap();
+    let mut defines = mcu_config.defines_map();
+    defines.insert("PLATFORMIO".to_string(), "1".to_string());
+    defines.insert("F_CPU".to_string(), "160000000L".to_string());
+    let prefix = mcu_config.toolchain_prefix();
+    super::super::esp32_compiler::Esp32Compiler::new(
+        PathBuf::from(format!("/toolchain/bin/{prefix}gcc")),
+        PathBuf::from(format!("/toolchain/bin/{prefix}g++")),
+        mcu_config,
+        "160000000L",
+        defines,
+        vec![PathBuf::from("/framework/cores/esp32")],
+        fbuild_core::BuildProfile::Release,
+        false,
+    )
+    .with_build_unflags(build_unflags)
+}
+
+/// Regression test for FastLED/fbuild#2311: ESP32 library compilation must strip
+/// `build_unflags` so unflagged tokens do not survive into library flags,
+/// `pick_archiver` drops back to plain `ar` when `-flto=auto` is unflagged, and
+/// `FrameworkLibraryCache` invalidates cached archives when `build_unflags` changes.
+#[test]
+fn effective_library_flags_strips_build_unflags_updates_archiver_and_framework_signature() {
+    let overlay = crate::flag_overlay::LanguageExtraFlags::default();
+    let include_dirs = vec![PathBuf::from("/framework/cores/esp32")];
+    let ar = std::path::Path::new("/toolchain/bin/riscv32-esp-elf-ar");
+    let gcc_ar = std::path::Path::new("/toolchain/bin/riscv32-esp-elf-gcc-ar");
+
+    let baseline_compiler = esp32c6_release_compiler(Vec::new());
+    let (base_c, base_cpp) = super::helpers::effective_library_flags(&baseline_compiler, &overlay);
+    assert!(
+        base_c.contains(&"-flto=auto".to_string()),
+        "precondition: esp32c6 Release C flags include -flto=auto"
+    );
+    assert!(
+        base_cpp.contains(&"-flto=auto".to_string()) && base_cpp.contains(&"-fno-rtti".to_string()),
+        "precondition: esp32c6 Release C++ flags include -flto=auto and -fno-rtti"
+    );
+    assert_eq!(
+        crate::pipeline::pick_archiver(ar, gcc_ar, &base_c, &base_cpp),
+        gcc_ar
+    );
+
+    let unflagged_compiler =
+        esp32c6_release_compiler(vec!["-flto=auto".to_string(), "-fno-rtti".to_string()]);
+    let (c_flags, cpp_flags) =
+        super::helpers::effective_library_flags(&unflagged_compiler, &overlay);
+    assert!(
+        !c_flags.contains(&"-flto=auto".to_string()),
+        "build_unflags must strip -flto=auto from library C flags"
+    );
+    assert!(
+        !cpp_flags.contains(&"-flto=auto".to_string()),
+        "build_unflags must strip -flto=auto from library C++ flags"
+    );
+    assert!(
+        !cpp_flags.contains(&"-fno-rtti".to_string()),
+        "build_unflags must strip -fno-rtti from library C++ flags"
+    );
+    assert_eq!(
+        crate::pipeline::pick_archiver(ar, gcc_ar, &c_flags, &cpp_flags),
+        ar,
+        "pick_archiver must choose plain ar once -flto=auto is unflagged"
+    );
+
+    let base_sig = framework_signature(&include_dirs, &base_c, &base_cpp);
+    let unflagged_sig = framework_signature(&include_dirs, &c_flags, &cpp_flags);
+    assert_ne!(
+        base_sig, unflagged_sig,
+        "changing build_unflags must change the framework library signature"
+    );
+
+    // Verify FrameworkLibraryCache misses stale archives stored before build_unflags changed.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let project = tmp.path().join("project");
+    let cache_root = tmp.path().join("cache");
+    let framework_libs = tmp.path().join("framework/libraries");
+    std::fs::create_dir_all(framework_libs.join("FS/src")).unwrap();
+    std::fs::write(framework_libs.join("FS/src/FS.cpp"), "int fs;").unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+
+    let baseline_cache = super::framework_library_cache::FrameworkLibraryCache::with_cache_root(
+        &project,
+        &cache_root,
+        fbuild_core::BuildProfile::Release,
+        &base_sig,
+        &framework_libs,
+    );
+    let archive = tmp.path().join("libfs.a");
+    std::fs::write(&archive, "lto archive").unwrap();
+    baseline_cache.store_archive(&archive).unwrap();
+
+    let unflagged_cache = super::framework_library_cache::FrameworkLibraryCache::with_cache_root(
+        &project,
+        &cache_root,
+        fbuild_core::BuildProfile::Release,
+        &unflagged_sig,
+        &framework_libs,
+    );
+    let target_dir = tmp.path().join("fw_libs");
+    assert_eq!(
+        unflagged_cache.hydrate(&target_dir).unwrap(),
+        0,
+        "changing build_unflags must invalidate cached framework archives"
+    );
+}
+
+/// PlatformIO's `build_unflags` + `build_flags` replacement pattern (e.g.
+/// unflag `-std=gnu++2b` and `-Os`, then add `-std=gnu++17` and `-O2`) must
+/// work cleanly while preserving language-scoped `c` vs `cxx` separation.
+#[test]
+fn effective_library_flags_supports_unflag_plus_build_flags_replacement_pattern() {
+    let compiler = esp32c6_release_compiler(vec!["-std=gnu++2b".to_string(), "-Os".to_string()]);
+    let overlay = crate::flag_overlay::LanguageExtraFlags {
+        common: vec!["-O2".to_string()],
+        c: vec!["-DC_ONLY=1".to_string()],
+        cxx: vec!["-std=gnu++17".to_string()],
+        asm: Vec::new(),
+    };
+
+    let (c_flags, cpp_flags) = super::helpers::effective_library_flags(&compiler, &overlay);
+
+    assert!(!cpp_flags.contains(&"-std=gnu++2b".to_string()));
+    assert!(!cpp_flags.contains(&"-Os".to_string()));
+    assert!(cpp_flags.contains(&"-std=gnu++17".to_string()));
+    assert!(cpp_flags.contains(&"-O2".to_string()));
+    assert!(!cpp_flags.contains(&"-DC_ONLY=1".to_string()));
+
+    assert!(!c_flags.contains(&"-Os".to_string()));
+    assert!(c_flags.contains(&"-O2".to_string()));
+    assert!(c_flags.contains(&"-DC_ONLY=1".to_string()));
+    assert!(c_flags.contains(&"-std=gnu17".to_string()));
+    assert!(!c_flags.contains(&"-std=gnu++17".to_string()));
+}
+
+/// `build_unflags` must also strip matching tokens from the overlay (such as
+/// ESP-IDF `sdk_defines` prepended into `user_overlay`), while preserving
+/// `apply_overlay_flags` macro deduplication.
+#[test]
+fn effective_library_flags_strips_unflagged_overlay_tokens_and_deduplicates_defines() {
+    let compiler = esp32c6_release_compiler(vec!["-DSDK_DROP=1".to_string()]);
+    let overlay = crate::flag_overlay::LanguageExtraFlags {
+        common: vec![
+            "-DSDK_DROP=1".to_string(),
+            "-DF_CPU=80000000L".to_string(),
+            "-DEXTRA=1".to_string(),
+        ],
+        ..Default::default()
+    };
+
+    let (c_flags, cpp_flags) = super::helpers::effective_library_flags(&compiler, &overlay);
+
+    for flags in [&c_flags, &cpp_flags] {
+        assert!(!flags.contains(&"-DSDK_DROP=1".to_string()));
+        assert!(!flags.contains(&"-DF_CPU=160000000L".to_string()));
+        assert!(flags.contains(&"-DF_CPU=80000000L".to_string()));
+        assert!(flags.contains(&"-DEXTRA=1".to_string()));
+    }
+}

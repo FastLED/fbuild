@@ -6,8 +6,8 @@ use fbuild_core::Result;
 use fbuild_packages::library::library_compiler::JobGate;
 
 use super::super::esp32_compiler::Esp32Compiler;
-use crate::compiler::Compiler as _;
-use crate::flag_overlay::{LanguageExtraFlags, apply_overlay_flags};
+use super::helpers::effective_library_flags;
+use crate::flag_overlay::LanguageExtraFlags;
 
 /// Compile each selected `lib/` library as an archive. `libraries` comes from
 /// [`crate::framework_libs::select_local_libraries`], so a library nothing
@@ -32,8 +32,7 @@ pub(super) async fn compile_local_libraries(
 ) -> Result<Vec<PathBuf>> {
     use fbuild_packages::Toolchain;
 
-    let c_flags = apply_overlay_flags(&compiler.c_flags(), src_overlay, "dummy.c");
-    let cpp_flags = apply_overlay_flags(&compiler.cpp_flags(), src_overlay, "dummy.cpp");
+    let (c_flags, cpp_flags) = effective_library_flags(compiler, src_overlay);
     // Use gcc-ar for LTO archives so the linker-plugin index is written.
     let ar_path = toolchain.get_ar_path();
     let gcc_ar_path = toolchain.get_gcc_ar_path();
@@ -145,8 +144,7 @@ impl ProjectLibrary {
         )
         .with_build_unflags(build_unflags.to_vec())
         .with_eh_frame_policy(eh_frame_policy);
-        let c_flags = apply_overlay_flags(&compiler.c_flags(), src_overlay, "dummy.c");
-        let cpp_flags = apply_overlay_flags(&compiler.cpp_flags(), src_overlay, "dummy.cpp");
+        let (c_flags, cpp_flags) = effective_library_flags(&compiler, src_overlay);
 
         let mut existing_lib_names = std::collections::HashSet::new();
         if let Ok(entries) = std::fs::read_dir(params.project_dir.join("lib")) {
@@ -225,5 +223,68 @@ impl ProjectLibrary {
             archive_override,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eh_frame_policy::EhFramePolicy;
+
+    #[test]
+    fn project_library_prepare_strips_build_unflags() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let build_dir = tmp.path().join("build");
+        let params = crate::BuildParams {
+            project_dir: tmp.path().to_path_buf(),
+            env_name: "esp32c6".to_string(),
+            clean: false,
+            profile: fbuild_core::BuildProfile::Release,
+            build_dir: build_dir.clone(),
+            verbose: false,
+            jobs: Some(1),
+            generate_compiledb: false,
+            compiledb_only: false,
+            log_sender: None,
+            symbol_analysis: false,
+            symbol_analysis_path: None,
+            bloat_analysis: false,
+            no_timestamp: false,
+            src_dir: None,
+            pio_env: Default::default(),
+            extra_build_flags: Vec::new(),
+            watch_set_cache: None,
+            clean_all: false,
+            clean_only: false,
+            caller_path: None,
+            shrink: Default::default(),
+            prebuilt_libs: Default::default(),
+        };
+        let mcu_config = super::super::super::mcu_config::get_mcu_config("esp32c6").unwrap();
+        let toolchain = fbuild_packages::toolchain::Esp32Toolchain::new(
+            tmp.path(),
+            true,
+            &mcu_config.toolchain_prefix(),
+        );
+        let board =
+            fbuild_config::BoardConfig::from_board_id("esp32-c6-devkitc-1", &Default::default())
+                .unwrap();
+        let build_unflags = vec!["-flto=auto".to_string(), "-fno-rtti".to_string()];
+
+        let prepared = ProjectLibrary::prepare(
+            &params,
+            &toolchain,
+            &mcu_config,
+            &board,
+            &build_unflags,
+            EhFramePolicy::Preserve,
+            &[],
+            &LanguageExtraFlags::default(),
+            &build_dir,
+        );
+
+        assert!(!prepared.c_flags.contains(&"-flto=auto".to_string()));
+        assert!(!prepared.cpp_flags.contains(&"-flto=auto".to_string()));
+        assert!(!prepared.cpp_flags.contains(&"-fno-rtti".to_string()));
     }
 }

@@ -613,6 +613,42 @@ pub(super) fn framework_macro_prefix_map(core_dir: &Path) -> Option<String> {
     ))
 }
 
+fn effective_language_flags(
+    base_flags: Vec<String>,
+    overlay: &crate::flag_overlay::LanguageExtraFlags,
+    build_unflags: &[String],
+    probe_name: &str,
+) -> Vec<String> {
+    let extra = overlay.for_source(Path::new(probe_name));
+    let (filtered_base, filtered_extra) =
+        crate::compiler::apply_compile_unflags(base_flags, &extra, build_unflags);
+    let filtered_overlay = crate::flag_overlay::LanguageExtraFlags {
+        common: filtered_extra,
+        ..Default::default()
+    };
+    crate::flag_overlay::apply_overlay_flags(&filtered_base, &filtered_overlay, probe_name)
+}
+
+/// Compute effective `(c_flags, cpp_flags)` for ESP32 library compilation
+/// (`lib_deps`, `lib/`, project-as-library, and bundled Arduino framework
+/// libraries), plus downstream `pick_archiver` and `framework_signature`.
+///
+/// Strips `compiler.build_unflags()` via [`crate::compiler::apply_compile_unflags`]
+/// before merging the language-scoped `overlay` via
+/// [`crate::flag_overlay::apply_overlay_flags`] so PlatformIO's
+/// `build_unflags` + `build_flags` replacement pattern works and define/`-std=`
+/// overrides stay deduplicated (FastLED/fbuild#2311).
+pub(super) fn effective_library_flags(
+    compiler: &dyn crate::compiler::Compiler,
+    overlay: &crate::flag_overlay::LanguageExtraFlags,
+) -> (Vec<String>, Vec<String>) {
+    let build_unflags = compiler.build_unflags();
+    let c_flags = effective_language_flags(compiler.c_flags(), overlay, build_unflags, "dummy.c");
+    let cpp_flags =
+        effective_language_flags(compiler.cpp_flags(), overlay, build_unflags, "dummy.cpp");
+    (c_flags, cpp_flags)
+}
+
 /// Download (or resolve) `lib_deps` and plan their compilation, without
 /// compiling: library selection needs only their sources, and the compile
 /// joins the build's shared job pool later (FastLED/fbuild#1559).
@@ -636,8 +672,6 @@ pub(super) async fn resolve_lib_deps(
     build_dir: &Path,
     compiler_cache: Option<&Path>,
 ) -> Result<fbuild_packages::library::library_manager::ResolvedLibraries> {
-    use crate::compiler::Compiler as _;
-    use crate::flag_overlay::apply_overlay_flags;
     use fbuild_packages::Toolchain;
 
     let mut defines = board.get_defines();
@@ -655,8 +689,7 @@ pub(super) async fn resolve_lib_deps(
     )
     .with_build_unflags(build_unflags.to_vec())
     .with_eh_frame_policy(eh_frame_policy);
-    let c_flags = apply_overlay_flags(&temp_compiler.c_flags(), user_overlay, "dummy.c");
-    let cpp_flags = apply_overlay_flags(&temp_compiler.cpp_flags(), user_overlay, "dummy.cpp");
+    let (c_flags, cpp_flags) = effective_library_flags(&temp_compiler, user_overlay);
 
     // Use gcc-ar for LTO archives so the linker-plugin index is written.
     let ar_path = toolchain.get_ar_path();

@@ -29,12 +29,11 @@ use super::super::esp32_compiler::Esp32Compiler;
 use super::super::mcu_config::Esp32McuConfig;
 use super::framework_library_cache::{FrameworkLibraryCache, hydrate_summary, store_summary};
 use super::helpers::{
-    framework_failure_marker, framework_signature, record_failed_framework_lib,
-    should_skip_failed_framework_lib,
+    effective_library_flags, framework_failure_marker, framework_signature,
+    record_failed_framework_lib, should_skip_failed_framework_lib,
 };
 use crate::BuildParams;
-use crate::compiler::Compiler as _;
-use crate::flag_overlay::{LanguageExtraFlags, apply_overlay_flags};
+use crate::flag_overlay::LanguageExtraFlags;
 use crate::perf_log::PerfTimer;
 
 /// Everything a framework-library compile needs, fixed before compiling.
@@ -145,8 +144,7 @@ pub(super) fn prepare_framework_libs(
     )
     .with_build_unflags(build_unflags.to_vec())
     .with_eh_frame_policy(eh_frame_policy);
-    let fw_c_flags = apply_overlay_flags(&fw_compiler.c_flags(), user_overlay, "dummy.c");
-    let fw_cpp_flags = apply_overlay_flags(&fw_compiler.cpp_flags(), user_overlay, "dummy.cpp");
+    let (fw_c_flags, fw_cpp_flags) = effective_library_flags(&fw_compiler, user_overlay);
     let fw_signature = framework_signature(include_dirs, &fw_c_flags, &fw_cpp_flags);
     let cache = FrameworkLibraryCache::new(
         &params.project_dir,
