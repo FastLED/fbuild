@@ -9,11 +9,14 @@ use crate::messages::{SerialClientMetadata, SerialStreamEvent};
 use crate::preemption::PreemptionTracker;
 use crate::session::SerialSession;
 use dashmap::DashMap;
+use line_buffer::SerialLineBuffer;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast};
+
+mod line_buffer;
 
 const OUTPUT_BUFFER_CAP: usize = 10_000;
 const BROADCAST_CHANNEL_SIZE: usize = 1024;
@@ -393,88 +396,13 @@ impl SharedSerialManager {
                         last_read_at_ms: std::sync::atomic::AtomicU64::new(0),
                     });
                     // Spawn background reader
-                    let reader_handle = {
-                        let serial_clone = Arc::clone(&serial_handle);
-                        let stop_clone = Arc::clone(&stop_flag);
-                        let port_clone = port_name.clone();
-                        let reader_port_buf = Arc::clone(&port_buf);
-
-                        tokio::task::spawn_blocking(move || {
-                            let mut buf = [0u8; READ_BUF_SIZE];
-                            let mut partial_line = String::new();
-
-                            while !stop_clone.load(Ordering::Relaxed) {
-                                let read_result = {
-                                    let mut serial = serial_clone.blocking_lock();
-                                    serial.read(&mut buf)
-                                };
-
-                                match read_result {
-                                    Ok(n) if n > 0 => {
-                                        let text = String::from_utf8_lossy(&buf[..n]);
-                                        partial_line.push_str(&text);
-
-                                        // Update bytes read
-                                        reader_port_buf
-                                            .total_bytes_read
-                                            .fetch_add(n as u64, Ordering::Relaxed);
-                                        reader_port_buf
-                                            .last_read_at_ms
-                                            .store(now_unix_millis(), Ordering::Relaxed);
-
-                                        // Split into complete lines
-                                        while let Some(newline_pos) = partial_line.find('\n') {
-                                            let line =
-                                                partial_line[..newline_pos].trim_end().to_string();
-                                            partial_line =
-                                                partial_line[newline_pos + 1..].to_string();
-
-                                            if line.is_empty() {
-                                                continue;
-                                            }
-
-                                            // Broadcast the line
-                                            let _ = tx.send(SerialStreamEvent::Data(line.clone()));
-
-                                            // Append to output buffer
-                                            if let Ok(mut ob) = reader_port_buf.buffer.lock() {
-                                                if ob.len() >= OUTPUT_BUFFER_CAP {
-                                                    ob.pop_front();
-                                                }
-                                                ob.push_back(line);
-                                            }
-                                        }
-                                    }
-                                    Ok(_) => {
-                                        // Zero bytes — sleep briefly to avoid busy loop
-                                        std::thread::sleep(Duration::from_millis(10));
-                                    }
-                                    Err(ref e)
-                                        if e.kind() == std::io::ErrorKind::TimedOut
-                                            || e.kind() == std::io::ErrorKind::WouldBlock =>
-                                    {
-                                        // Normal timeout, continue
-                                        std::thread::sleep(Duration::from_millis(10));
-                                    }
-                                    Err(e) => {
-                                        let message = e.to_string();
-                                        tracing::error!(
-                                            port = port_clone,
-                                            "serial read error: {}",
-                                            message
-                                        );
-                                        let _ = tx.send(SerialStreamEvent::PortDisconnected {
-                                            port: port_clone.clone(),
-                                            reason: "read_error".to_string(),
-                                            message,
-                                        });
-                                        break;
-                                    }
-                                }
-                            }
-                            tracing::info!(port = port_clone, "background reader stopped");
-                        })
-                    };
+                    let reader_handle = Self::spawn_reader(
+                        port_name.clone(),
+                        Arc::clone(&serial_handle),
+                        Arc::clone(&stop_flag),
+                        tx,
+                        Arc::clone(&port_buf),
+                    );
 
                     let mut session = SerialSession::new(port_name.clone(), baud_rate);
                     let now = now_unix_secs();
@@ -1392,7 +1320,7 @@ impl SharedSerialManager {
     ) -> tokio::task::JoinHandle<()> {
         tokio::task::spawn_blocking(move || {
             let mut buf = [0u8; READ_BUF_SIZE];
-            let mut partial_line = String::new();
+            let mut line_buffer = SerialLineBuffer::new();
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let read_result = {
@@ -1402,8 +1330,6 @@ impl SharedSerialManager {
 
                 match read_result {
                     Ok(n) if n > 0 => {
-                        let text = String::from_utf8_lossy(&buf[..n]);
-                        partial_line.push_str(&text);
                         port_buf
                             .total_bytes_read
                             .fetch_add(n as u64, Ordering::Relaxed);
@@ -1411,14 +1337,7 @@ impl SharedSerialManager {
                             .last_read_at_ms
                             .store(now_unix_millis(), Ordering::Relaxed);
 
-                        while let Some(newline_pos) = partial_line.find('\n') {
-                            let line = partial_line[..newline_pos].trim_end().to_string();
-                            partial_line = partial_line[newline_pos + 1..].to_string();
-
-                            if line.is_empty() {
-                                continue;
-                            }
-
+                        for line in line_buffer.push(&buf[..n]) {
                             let _ = tx.send(SerialStreamEvent::Data(line.clone()));
                             if let Ok(mut ob) = port_buf.buffer.lock() {
                                 if ob.len() >= OUTPUT_BUFFER_CAP {
