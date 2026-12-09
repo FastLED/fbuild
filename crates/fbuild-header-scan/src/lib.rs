@@ -6,6 +6,7 @@
 //! reached files. Both are independent of fbuild infrastructure so they are
 //! independently testable and reusable.
 
+mod active;
 mod scanner;
 mod walker;
 
