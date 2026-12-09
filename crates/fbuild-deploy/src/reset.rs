@@ -6,6 +6,7 @@
 //! - AVR/Generic: DTR toggle
 
 use fbuild_core::Result;
+use fbuild_serial::esp_reset::DtrRtsControl;
 use std::time::Duration;
 
 /// Reset a device on the given serial port using a platform-appropriate sequence.
@@ -76,7 +77,7 @@ fn reset_teensy(port: &str, verbose: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// ESP32 reset: DTR/RTS sequence (same as esptool boot sequence).
+/// ESP32 reset: canonical hard-reset DTR/RTS sequence (boot from flash).
 fn reset_esp32(port: &str, verbose: bool) -> Result<bool> {
     if verbose {
         tracing::info!("esp32 reset: DTR/RTS sequence on {}", port);
@@ -89,24 +90,18 @@ fn reset_esp32(port: &str, verbose: bool) -> Result<bool> {
             fbuild_core::FbuildError::SerialError(format!("failed to open {}: {}", port, e))
         })?;
 
-    // EN pin low (reset)
-    serial
-        .write_data_terminal_ready(false)
-        .map_err(map_serial)?;
-    serial.write_request_to_send(true).map_err(map_serial)?;
-    std::thread::sleep(Duration::from_millis(100));
-
-    // EN pin high (release reset)
-    serial.write_data_terminal_ready(true).map_err(map_serial)?;
-    serial.write_request_to_send(false).map_err(map_serial)?;
-    std::thread::sleep(Duration::from_millis(50));
-
-    // Final state
-    serial
-        .write_data_terminal_ready(false)
-        .map_err(map_serial)?;
+    reset_esp32_lines(&mut *serial)?;
 
     Ok(true)
+}
+
+/// Drive the canonical ESP32 hard-reset sequence on an already-open serial port.
+///
+/// Delegates to [`fbuild_serial::esp_reset::esp_hard_reset_blocking`], which
+/// holds `DTR=false` (`BOOT=high`) across the `RTS=true -> RTS=false` pulse so
+/// the chip boots user firmware from flash instead of entering ROM download mode.
+fn reset_esp32_lines<P: DtrRtsControl + ?Sized>(serial: &mut P) -> Result<()> {
+    fbuild_serial::esp_reset::esp_hard_reset_blocking(serial).map_err(map_serial)
 }
 
 /// AVR reset: DTR toggle at 115200 baud.
@@ -148,6 +143,56 @@ fn map_serial(e: serialport::Error) -> fbuild_core::FbuildError {
 mod tests {
     use super::*;
 
+    #[derive(Debug)]
+    struct RecordingPort {
+        dtr: bool,
+        rts: bool,
+        events: Vec<(&'static str, bool)>,
+        states: Vec<(bool, bool)>,
+        fail_on: Option<&'static str>,
+    }
+
+    impl RecordingPort {
+        fn new_os_open_default() -> Self {
+            // OS drivers assert DTR=true, RTS=true when opening a port.
+            Self {
+                dtr: true,
+                rts: true,
+                events: Vec::new(),
+                states: Vec::new(),
+                fail_on: None,
+            }
+        }
+    }
+
+    impl DtrRtsControl for RecordingPort {
+        fn write_data_terminal_ready(&mut self, level: bool) -> serialport::Result<()> {
+            if self.fail_on == Some("dtr") {
+                return Err(serialport::Error::new(
+                    serialport::ErrorKind::Io(std::io::ErrorKind::Other),
+                    "injected DTR failure",
+                ));
+            }
+            self.dtr = level;
+            self.events.push(("DTR", level));
+            self.states.push((self.dtr, self.rts));
+            Ok(())
+        }
+
+        fn write_request_to_send(&mut self, level: bool) -> serialport::Result<()> {
+            if self.fail_on == Some("rts") {
+                return Err(serialport::Error::new(
+                    serialport::ErrorKind::Io(std::io::ErrorKind::Other),
+                    "injected RTS failure",
+                ));
+            }
+            self.rts = level;
+            self.events.push(("RTS", level));
+            self.states.push((self.dtr, self.rts));
+            Ok(())
+        }
+    }
+
     #[test]
     fn test_detect_platform_for_reset() {
         assert_eq!(detect_platform_for_reset("teensy40"), "teensy");
@@ -159,5 +204,56 @@ mod tests {
         assert_eq!(detect_platform_for_reset("mega"), "avr");
         assert_eq!(detect_platform_for_reset("atmega328p"), "avr");
         assert_eq!(detect_platform_for_reset("unknown_board"), "generic");
+    }
+
+    #[test]
+    fn reset_esp32_lines_holds_dtr_low_across_rts_pulse_and_avoids_rom_download_mode() {
+        let mut port = RecordingPort::new_os_open_default();
+        reset_esp32_lines(&mut port).expect("reset_esp32_lines should succeed");
+
+        assert!(
+            !port.states.contains(&(true, false)),
+            "ESP32 reset must never enter (DTR=true, RTS=false) (ROM download mode); \
+             observed states: {:?}, events: {:?}",
+            port.states,
+            port.events
+        );
+        assert_eq!(
+            port.events,
+            vec![("DTR", false), ("RTS", true), ("RTS", false)],
+            "ESP32 reset must keep DTR=false across RTS=true -> RTS=false (boot from flash)"
+        );
+        assert_eq!(
+            (port.dtr, port.rts),
+            (false, false),
+            "ESP32 reset must finish in (DTR=false, RTS=false) flash-boot idle state"
+        );
+    }
+
+    #[test]
+    fn reset_esp32_lines_propagates_serial_control_errors() {
+        let mut dtr_fail_port = RecordingPort {
+            fail_on: Some("dtr"),
+            ..RecordingPort::new_os_open_default()
+        };
+        let err = reset_esp32_lines(&mut dtr_fail_port).expect_err("DTR failure must error");
+        assert!(
+            matches!(err, fbuild_core::FbuildError::SerialError(_)),
+            "expected SerialError, got {err:?}"
+        );
+        assert!(
+            dtr_fail_port.events.is_empty(),
+            "DTR failure must short-circuit before pulsing RTS"
+        );
+
+        let mut rts_fail_port = RecordingPort {
+            fail_on: Some("rts"),
+            ..RecordingPort::new_os_open_default()
+        };
+        let err = reset_esp32_lines(&mut rts_fail_port).expect_err("RTS failure must error");
+        assert!(
+            matches!(err, fbuild_core::FbuildError::SerialError(_)),
+            "expected SerialError, got {err:?}"
+        );
     }
 }
