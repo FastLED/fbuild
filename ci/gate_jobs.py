@@ -27,7 +27,13 @@ import sys
 import time
 from collections.abc import Callable
 
-UNSUCCESSFUL = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
+UNSUCCESSFUL = {
+    "failure",
+    "cancelled",
+    "timed_out",
+    "startup_failure",
+    "action_required",
+}
 # The gate itself, the janitor that runs after it, and the two
 # continue-on-error advisory jobs (their failure never fails the run).
 EXEMPT_NAMES = ("CI summary", "Verify local gate", "Verified reuse decision (shadow)")
@@ -45,7 +51,8 @@ class JobListError(RuntimeError):
 def blocking(jobs: list[dict]) -> list[str]:
     """Names of the finished jobs that should fail the gate."""
     return [
-        j["name"] for j in jobs
+        j["name"]
+        for j in jobs
         if j.get("status") == "completed"
         and j.get("conclusion") in UNSUCCESSFUL
         and j["name"] not in EXEMPT_NAMES
@@ -55,15 +62,20 @@ def blocking(jobs: list[dict]) -> list[str]:
 
 def jobs_argv() -> list[str]:
     """The `gh api` call that lists every job of this run attempt."""
-    path = (f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-            f"/attempts/{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}/jobs?per_page=30")
+    path = (
+        f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+        f"/attempts/{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}/jobs?per_page=30"
+    )
     # Large rerun job pages can return persistent HTTP 502 responses.
     # Keep GitHub's default page size; --paginate still retrieves every job.
     return ["gh", "api", "--paginate", path, "--jq", ".jobs[]"]
 
 
-def run_jobs(runner: Callable | None = None, sleep: Callable[[float], None] | None = None,
-             attempts: int = ATTEMPTS) -> list[dict]:
+def run_jobs(
+    runner: Callable | None = None,
+    sleep: Callable[[float], None] | None = None,
+    attempts: int = ATTEMPTS,
+) -> list[dict]:
     """Every job of this run attempt, retrying the API call on a failure."""
     argv = jobs_argv()
     run = runner or subprocess.run
@@ -72,11 +84,17 @@ def run_jobs(runner: Callable | None = None, sleep: Callable[[float], None] | No
     for attempt in range(1, attempts + 1):
         finished = run(argv, capture_output=True, text=True, check=False)
         if finished.returncode == 0:
-            return [json.loads(line) for line in finished.stdout.splitlines() if line.strip()]
+            return [
+                json.loads(line)
+                for line in finished.stdout.splitlines()
+                if line.strip()
+            ]
         stderr = (finished.stderr or "").strip()
         if attempt < attempts:
             wait(BACKOFF_SECONDS * attempt)
-    raise JobListError(f"`{' '.join(argv)}` failed {attempts} times; gh said: {stderr or '<no stderr>'}")
+    raise JobListError(
+        f"`{' '.join(argv)}` failed {attempts} times; gh said: {stderr or '<no stderr>'}"
+    )
 
 
 def main() -> int:

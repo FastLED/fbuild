@@ -22,8 +22,9 @@ import os
 import platform
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -53,7 +54,10 @@ def run_lint() -> None:
 
 def run_cross_clippy() -> None:
     """The dylint lane checks host Clippy (soldr lint); this lane checks format and cross Clippy."""
-    if platform.system() != "Linux" or platform.machine().lower() not in {"x86_64", "amd64"}:
+    if platform.system() != "Linux" or platform.machine().lower() not in {
+        "x86_64",
+        "amd64",
+    }:
         raise SystemExit("cross Clippy lane requires a Linux x86-64 host")
     from ci.local_gate import load_aware_test_threads
 
@@ -64,13 +68,28 @@ def run_cross_clippy() -> None:
     # These checks type-check abi3 targets without linking or running the
     # embedded Python tests. The Ubuntu lane runs those with real CPython.
     cross_env = {**env, "PYO3_CROSS": "1", "PYO3_CROSS_PYTHON_VERSION": "3.10"}
-    subprocess.run(["soldr", "cargo", "fmt", "--all", "--check"], cwd=ROOT, env=env, check=True)
+    subprocess.run(
+        ["soldr", "cargo", "fmt", "--all", "--check"], cwd=ROOT, env=env, check=True
+    )
     for target in targets:
         if target == "x86_64-unknown-linux-gnu":
             continue
         subprocess.run(
-            ["soldr", "cargo", "clippy", "--workspace", "--all-targets", "--target", target, "--", "-D", "warnings"],
-            cwd=ROOT, env=cross_env, check=True,
+            [
+                "soldr",
+                "cargo",
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--target",
+                target,
+                "--",
+                "-D",
+                "warnings",
+            ],
+            cwd=ROOT,
+            env=cross_env,
+            check=True,
         )
 
 

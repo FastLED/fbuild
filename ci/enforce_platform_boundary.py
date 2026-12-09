@@ -130,13 +130,17 @@ def rows_from_findings(findings: list[research.Finding]) -> list[LedgerRow]:
     ordinals: collections.Counter[tuple[str, str, str]] = collections.Counter()
     rows: list[LedgerRow] = []
     for finding in findings:
-        if finding.path.startswith(CONCRETE_PREFIXES) or (
-            finding.path,
-            finding.kind,
-            finding.normalized,
-            finding.capability,
-            finding.classification,
-        ) in AUTHORIZED_BOUNDARY_FINDINGS:
+        if (
+            finding.path.startswith(CONCRETE_PREFIXES)
+            or (
+                finding.path,
+                finding.kind,
+                finding.normalized,
+                finding.capability,
+                finding.classification,
+            )
+            in AUTHORIZED_BOUNDARY_FINDINGS
+        ):
             continue
         key = (finding.path, finding.kind, finding.normalized)
         ordinal = ordinals[key]
@@ -168,10 +172,14 @@ def parse_ledger(path: Path = LEDGER) -> list[LedgerRow]:
         try:
             ordinal = int(ordinal_text)
         except ValueError as error:
-            raise ValueError(f"{path}:{line_number}: ordinal must be an integer") from error
+            raise ValueError(
+                f"{path}:{line_number}: ordinal must be an integer"
+            ) from error
         if ordinal < 0:
             raise ValueError(f"{path}:{line_number}: ordinal must not be negative")
-        rows.append(LedgerRow(source, kind, normalized, ordinal, capability, classification))
+        rows.append(
+            LedgerRow(source, kind, normalized, ordinal, capability, classification)
+        )
     return rows
 
 
@@ -182,15 +190,22 @@ def validate_ledger(rows: list[LedgerRow]) -> list[str]:
         failures.append("ledger rows are not sorted")
     if len(rows) != len(set(rows)):
         failures.append("ledger contains duplicate rows")
-    sources = {path.relative_to(ROOT).as_posix() for path in research.source_files(ROOT)}
-    sources.update(path.relative_to(ROOT).as_posix() for path in (ROOT / "crates").glob("*/Cargo.toml"))
+    sources = {
+        path.relative_to(ROOT).as_posix() for path in research.source_files(ROOT)
+    }
+    sources.update(
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "crates").glob("*/Cargo.toml")
+    )
     grouped: dict[tuple[str, str, str], list[int]] = collections.defaultdict(list)
     for row in rows:
         grouped[(row.path, row.kind, row.normalized)].append(row.ordinal)
         if row.path not in sources:
             failures.append(f"stale or out-of-scope row: {row.path}")
         if row.path.startswith(CONCRETE_PREFIXES):
-            failures.append(f"private implementation row must not be baselined: {row.path}")
+            failures.append(
+                f"private implementation row must not be baselined: {row.path}"
+            )
     for key, ordinals in sorted(grouped.items()):
         if sorted(ordinals) != list(range(len(ordinals))):
             failures.append(f"non-contiguous ordinals for {' '.join(key)}: {ordinals}")
@@ -208,7 +223,9 @@ def compare(expected: list[LedgerRow], observed: list[LedgerRow]) -> list[str]:
     return failures
 
 
-def parse_dylint_baseline(path: Path = DYLINT_BASELINE) -> collections.Counter[tuple[str, str, str]]:
+def parse_dylint_baseline(
+    path: Path = DYLINT_BASELINE,
+) -> collections.Counter[tuple[str, str, str]]:
     """Read the exact counts consumed by the pre-expansion Dylint."""
     rows: collections.Counter[tuple[str, str, str]] = collections.Counter()
     for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -216,16 +233,22 @@ def parse_dylint_baseline(path: Path = DYLINT_BASELINE) -> collections.Counter[t
             continue
         fields = raw.split("\t")
         if len(fields) != 4:
-            raise ValueError(f"{path}:{line_number}: expected four tab-separated fields")
+            raise ValueError(
+                f"{path}:{line_number}: expected four tab-separated fields"
+            )
         source, kind, normalized, ordinal_text = fields
         ordinal = int(ordinal_text)
         if ordinal != rows[(source, kind, normalized)]:
-            raise ValueError(f"{path}:{line_number}: duplicate or non-contiguous ordinal")
+            raise ValueError(
+                f"{path}:{line_number}: duplicate or non-contiguous ordinal"
+            )
         rows[(source, kind, normalized)] += 1
     return rows
 
 
-def scanner_dylint_counts(rows: list[LedgerRow]) -> collections.Counter[tuple[str, str, str]]:  # noqa: C901
+def scanner_dylint_counts(  # noqa: C901
+    rows: list[LedgerRow],
+) -> collections.Counter[tuple[str, str, str]]:
     """Project the whole-tree ledger onto the Dylint's syntax categories."""
     counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
     for row in rows:
@@ -247,7 +270,11 @@ def scanner_dylint_counts(rows: list[LedgerRow]) -> collections.Counter[tuple[st
                 key = normalized.split("::", 1)[0]
             counts[(row.path, "native_import", key)] += 1
         elif row.kind == "compile_host_fact":
-            facts = [identifier for identifier in research.IDENTIFIER.findall(row.normalized) if identifier.startswith("CARGO_CFG_TARGET_")]
+            facts = [
+                identifier
+                for identifier in research.IDENTIFIER.findall(row.normalized)
+                if identifier.startswith("CARGO_CFG_TARGET_")
+            ]
             key = facts[0] if facts else row.normalized
             counts[(row.path, row.kind, key)] += 1
         elif row.kind == "concrete_module_ref":
@@ -273,7 +300,9 @@ def parse_dylint_observations(
     for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         fields = raw.split("\t")
         if len(fields) != 4:
-            raise ValueError(f"{path}:{line_number}: expected four tab-separated fields")
+            raise ValueError(
+                f"{path}:{line_number}: expected four tab-separated fields"
+            )
         process, source, kind, normalized = fields
         if kind == "source_seen":
             sources.add((process, source))
@@ -291,14 +320,24 @@ def compare_dylint_observations(
     failures: list[str] = []
     if not sources:
         return ["actual Dylint observation file contains no compiled sources"]
-    expected_by_path: dict[str, collections.Counter[tuple[str, str]]] = collections.defaultdict(collections.Counter)
+    expected_by_path: dict[str, collections.Counter[tuple[str, str]]] = (
+        collections.defaultdict(collections.Counter)
+    )
     for (source, kind, normalized), count in expected.items():
         expected_by_path[source][(kind, normalized)] = count
     for process, source in sorted(sources):
-        actual = collections.Counter({(kind, normalized): count for (owner, path, kind, normalized), count in findings.items() if owner == process and path == source})
+        actual = collections.Counter(
+            {
+                (kind, normalized): count
+                for (owner, path, kind, normalized), count in findings.items()
+                if owner == process and path == source
+            }
+        )
         wanted = expected_by_path.get(source, collections.Counter())
         if actual != wanted:
-            failures.append(f"actual Dylint observations disagree for pid={process} source={source}: expected={dict(wanted)} actual={dict(actual)}")
+            failures.append(
+                f"actual Dylint observations disagree for pid={process} source={source}: expected={dict(wanted)} actual={dict(actual)}"
+            )
     return failures
 
 
@@ -324,7 +363,9 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as error:
             failures.append(f"cannot read actual Dylint observations: {error}")
         else:
-            failures.extend(compare_dylint_observations(dylint_observed, sources, findings))
+            failures.extend(
+                compare_dylint_observations(dylint_observed, sources, findings)
+            )
     if args.print_totals:
         print(f"rows={len(expected)}; dylint_rows={sum(dylint_expected.values())}")
     for failure in failures:

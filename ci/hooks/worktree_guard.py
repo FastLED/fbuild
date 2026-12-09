@@ -116,7 +116,7 @@ def main() -> None:
     deny(
         "FastLED/fbuild#485: this session is already running inside a "
         f"`.claude/worktrees/` checkout ({cwd}). Spawning an Agent with "
-        "`isolation: \"worktree\"` from here would stack a new worktree "
+        '`isolation: "worktree"` from here would stack a new worktree '
         "INSIDE the parent worktree, producing paths long enough to "
         "trip Windows MAX_PATH and break cargo build scripts (`cc-rs` "
         "for `bzip2-sys`/`libz-sys`). Re-spawn the Agent without "

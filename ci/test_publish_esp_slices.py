@@ -38,7 +38,14 @@ class FakeS3:
 
 class PublishEspSlicesTests(unittest.TestCase):
     def test_chip_allowlist_rejects_unknown_chips_unless_opted_in(self) -> None:
-        bad = [{"chip": "esp32s31", "name": "a.tar.zst", "sha256": "a" * 64, "size_bytes": 10}]
+        bad = [
+            {
+                "chip": "esp32s31",
+                "name": "a.tar.zst",
+                "sha256": "a" * 64,
+                "size_bytes": 10,
+            }
+        ]
         with self.assertRaises(ValueError):
             pub.validate_slice_records(bad)
         self.assertEqual(pub.validate_slice_records(bad, allow_unknown_chips=True), bad)
@@ -87,7 +94,9 @@ class PublishEspSlicesTests(unittest.TestCase):
             server.server_close()
         self.assertTrue(seen_ua and seen_ua[0].startswith("fbuild-publish-esp-slices/"))
 
-    def test_publish_slices_dir_verifies_whole_sha_bumps_serial_and_omits_acl_on_r2(self) -> None:
+    def test_publish_slices_dir_verifies_whole_sha_bumps_serial_and_omits_acl_on_r2(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             whole_bytes = b"whole-esp32-libs-bundle"

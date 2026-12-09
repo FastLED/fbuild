@@ -53,7 +53,9 @@ ATTRIBUTE_RE = re.compile(r"#\[ignore\b")
 SKIP_RE = re.compile(r"^\s*(#\[|//|/\*|\*|$)")
 
 # Capture the function name from `fn foo(` or `pub fn foo(` etc.
-FN_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b")
+FN_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b"
+)
 
 RAW_START_RE = re.compile(r'r(?P<hashes>#*)"')
 
@@ -310,13 +312,21 @@ def emit_markdown(findings: list[dict], out: TextIO) -> None:
         "via `.github/workflows/audit-ignored-tests.yml` (weekly cron).\n\n"
     )
     out.write(f"- **Total `#[ignore]` findings:** {total}\n")
-    out.write(f"- **Missing reason string (policy violation per #839):** {missing_reason}\n\n")
-    out.write("See [#839](https://github.com/FastLED/fbuild/issues/839) for the policy.\n\n")
+    out.write(
+        f"- **Missing reason string (policy violation per #839):** {missing_reason}\n\n"
+    )
+    out.write(
+        "See [#839](https://github.com/FastLED/fbuild/issues/839) for the policy.\n\n"
+    )
     out.write("| File | Test | Reason | Line |\n")
     out.write("| --- | --- | --- | --- |\n")
     for f in findings:
         # Escape pipes in the reason to keep the table well-formed.
-        reason = f["reason"].replace("|", "\\|") if f["reason"] else "_(no reason — policy violation)_"
+        reason = (
+            f["reason"].replace("|", "\\|")
+            if f["reason"]
+            else "_(no reason — policy violation)_"
+        )
         test = f["test_name"] or "_(unparseable)_"
         out.write(f"| `{f['file']}` | `{test}` | {reason} | {f['line']} |\n")
 

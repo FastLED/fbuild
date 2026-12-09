@@ -59,7 +59,9 @@ def macho64(segment_names: list[str], symbol_types: list[int] | None = None) -> 
         ncmds += 1
         symoff = 32 + len(commands) + 24
         symtab = bytearray(24)
-        struct.pack_into("<IIII", symtab, 0, wheel_check.LC_SYMTAB, 24, symoff, len(symbol_types))
+        struct.pack_into(
+            "<IIII", symtab, 0, wheel_check.LC_SYMTAB, 24, symoff, len(symbol_types)
+        )
         commands += symtab
         for n_type in symbol_types:
             entry = bytearray(16)
@@ -78,7 +80,9 @@ def fat_macho(*slices: bytes) -> bytes:
     body = b""
     offset = len(header)
     for index, thin in enumerate(slices):
-        struct.pack_into(">IIIII", header, 8 + index * 20, 0, 0, offset + len(body), len(thin), 0)
+        struct.pack_into(
+            ">IIIII", header, 8 + index * 20, 0, 0, offset + len(body), len(thin), 0
+        )
         body += thin
     return bytes(header) + body
 
@@ -120,7 +124,9 @@ def wheel(members: dict[str, bytes]) -> tuple[str, int, zipfile.ZipFile]:
 
 class DebugSectionTests(unittest.TestCase):
     def test_elf_with_dwarf_is_rejected(self) -> None:
-        result = wheel_check.debug_sections(elf64([".text", ".debug_info", ".debug_line"]))
+        result = wheel_check.debug_sections(
+            elf64([".text", ".debug_info", ".debug_line"])
+        )
         assert result is not None
         kind, debug = result
         self.assertEqual(kind, "ELF")
@@ -128,7 +134,10 @@ class DebugSectionTests(unittest.TestCase):
 
     def test_stripped_elf_passes_and_keeps_gdb_scripts_exemption(self) -> None:
         self.assertEqual(
-            wheel_check.debug_sections(elf64([".text", ".symtab", ".debug_gdb_scripts"])), ("ELF", [])
+            wheel_check.debug_sections(
+                elf64([".text", ".symtab", ".debug_gdb_scripts"])
+            ),
+            ("ELF", []),
         )
 
     def test_compressed_elf_debug_is_rejected(self) -> None:
@@ -137,8 +146,14 @@ class DebugSectionTests(unittest.TestCase):
         self.assertEqual(result[1], [".zdebug_info"])
 
     def test_macho_dwarf_segment_is_rejected_thin_and_fat(self) -> None:
-        self.assertEqual(wheel_check.debug_sections(macho64(["__TEXT", "__DWARF"])), ("Mach-O", ["__DWARF"]))
-        self.assertEqual(wheel_check.debug_sections(macho64(["__TEXT", "__LINKEDIT"])), ("Mach-O", []))
+        self.assertEqual(
+            wheel_check.debug_sections(macho64(["__TEXT", "__DWARF"])),
+            ("Mach-O", ["__DWARF"]),
+        )
+        self.assertEqual(
+            wheel_check.debug_sections(macho64(["__TEXT", "__LINKEDIT"])),
+            ("Mach-O", []),
+        )
         fat = fat_macho(macho64(["__TEXT"]), macho64(["__TEXT", "__DWARF"]))
         self.assertEqual(wheel_check.debug_sections(fat), ("Mach-O", ["__DWARF"]))
 
@@ -148,12 +163,17 @@ class DebugSectionTests(unittest.TestCase):
         clean = macho64(["__TEXT"], symbol_types=[0x0F, 0x0F])
         self.assertEqual(wheel_check.debug_sections(clean), ("Mach-O", []))
         dirty = macho64(["__TEXT"], symbol_types=[0x0F, 0x66])
-        self.assertEqual(wheel_check.debug_sections(dirty), ("Mach-O", [wheel_check.MACHO_STABS]))
+        self.assertEqual(
+            wheel_check.debug_sections(dirty), ("Mach-O", [wheel_check.MACHO_STABS])
+        )
 
     def test_pe_debug_sections_including_long_names(self) -> None:
-        self.assertEqual(wheel_check.debug_sections(pe([".text", ".rdata"])), ("PE", []))
         self.assertEqual(
-            wheel_check.debug_sections(pe([".text"], long_names=[".debug_info"])), ("PE", [".debug_info"])
+            wheel_check.debug_sections(pe([".text", ".rdata"])), ("PE", [])
+        )
+        self.assertEqual(
+            wheel_check.debug_sections(pe([".text"], long_names=[".debug_info"])),
+            ("PE", [".debug_info"]),
         )
 
     def test_non_binaries_are_ignored(self) -> None:
@@ -163,20 +183,33 @@ class DebugSectionTests(unittest.TestCase):
 class WheelTests(unittest.TestCase):
     def test_wheel_with_unstripped_binary_fails(self) -> None:
         problems = wheel_check.check_wheels(
-            [wheel({"fbuild/_native.abi3.so": elf64([".debug_info"]), "fbuild/__init__.py": b"x = 1\n"})]
+            [
+                wheel(
+                    {
+                        "fbuild/_native.abi3.so": elf64([".debug_info"]),
+                        "fbuild/__init__.py": b"x = 1\n",
+                    }
+                )
+            ]
         )
         self.assertEqual(len(problems), 1)
         self.assertIn("fbuild/_native.abi3.so", problems[0])
         self.assertIn(".debug_info", problems[0])
 
     def test_clean_wheel_passes(self) -> None:
-        self.assertEqual(wheel_check.check_wheels([wheel({"fbuild/_native.abi3.so": elf64([".text"])})]), [])
+        self.assertEqual(
+            wheel_check.check_wheels(
+                [wheel({"fbuild/_native.abi3.so": elf64([".text"])})]
+            ),
+            [],
+        )
 
     def test_wheel_and_release_budgets(self) -> None:
         candidate = wheel({"fbuild/_native.abi3.so": elf64([".text"])})
         other = wheel({"fbuild/_native.abi3.so": elf64([".text"])})
-        with mock.patch.object(wheel_check, "MAX_WHEEL_BYTES", candidate[1] - 1), mock.patch.object(
-            wheel_check, "MAX_RELEASE_BYTES", 2 * candidate[1] - 1
+        with (
+            mock.patch.object(wheel_check, "MAX_WHEEL_BYTES", candidate[1] - 1),
+            mock.patch.object(wheel_check, "MAX_RELEASE_BYTES", 2 * candidate[1] - 1),
         ):
             problems = wheel_check.check_wheels([candidate, other])
         self.assertEqual(sum("budget is" in problem for problem in problems), 3)
@@ -206,7 +239,9 @@ class MainTests(unittest.TestCase):
 
     def test_unstripped_wheel_fails_the_run_with_an_annotation(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            path = self._wheel(Path(raw), {"fbuild/_native.abi3.so": elf64([".text", ".debug_info"])})
+            path = self._wheel(
+                Path(raw), {"fbuild/_native.abi3.so": elf64([".text", ".debug_info"])}
+            )
             rc, output = self._run([str(path)])
         self.assertEqual(rc, 1)
         self.assertIn("::error:", output)
@@ -229,7 +264,9 @@ class MainTests(unittest.TestCase):
 
 class WorkflowWiringTests(unittest.TestCase):
     def test_release_workflow_runs_the_check_before_upload(self) -> None:
-        workflow = (REPO / ".github/workflows/release-auto.yml").read_text(encoding="utf-8")
+        workflow = (REPO / ".github/workflows/release-auto.yml").read_text(
+            encoding="utf-8"
+        )
         build = workflow.index("publish.build_all_wheels(")
         check = workflow.index("python ci/wheel_check.py dist/wheels/*.whl")
         upload = workflow.index("name: pypi-fbuild")
@@ -237,11 +274,15 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertLess(check, upload)
 
     def test_release_lanes_use_dist_profile_and_ship_sidecars(self) -> None:
-        workflow = (REPO / ".github/workflows/release-auto.yml").read_text(encoding="utf-8")
+        workflow = (REPO / ".github/workflows/release-auto.yml").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("cargo_profile: dist", workflow)
         self.assertIn("pattern: debug-*", workflow)
         self.assertIn('package_name="fbuild-${version}-${target}-debug"', workflow)
-        template = (REPO / ".github/workflows/template_native_build.yml").read_text(encoding="utf-8")
+        template = (REPO / ".github/workflows/template_native_build.yml").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("name: Stage debug sidecars", template)
         self.assertIn("name: debug-${{ inputs.target }}", template)
 

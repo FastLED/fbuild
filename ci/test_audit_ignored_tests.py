@@ -51,10 +51,14 @@ class IgnoreDetectionTest(unittest.TestCase):
 
     def test_reason_string_is_captured(self) -> None:
         findings = audit_text('#[ignore = "needs a board"]\n#[test]\nfn hw() {}\n')
-        self.assertEqual([(f["reason"], f["test_name"]) for f in findings], [("needs a board", "hw")])
+        self.assertEqual(
+            [(f["reason"], f["test_name"]) for f in findings], [("needs a board", "hw")]
+        )
 
     def test_raw_string_reason_is_captured(self) -> None:
-        findings = audit_text('#[ignore = r#"needs a "board" and a bus"#]\nfn hw() {}\n')
+        findings = audit_text(
+            '#[ignore = r#"needs a "board" and a bus"#]\nfn hw() {}\n'
+        )
         self.assertEqual([f["reason"] for f in findings], ['needs a "board" and a bus'])
 
     def test_trailing_line_comment_after_attribute_is_allowed(self) -> None:
@@ -77,16 +81,21 @@ class IgnoreDetectionTest(unittest.TestCase):
         self.assertEqual([f["test_name"] for f in findings], [""])
 
     def test_fn_name_search_skips_attributes_and_doc_comments(self) -> None:
-        text = '#[ignore]\n/// docs\n#[cfg(unix)]\n#[test]\npub async fn flagged() {}\n'
+        text = "#[ignore]\n/// docs\n#[cfg(unix)]\n#[test]\npub async fn flagged() {}\n"
         self.assertEqual([f["test_name"] for f in audit_text(text)], ["flagged"])
 
     def test_findings_are_sorted_by_file_then_line(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "b.rs").write_text("#[ignore]\nfn b() {}\n", encoding="utf-8")
-            (root / "a.rs").write_text("#[ignore]\nfn a1() {}\n#[ignore]\nfn a2() {}\n", encoding="utf-8")
+            (root / "a.rs").write_text(
+                "#[ignore]\nfn a1() {}\n#[ignore]\nfn a2() {}\n", encoding="utf-8"
+            )
             findings = collect_inventory(root)
-        self.assertEqual([(f["file"], f["line"]) for f in findings], [("a.rs", 1), ("a.rs", 3), ("b.rs", 1)])
+        self.assertEqual(
+            [(f["file"], f["line"]) for f in findings],
+            [("a.rs", 1), ("a.rs", 3), ("b.rs", 1)],
+        )
 
 
 class NotAnAttributeTest(unittest.TestCase):
@@ -112,7 +121,7 @@ class NotAnAttributeTest(unittest.TestCase):
     def test_escaped_quote_does_not_swallow_the_next_line(self) -> None:
         # A mishandled backslash ends the string at the escaped quote and the
         # NEXT literal swallows the rest of the file, hiding real attributes.
-        text = 'let s = "a ' + chr(92) + '" b";' + chr(10) + '#[ignore]' + chr(10)
+        text = 'let s = "a ' + chr(92) + '" b";' + chr(10) + "#[ignore]" + chr(10)
         self.assertEqual(code_only(text).splitlines()[1], "#[ignore]")
 
     def test_normal_string_fixture_is_not_a_real_ignore(self) -> None:
@@ -159,8 +168,12 @@ class SkipDirTest(unittest.TestCase):
             root = Path(tmp)
             for sub in ("target", ".git", "src"):
                 (root / sub).mkdir()
-                (root / sub / "x.rs").write_text("#[ignore]\nfn x() {}\n", encoding="utf-8")
-            relative = sorted(path.relative_to(root).as_posix() for path in iter_rust_files(root))
+                (root / sub / "x.rs").write_text(
+                    "#[ignore]\nfn x() {}\n", encoding="utf-8"
+                )
+            relative = sorted(
+                path.relative_to(root).as_posix() for path in iter_rust_files(root)
+            )
             self.assertEqual(relative, ["src/x.rs"])
 
     def test_scan_root_under_a_skipped_dir_name_is_still_scanned(self) -> None:
@@ -170,7 +183,9 @@ class SkipDirTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / ".claude" / "worktrees" / "proj"
             (root / "src").mkdir(parents=True)
-            (root / "src" / "lib.rs").write_text("#[ignore]\nfn x() {}\n", encoding="utf-8")
+            (root / "src" / "lib.rs").write_text(
+                "#[ignore]\nfn x() {}\n", encoding="utf-8"
+            )
             findings = collect_inventory(root)
             self.assertEqual([f["file"] for f in findings], ["src/lib.rs"])
 
@@ -195,7 +210,9 @@ class ReportShapeTest(unittest.TestCase):
         emit_markdown(self.FINDINGS, buf)
         report = buf.getvalue()
         self.assertIn("**Total `#[ignore]` findings:** 3", report)
-        self.assertIn("**Missing reason string (policy violation per #839):** 1", report)
+        self.assertIn(
+            "**Missing reason string (policy violation per #839):** 1", report
+        )
         self.assertIn("_(no reason — policy violation)_", report)
         self.assertIn("_(unparseable)_", report)
         self.assertIn("`a \\| b`".replace("`", ""), report)
@@ -209,7 +226,9 @@ class ReportShapeTest(unittest.TestCase):
 class LiveWorkspaceTest(unittest.TestCase):
     def test_every_reported_line_really_carries_the_attribute(self) -> None:
         findings = collect_inventory(REPO_ROOT)
-        self.assertGreater(len(findings), 50, "the real workspace has an ignore inventory")
+        self.assertGreater(
+            len(findings), 50, "the real workspace has an ignore inventory"
+        )
         for finding in findings:
             path = REPO_ROOT / finding["file"]
             self.assertTrue(path.is_file(), finding["file"])
@@ -219,7 +238,9 @@ class LiveWorkspaceTest(unittest.TestCase):
 
     def test_cli_emits_markdown_for_a_given_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "s.rs").write_text('#[ignore = "reasons"]\nfn hw() {}\n', encoding="utf-8")
+            (Path(tmp) / "s.rs").write_text(
+                '#[ignore = "reasons"]\nfn hw() {}\n', encoding="utf-8"
+            )
             proc = subprocess.run(
                 [
                     sys.executable,

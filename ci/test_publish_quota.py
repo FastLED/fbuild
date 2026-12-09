@@ -19,11 +19,16 @@ WHEEL_MB = 42 * 1000**2
 
 
 def release(files: int, size: int = WHEEL_MB) -> list[dict]:
-    return [{"filename": f"fbuild-2.5.46-{index}.whl", "size": size} for index in range(files)]
+    return [
+        {"filename": f"fbuild-2.5.46-{index}.whl", "size": size}
+        for index in range(files)
+    ]
 
 
 def project(versions: int, files: int = 5, size: int = WHEEL_MB) -> dict:
-    return {"releases": {f"2.4.{index}": release(files, size) for index in range(versions)}}
+    return {
+        "releases": {f"2.4.{index}": release(files, size) for index in range(versions)}
+    }
 
 
 class TestProjectSize(unittest.TestCase):
@@ -32,8 +37,15 @@ class TestProjectSize(unittest.TestCase):
         self.assertEqual(publish.pypi_project_bytes(data), 8 * WHEEL_MB)
 
     def test_missing_and_malformed_sizes_are_zero(self):
-        data = {"releases": {"2.4.0": [{"filename": "a"}, {"filename": "b", "size": None},
-                                       {"filename": "c", "size": "42"}]}}
+        data = {
+            "releases": {
+                "2.4.0": [
+                    {"filename": "a"},
+                    {"filename": "b", "size": None},
+                    {"filename": "c", "size": "42"},
+                ]
+            }
+        }
         self.assertEqual(publish.pypi_project_bytes(data), 42)
 
     def test_empty_payload_is_zero(self):
@@ -133,8 +145,16 @@ class TestCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = self.write_json(Path(tmp), project(2))
             self.assertEqual(
-                publish.main(["--pypi-json", str(path), "--version", "2.6.0",
-                              "--expected-wheels", "5"]),
+                publish.main(
+                    [
+                        "--pypi-json",
+                        str(path),
+                        "--version",
+                        "2.6.0",
+                        "--expected-wheels",
+                        "5",
+                    ]
+                ),
                 0,
             )
 
@@ -144,8 +164,16 @@ class TestCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = self.write_json(Path(tmp), data)
             self.assertEqual(
-                publish.main(["--pypi-json", str(path), "--version", "2.5.46",
-                              "--expected-wheels", "5"]),
+                publish.main(
+                    [
+                        "--pypi-json",
+                        str(path),
+                        "--version",
+                        "2.5.46",
+                        "--expected-wheels",
+                        "5",
+                    ]
+                ),
                 1,
             )
 
@@ -160,7 +188,9 @@ class TestCli(unittest.TestCase):
                 wheel = root / f"fbuild-2.6.0-{index}.whl"
                 wheel.write_bytes(b"x" * 10)
                 wheels.append(str(wheel))
-            self.assertEqual(publish.main(["--pypi-json", str(path), "--wheel", *wheels]), 0)
+            self.assertEqual(
+                publish.main(["--pypi-json", str(path), "--wheel", *wheels]), 0
+            )
 
 
 if __name__ == "__main__":

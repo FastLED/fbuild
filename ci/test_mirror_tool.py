@@ -886,8 +886,6 @@ class SharedStateDbTest(unittest.TestCase):
         self.assertEqual(mirror.DL_PREFIX, gen.REGISTRY_PREFIX)
 
 
-
-
 class UpdateScriptTest(unittest.TestCase):
     """ci/mirror/update.py: the guards around the incremental pass."""
 
@@ -1077,20 +1075,32 @@ class R2BackendMirrorOpsTests(unittest.TestCase):
         )
         self.assertIn("Environment=FBUILD_ARTIFACT_BACKEND=r2", unit)
         self.assertIn("Environment=FBUILD_MIRROR_REGION=auto", unit)
-        self.assertIn('Environment="FBUILD_MIRROR_ENDPOINT=https://acct123.r2.cloudflarestorage.com"', unit)
+        self.assertIn(
+            'Environment="FBUILD_MIRROR_ENDPOINT=https://acct123.r2.cloudflarestorage.com"',
+            unit,
+        )
         self.assertIn("Environment=CLOUDFLARE_ACCOUNT_ID=acct123", unit)
-        self.assertIn("Environment=FBUILD_MIRROR_CREDS=/etc/fbuild-mirror/creds.env", unit)
+        self.assertIn(
+            "Environment=FBUILD_MIRROR_CREDS=/etc/fbuild-mirror/creds.env", unit
+        )
 
     def test_render_service_unit_forwards_r2_endpoint_env(self) -> None:
-        with mock.patch.dict(
-            os.environ,
-            {"R2_ENDPOINT": "https://ep.r2.cloudflarestorage.com", "CLOUDFLARE_ACCOUNT_ID": ""},
-        ), mock.patch.object(rotate, "CREDS", Path("/nonexistent/creds.json")):
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "R2_ENDPOINT": "https://ep.r2.cloudflarestorage.com",
+                    "CLOUDFLARE_ACCOUNT_ID": "",
+                },
+            ),
+            mock.patch.object(rotate, "CREDS", Path("/nonexistent/creds.json")),
+        ):
             unit = rotate.render_service_unit(
                 "ua", bucket="fbuild", region="auto", backend="r2", endpoint=""
             )
         self.assertIn(
-            'Environment="FBUILD_MIRROR_ENDPOINT=https://ep.r2.cloudflarestorage.com"', unit
+            'Environment="FBUILD_MIRROR_ENDPOINT=https://ep.r2.cloudflarestorage.com"',
+            unit,
         )
 
     def test_mirror_loads_cloudflare_agent_env_and_endpoint(self) -> None:

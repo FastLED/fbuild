@@ -121,7 +121,7 @@ def slice_object_key(version: str, record: dict[str, Any]) -> str:
     name = str(record["name"])
     if sha_prefix and sha_prefix not in name:
         if name.endswith(".tar.zst"):
-            name = f"{name[:-len('.tar.zst')]}.{sha_prefix}.tar.zst"
+            name = f"{name[: -len('.tar.zst')]}.{sha_prefix}.tar.zst"
         else:
             name = f"{name}.{sha_prefix}"
     return f"{KEY_ROOT}/{version}/{chip}/{name}"
@@ -153,7 +153,10 @@ def downloaded(source: str, scratch: Path) -> Path:
     clean_name = Path(urlsplit(source).path).name or "archive.bin"
     target = scratch / clean_name
     req = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=600) as response, target.open("wb") as handle:
+    with (
+        urllib.request.urlopen(req, timeout=600) as response,
+        target.open("wb") as handle,
+    ):
         while chunk := response.read(1 << 20):
             handle.write(chunk)
     return target
@@ -210,7 +213,9 @@ def publish(
         scratch = Path(tmp)
         if slices_dir is not None:
             # Reuse slices produced by an earlier `slice_esp_libs.py` run.
-            sliced = json.loads((slices_dir / "slices.json").read_text(encoding="utf-8"))
+            sliced = json.loads(
+                (slices_dir / "slices.json").read_text(encoding="utf-8")
+            )
             records = validate_slice_records(
                 sliced["slices"], allow_unknown_chips=allow_unknown_chips
             )

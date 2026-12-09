@@ -21,8 +21,12 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
             self.assertEqual(platform_boundary_research.source_files(root), [source])
 
     def test_red_fixture_contains_every_representative_violation(self) -> None:
-        fixture = Path(__file__).parent / "fixtures/platform_boundary/research_red_pass.rs"
-        findings = platform_boundary_research.scan_rust(fixture, platform_boundary_research.ROOT)
+        fixture = (
+            Path(__file__).parent / "fixtures/platform_boundary/research_red_pass.rs"
+        )
+        findings = platform_boundary_research.scan_rust(
+            fixture, platform_boundary_research.ROOT
+        )
         kinds = {finding.kind for finding in findings}
 
         self.assertIn("attr_cfg", kinds)
@@ -49,7 +53,9 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
                 "fn recover() { let _ = windows::Backend; }\n",
                 encoding="utf-8",
             )
-            findings = platform_boundary_research.scan_rust(path, platform_boundary_research.ROOT)
+            findings = platform_boundary_research.scan_rust(
+                path, platform_boundary_research.ROOT
+            )
 
         self.assertEqual(
             [(finding.kind, finding.normalized) for finding in findings],
@@ -63,7 +69,9 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
                 "fn detect() { linux::detect(); macos::detect(); unix::detect(); }\n",
                 encoding="utf-8",
             )
-            findings = platform_boundary_research.scan_rust(path, platform_boundary_research.ROOT)
+            findings = platform_boundary_research.scan_rust(
+                path, platform_boundary_research.ROOT
+            )
 
         self.assertEqual(findings, [])
 
@@ -71,7 +79,9 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
         with TemporaryDirectory(dir=platform_boundary_research.ROOT) as directory:
             path = Path(directory) / "native_use.rs"
             path.write_text("use libc;\n", encoding="utf-8")
-            findings = platform_boundary_research.scan_rust(path, platform_boundary_research.ROOT)
+            findings = platform_boundary_research.scan_rust(
+                path, platform_boundary_research.ROOT
+            )
 
         self.assertEqual(
             [(finding.kind, finding.normalized) for finding in findings],
@@ -85,15 +95,23 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
                 'const A: Option<&str> = option_env!("CARGO_CFG_TARGET_OS");\nconst B: &str = env!("CARGO_CFG_TARGET_ARCH");\nconst TEXT: &str = r#"env!(\\"CARGO_CFG_TARGET_ENV\\")"#;\n',
                 encoding="utf-8",
             )
-            findings = platform_boundary_research.scan_rust(path, platform_boundary_research.ROOT)
+            findings = platform_boundary_research.scan_rust(
+                path, platform_boundary_research.ROOT
+            )
 
-        macros = [finding for finding in findings if finding.kind == "compile_host_fact"]
+        macros = [
+            finding for finding in findings if finding.kind == "compile_host_fact"
+        ]
         self.assertEqual(len(macros), 2)
 
     def test_all_target_dependency_table_forms_are_recognized(self) -> None:
         for suffix in ("dependencies", "dev-dependencies", "build-dependencies"):
             with self.subTest(suffix=suffix):
-                self.assertIsNotNone(platform_boundary_research.TARGET_TABLE.match(f"[target.'cfg(unix)'.{suffix}]"))
+                self.assertIsNotNone(
+                    platform_boundary_research.TARGET_TABLE.match(
+                        f"[target.'cfg(unix)'.{suffix}]"
+                    )
+                )
 
     def test_core_filesystem_manifest_occurrences_have_exact_ownership(self) -> None:
         path = "crates/fbuild-core/\x43argo.toml"
@@ -101,12 +119,18 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
             ("target_dependency_table", "[target.'cfg(unix)'.dependencies]", ""),
             ("target_dependency_table", "[target.'cfg(windows)'.dependencies]", ""),
             ("native_dependency", "libc", "[target.'cfg(unix)'.dependencies]"),
-            ("native_dependency", "windows-sys", "[target.'cfg(windows)'.dependencies]"),
+            (
+                "native_dependency",
+                "windows-sys",
+                "[target.'cfg(windows)'.dependencies]",
+            ),
         )
         for kind, normalized, context in occurrences:
             with self.subTest(kind=kind, normalized=normalized):
                 self.assertEqual(
-                    platform_boundary_research.classify(path, kind, normalized, context),
+                    platform_boundary_research.classify(
+                        path, kind, normalized, context
+                    ),
                     ("fs", "host_mechanic"),
                 )
         for normalized, context in (
@@ -122,13 +146,15 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
                     ("process", "host_mechanic"),
                 )
 
-    def test_core_native_dependency_ownership_requires_matching_target_table(self) -> None:
+    def test_core_native_dependency_ownership_requires_matching_target_table(
+        self,
+    ) -> None:
         with TemporaryDirectory(dir=platform_boundary_research.ROOT) as directory:
             root = Path(directory)
             manifest = root / "crates" / "fbuild-core" / "\x43argo.toml"
             manifest.parent.mkdir(parents=True)
             manifest.write_text(
-                "[dependencies]\nlibc = \"0.2\"\n"
+                '[dependencies]\nlibc = "0.2"\n'
                 "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n",
                 encoding="utf-8",
             )
@@ -165,9 +191,16 @@ class PlatformBoundaryResearchTests(unittest.TestCase):
             ("ipc", "host_mechanic"),
         )
 
-    def test_mixed_qemu_permissions_are_migrated_but_context_stays_classified(self) -> None:
-        path = platform_boundary_research.ROOT / "crates/fbuild-toolchain/src/toolchain/esp_qemu.rs"
-        findings = platform_boundary_research.scan_rust(path, platform_boundary_research.ROOT)
+    def test_mixed_qemu_permissions_are_migrated_but_context_stays_classified(
+        self,
+    ) -> None:
+        path = (
+            platform_boundary_research.ROOT
+            / "crates/fbuild-toolchain/src/toolchain/esp_qemu.rs"
+        )
+        findings = platform_boundary_research.scan_rust(
+            path, platform_boundary_research.ROOT
+        )
         permission_findings = [
             finding
             for finding in findings
@@ -202,11 +235,15 @@ fn attached() {}
         code = platform_boundary_research.code_only(source)
 
         self.assertEqual(
-            platform_boundary_research.enclosing_function(code, code.index("#[cfg(unix)]")),
+            platform_boundary_research.enclosing_function(
+                code, code.index("#[cfg(unix)]")
+            ),
             "outer",
         )
         self.assertEqual(
-            platform_boundary_research.enclosing_function(code, code.index("#[cfg(target_os")),
+            platform_boundary_research.enclosing_function(
+                code, code.index("#[cfg(target_os")
+            ),
             "attached",
         )
 

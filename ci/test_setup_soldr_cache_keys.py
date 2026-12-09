@@ -7,6 +7,7 @@ finishes first on main owns it. On fbuild the embedded-CPython facade job
 (166MB, fbuild-python only) beat the workspace Check job's 479MB save, so
 every PR restored the wrong cache at a 28-32% hit rate.
 """
+
 from __future__ import annotations
 
 import unittest
@@ -35,7 +36,11 @@ def matrix_cells(job):
     matrix = (job.get("strategy") or {}).get("matrix")
     if not isinstance(matrix, dict):
         return [{}]
-    axes = {k: v for k, v in matrix.items() if k not in ("include", "exclude") and isinstance(v, list)}
+    axes = {
+        k: v
+        for k, v in matrix.items()
+        if k not in ("include", "exclude") and isinstance(v, list)
+    }
     cells = [{}]
     for key, values in axes.items():
         cells = [{**cell, key: value} for cell in cells for value in values]
@@ -84,8 +89,12 @@ def setup_soldr_calls():
 
 class SetupSoldrCacheKeyTests(unittest.TestCase):
     def test_saving_calls_have_a_suffix(self):
-        missing = [f"{wf}:{job}" for wf, job, _, suffix in setup_soldr_calls() if not suffix]
-        self.assertEqual([], missing, "setup-soldr steps that save caches need a cache-key-suffix")
+        missing = [
+            f"{wf}:{job}" for wf, job, _, suffix in setup_soldr_calls() if not suffix
+        ]
+        self.assertEqual(
+            [], missing, "setup-soldr steps that save caches need a cache-key-suffix"
+        )
 
     def test_suffixes_are_unique_per_runner(self):
         owners = defaultdict(list)
@@ -93,7 +102,9 @@ class SetupSoldrCacheKeyTests(unittest.TestCase):
             if suffix and suffix not in SHARED_BY_DESIGN:
                 owners[(runner, suffix)].append(f"{wf}:{job}")
         shared = {key: jobs for key, jobs in owners.items() if len(jobs) > 1}
-        self.assertEqual({}, shared, "jobs sharing a setup-soldr cache key race to own it")
+        self.assertEqual(
+            {}, shared, "jobs sharing a setup-soldr cache key race to own it"
+        )
 
     def test_matrix_cells_expand_include_entries(self):
         job = {"strategy": {"matrix": {"include": [{"bench": "a"}, {"bench": "b"}]}}}

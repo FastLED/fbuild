@@ -145,7 +145,9 @@ def find_size_tool(prefer_arm: bool) -> Optional[str]:
 
 
 # ── Build invocation ─────────────────────────────────────────────────────────
-def _run(cmd: List[str], cwd: Optional[Path] = None, timeout: int = 1800) -> subprocess.CompletedProcess:
+def _run(
+    cmd: List[str], cwd: Optional[Path] = None, timeout: int = 1800
+) -> subprocess.CompletedProcess:
     """Run a command capturing both stdout and stderr.
 
     Returns a CompletedProcess; never raises CalledProcessError.
@@ -307,7 +309,9 @@ def find_artifacts(project: Path, env: str) -> tuple[Optional[Path], Optional[Pa
 
 
 # ── Markdown rendering ───────────────────────────────────────────────────────
-def render_markdown(results: List[TargetResult], git_sha: str, branch: str, cargo_version: str) -> str:  # noqa: C901
+def render_markdown(  # noqa: C901
+    results: List[TargetResult], git_sha: str, branch: str, cargo_version: str
+) -> str:
     iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     size_tool_used = next((r.size_tool for r in results if r.size_tool), "unavailable")
     lines: List[str] = []
@@ -421,7 +425,9 @@ def measure_one(env: str, project_rel: str, sketch: str) -> TargetResult:
     compdb_ok, compdb_log = generate_compdb(project, env)
     if not compdb_ok:
         # Don't abort — try to find an elf anyway and record what we have.
-        result.notes = (result.notes + f" compiledb generation failed: {compdb_log[-200:]}").strip()
+        result.notes = (
+            result.notes + f" compiledb generation failed: {compdb_log[-200:]}"
+        ).strip()
 
     elf_path, compdb_path = find_artifacts(project, env)
     result.elf_path = elf_path
@@ -490,13 +496,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             results.append(measure_one(env, rel, sketch))
         except Exception as exc:  # pragma: no cover - defensive
-            r = TargetResult(env=env, project=(REPO_ROOT / rel).resolve(), sketch=sketch)
+            r = TargetResult(
+                env=env, project=(REPO_ROOT / rel).resolve(), sketch=sketch
+            )
             r.status = "build_failed"
             r.notes = f"unhandled exception: {exc!r}"
             results.append(r)
             print(f"[fail] {env}: {exc!r}", file=sys.stderr)
 
-    git_sha = _run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT).stdout.strip() or "unknown"
+    git_sha = (
+        _run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT).stdout.strip() or "unknown"
+    )
     branch = (
         _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=REPO_ROOT).stdout.strip()
         or "unknown"

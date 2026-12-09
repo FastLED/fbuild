@@ -81,14 +81,24 @@ def lint_workspace():
     # Format check
     result = run_cmd(["soldr", "cargo", "fmt", "--all", "--check"])
     if result.returncode != 0:
-        print("Formatting issues found. Run './lint --fix' to auto-fix.", file=sys.stderr)
+        print(
+            "Formatting issues found. Run './lint --fix' to auto-fix.", file=sys.stderr
+        )
         return result.returncode
 
     # Clippy
-    result = run_cmd([
-        "soldr", "cargo", "clippy", "--workspace", "--all-targets",
-        "--", "-D", "warnings",
-    ])
+    result = run_cmd(
+        [
+            "soldr",
+            "cargo",
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]
+    )
     return result.returncode
 
 
@@ -103,10 +113,18 @@ def main():
             return result.returncode
         if not args:
             # After fixing fmt, run clippy
-            result = run_cmd([
-                "soldr", "cargo", "clippy", "--workspace", "--all-targets",
-                "--", "-D", "warnings",
-            ])
+            result = run_cmd(
+                [
+                    "soldr",
+                    "cargo",
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]
+            )
             return result.returncode
 
     # Single file mode

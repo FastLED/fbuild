@@ -251,7 +251,10 @@ def extract_build_flags(platform: str, board: str) -> dict | None:
     if result:
         return result
 
-    print(f"  Warning: could not extract flags for {board} from any source", file=sys.stderr)
+    print(
+        f"  Warning: could not extract flags for {board} from any source",
+        file=sys.stderr,
+    )
     return None
 
 
@@ -337,7 +340,10 @@ def main() -> int:  # noqa: C901
             board = args[i + 1]
             platform = get_platform_for_board(board)
             if not platform:
-                print(f"Error: board '{board}' not found in any platform_configs", file=sys.stderr)
+                print(
+                    f"Error: board '{board}' not found in any platform_configs",
+                    file=sys.stderr,
+                )
                 return 1
             boards.append((platform, board))
             i += 2

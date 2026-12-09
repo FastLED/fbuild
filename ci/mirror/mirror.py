@@ -51,11 +51,12 @@ import sqlite3
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
+
+import tomllib
 
 # boto3/httpx are imported where they are used, so the pure helpers can be
 # imported (and unit tested) without the script's dependencies installed.
@@ -135,11 +136,11 @@ BUCKET = os.environ.get("FBUILD_MIRROR_BUCKET", "fbuild")
 REGION = os.environ.get("FBUILD_MIRROR_REGION", "sfo3")
 BACKEND = os.environ.get("FBUILD_ARTIFACT_BACKEND", "r2").strip().lower()
 ENDPOINT = os.environ.get("FBUILD_MIRROR_ENDPOINT", "").strip()
-USE_ACL = (
-    os.environ.get("FBUILD_MIRROR_NO_ACL", "").strip().lower()
-    not in ("1", "true", "yes")
-    and BACKEND not in ("r2", "cloudflare-r2", "cloudflare")
-)
+USE_ACL = os.environ.get("FBUILD_MIRROR_NO_ACL", "").strip().lower() not in (
+    "1",
+    "true",
+    "yes",
+) and BACKEND not in ("r2", "cloudflare-r2", "cloudflare")
 CACHE_CONTROL = os.environ.get(
     "FBUILD_MIRROR_CACHE_CONTROL", "public, max-age=31536000, immutable"
 ).strip()

@@ -4,8 +4,9 @@ import importlib.util
 import sys
 import unittest
 
-
-spec = importlib.util.spec_from_file_location("guard", "ci/check_usb_vidpid_literals.py")
+spec = importlib.util.spec_from_file_location(
+    "guard", "ci/check_usb_vidpid_literals.py"
+)
 assert spec is not None and spec.loader is not None
 guard = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = guard
@@ -17,18 +18,26 @@ class GuardTests(unittest.TestCase):
         return [finding.reason for finding in guard.scan_text(path, source)]
 
     def test_production_pair_is_rejected(self):
-        reasons = self.reasons("crates/demo/src/boards.rs", "const ID: (u16, u16) = (0x1234, 0x5678);")
+        reasons = self.reasons(
+            "crates/demo/src/boards.rs", "const ID: (u16, u16) = (0x1234, 0x5678);"
+        )
         self.assertIn("USB-shaped numeric pair", reasons)
 
     def test_named_single_literal_is_rejected(self):
-        reasons = self.reasons("crates/demo/src/device.rs", "if vid == 0x1234 { return true; }")
+        reasons = self.reasons(
+            "crates/demo/src/device.rs", "if vid == 0x1234 { return true; }"
+        )
         self.assertIn("named VID/PID literal", reasons)
 
     def test_named_decimal_literal_is_rejected(self):
-        reasons = self.reasons("crates/demo/src/device.rs", "const DEVICE_VID: u16 = 4660;")
+        reasons = self.reasons(
+            "crates/demo/src/device.rs", "const DEVICE_VID: u16 = 4660;"
+        )
         self.assertIn("named VID/PID literal", reasons)
 
-    def test_exact_windows_descriptor_failure_sentinel_is_allowed_only_in_core_contract(self):
+    def test_exact_windows_descriptor_failure_sentinel_is_allowed_only_in_core_contract(
+        self,
+    ):
         declaration = "pub const WINDOWS_DESCRIPTOR_FAILURE_PID: u16 = 2;"
         self.assertEqual(
             self.reasons("crates/fbuild-core/src/usb/recovery.rs", declaration), []
@@ -82,19 +91,21 @@ const ID: (u16, u16) = (0x1234, 0x5678);
         self.assertEqual(guard.scan_text("crates/demo/src/lib.rs", source), [])
 
     def test_cfg_test_raw_string_braces_do_not_end_module_early(self):
-        source = '''
+        source = """
 #[cfg(test)]
 mod tests {
     const JSON: &str = r#"{"vid":"1234"}"#;
     const ID: (u16, u16) = (0x1234, 0x5678);
 }
-'''
+"""
         self.assertEqual(guard.scan_text("crates/demo/src/lib.rs", source), [])
 
     def test_test_path_and_frozen_fixture_are_allowed(self):
         source = "const ID: (u16, u16) = (0x1234, 0x5678);"
         self.assertEqual(guard.scan_text("crates/demo/tests/fixture.rs", source), [])
-        self.assertEqual(guard.scan_text("crates/fbuild-core/data/fixture.txt", source), [])
+        self.assertEqual(
+            guard.scan_text("crates/fbuild-core/data/fixture.txt", source), []
+        )
 
 
 if __name__ == "__main__":

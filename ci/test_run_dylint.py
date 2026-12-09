@@ -66,7 +66,14 @@ WORKSPACE_LINT = ["soldr", "dylint", "--all", "--", "--workspace", "--all-target
 class RunDylintTests(unittest.TestCase):
     def test_prepares_prebuilt_tools_and_lints_workspace(self) -> None:
         with (
-            patch.dict(os.environ, {"CARGO_HOME": "", "FBUILD_PLATFORM_BOUNDARY_OBSERVED": "stale", "RUSTUP_TOOLCHAIN": "1.95.0"}),
+            patch.dict(
+                os.environ,
+                {
+                    "CARGO_HOME": "",
+                    "FBUILD_PLATFORM_BOUNDARY_OBSERVED": "stale",
+                    "RUSTUP_TOOLCHAIN": "1.95.0",
+                },
+            ),
             patch.object(Path, "home", return_value=Path("/tmp/fbuild-test-home")),
             Harness() as harness,
         ):
@@ -79,13 +86,17 @@ class RunDylintTests(unittest.TestCase):
             self.assertEqual(17, run_dylint.main([]))
         self.assertEqual([PREPARE, WORKSPACE_LINT], harness.argv)
 
-    def test_package_mode_lints_only_selected_crate_without_global_observation(self) -> None:
+    def test_package_mode_lints_only_selected_crate_without_global_observation(
+        self,
+    ) -> None:
         with (
             patch.dict(os.environ, {"FBUILD_PLATFORM_BOUNDARY_OBSERVED": "stale"}),
             Harness() as harness,
         ):
             self.assertEqual(0, run_dylint.main(["--package", "fbuild-core"]))
-        self.assertEqual(["--package", "fbuild-core", "--all-targets"], harness.argv[1][-3:])
+        self.assertEqual(
+            ["--package", "fbuild-core", "--all-targets"], harness.argv[1][-3:]
+        )
         self.assertNotIn("FBUILD_PLATFORM_BOUNDARY_OBSERVED", harness.envs[1])
 
     def test_failed_prepare_returns_its_code_and_never_lints(self) -> None:
@@ -121,7 +132,9 @@ class RunDylintTests(unittest.TestCase):
         """soldr resolves its post-install self-check against CARGO_HOME."""
         with patch.dict(os.environ, {"CARGO_HOME": "/opt/cargo"}), Harness() as harness:
             run_dylint.main([])
-        self.assertEqual(["/opt/cargo", "/opt/cargo"], [env["CARGO_HOME"] for env in harness.envs])
+        self.assertEqual(
+            ["/opt/cargo", "/opt/cargo"], [env["CARGO_HOME"] for env in harness.envs]
+        )
 
     def test_workspace_mode_drops_the_observation_ledger(self) -> None:
         """Locally the ledger must be dropped so Cargo fingerprints are reusable."""
@@ -146,7 +159,10 @@ class RunDylintTests(unittest.TestCase):
     def test_every_command_runs_from_the_repo_root(self) -> None:
         with Harness() as harness:
             run_dylint.main([])
-        self.assertEqual([run_dylint.ROOT, run_dylint.ROOT], [call["kwargs"]["cwd"] for call in harness.calls])
+        self.assertEqual(
+            [run_dylint.ROOT, run_dylint.ROOT],
+            [call["kwargs"]["cwd"] for call in harness.calls],
+        )
 
     def test_activate_runs_before_the_first_subprocess(self) -> None:
         """soldr only resolves once activate() has put it on PATH."""

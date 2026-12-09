@@ -29,7 +29,10 @@ MAX_CATEGORIES = 8
 # (crate dir, tests/ subdir) -> what belongs there.
 CATEGORIES: dict[tuple[str, str], str] = {
     ("fbuild-build", "it"): "build: real and synthetic build pipelines",
-    ("fbuild-build", "env_isolated"): "tests that mutate FBUILD_*/ZCCACHE_* env vars, behind ENV_LOCK",
+    (
+        "fbuild-build",
+        "env_isolated",
+    ): "tests that mutate FBUILD_*/ZCCACHE_* env vars, behind ENV_LOCK",
     ("fbuild-daemon", "it"): "daemon: HTTP/WS server and managers",
     ("fbuild-cli", "it"): "cli: command-line front end",
     ("fbuild-core", "it"): "config_resolution: PlatformIO resolution and core types",
@@ -44,16 +47,28 @@ REPO = Path(__file__).resolve().parent.parent
 def violations(repo: Path = REPO) -> list[str]:
     problems: list[str] = []
     if len(CATEGORIES) > MAX_CATEGORIES:
-        problems.append(f"{len(CATEGORIES)} categories declared; the limit is {MAX_CATEGORIES}")
+        problems.append(
+            f"{len(CATEGORIES)} categories declared; the limit is {MAX_CATEGORIES}"
+        )
     for tests in sorted((repo / "crates").glob("*/tests")):
         crate = tests.parent.name
         for entry in sorted(tests.iterdir()):
             rel = entry.relative_to(repo).as_posix()
             if entry.is_file() and entry.suffix == ".rs":
-                problems.append(f"{rel}: top-level test file is its own binary; add it as a module of a category in ci/check_test_layout.py")
-            elif entry.is_dir() and (entry / "main.rs").exists() and (crate, entry.name) not in CATEGORIES:
-                problems.append(f"{rel}/main.rs: unknown test category; use an existing one")
-    manifests = sorted((repo / "crates").glob("*/Cargo.toml")) + sorted((repo / "bench").glob("*/Cargo.toml"))
+                problems.append(
+                    f"{rel}: top-level test file is its own binary; add it as a module of a category in ci/check_test_layout.py"
+                )
+            elif (
+                entry.is_dir()
+                and (entry / "main.rs").exists()
+                and (crate, entry.name) not in CATEGORIES
+            ):
+                problems.append(
+                    f"{rel}/main.rs: unknown test category; use an existing one"
+                )
+    manifests = sorted((repo / "crates").glob("*/Cargo.toml")) + sorted(
+        (repo / "bench").glob("*/Cargo.toml")
+    )
     for manifest in manifests:
         text = manifest.read_text(encoding="utf-8")
         rel = manifest.relative_to(repo).as_posix()
@@ -74,13 +89,21 @@ def test_disabled_sources(manifest: Path, text: str) -> list[Path]:
     """Source files of `[lib]`/`[[bin]]` targets that set `test = false`."""
     crate = manifest.parent
     sources: list[Path] = []
-    for header, body in re.findall(r"^(\[lib\]|\[\[bin\]\])\n((?:(?!\[).*\n?)*)", text, re.MULTILINE):
+    for header, body in re.findall(
+        r"^(\[lib\]|\[\[bin\]\])\n((?:(?!\[).*\n?)*)", text, re.MULTILINE
+    ):
         if not re.search(r"^test\s*=\s*false", body, re.MULTILINE):
             continue
         path = re.search(r'^path\s*=\s*"([^"]+)"', body, re.MULTILINE)
-        entry = crate / (path.group(1) if path else ("src/lib.rs" if header == "[lib]" else "src/main.rs"))
+        entry = crate / (
+            path.group(1)
+            if path
+            else ("src/lib.rs" if header == "[lib]" else "src/main.rs")
+        )
         # A lib's unit tests can live anywhere under src/; a bin's in its file.
-        sources.extend(sorted(entry.parent.rglob("*.rs")) if header == "[lib]" else [entry])
+        sources.extend(
+            sorted(entry.parent.rglob("*.rs")) if header == "[lib]" else [entry]
+        )
     return [s for s in sources if s.is_file()]
 
 
@@ -89,7 +112,10 @@ def main() -> int:
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:
-        print(f"\n{len(problems)} test-layout violation(s); see FastLED/fbuild#1577", file=sys.stderr)
+        print(
+            f"\n{len(problems)} test-layout violation(s); see FastLED/fbuild#1577",
+            file=sys.stderr,
+        )
         return 1
     print(f"ok: {len(CATEGORIES)} integration-test categories, no stray test binaries")
     return 0

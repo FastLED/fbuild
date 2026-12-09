@@ -23,15 +23,17 @@ it would strand the old markers in every committed workflow.
 CI invokes this script with --check to enforce that committed workflows
 match the SOT. See FastLED/fbuild#835.
 """
+
 from __future__ import annotations
 
 import argparse
 import glob
 import json
-import textwrap
-import tomllib
 import sys
+import textwrap
 from pathlib import Path
+
+import tomllib
 
 REPO = Path(__file__).resolve().parent.parent
 SOT_PATH = REPO / "ci" / "board_families.json"
@@ -42,7 +44,9 @@ FULL_PATH = WORKFLOWS_DIR / "ci-full.yml"
 TEST_PATH = WORKFLOWS_DIR / "ci-test.yml"
 MINIMAL_PATH = WORKFLOWS_DIR / "ci-minimal.yml"
 
-BEGIN_MARKER = "# >>> RENDERED-ON-BEGIN (ci/render_workflows.py) -- do not edit by hand <<<\n"
+BEGIN_MARKER = (
+    "# >>> RENDERED-ON-BEGIN (ci/render_workflows.py) -- do not edit by hand <<<\n"
+)
 END_MARKER = "# >>> RENDERED-ON-END <<<\n"
 
 
@@ -76,7 +80,9 @@ def validate_package_cache(sot: dict) -> list[str]:
         if cache:
             missing = {"path", "hash_files", "note"} - set(cache)
             if missing:
-                raise ValueError(f"{board['workflow']}: package_cache lacks {sorted(missing)}")
+                raise ValueError(
+                    f"{board['workflow']}: package_cache lacks {sorted(missing)}"
+                )
             if not cache["path"].startswith("~/.fbuild/"):
                 raise ValueError(
                     f"{board['workflow']}: package_cache path must live under ~/.fbuild/, "
@@ -123,10 +129,14 @@ def has_workflow_file(board: dict) -> bool:
     return not board.get("matrix_only", False)
 
 
-def render_paths_for_board(board: dict, families: dict, common_paths: list[str]) -> list[str]:
+def render_paths_for_board(
+    board: dict, families: dict, common_paths: list[str]
+) -> list[str]:
     family = board["family"]
     if family not in families:
-        raise ValueError(f"board {board['workflow']} references unknown family {family!r}")
+        raise ValueError(
+            f"board {board['workflow']} references unknown family {family!r}"
+        )
     family_paths = list(families[family]["crate_paths"])
 
     paths: list[str] = []
@@ -303,8 +313,8 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         "    timeout-minutes: 30\n"
         "    env:\n"
         "      CARGO_TERM_COLOR: always\n"
-        "      RUSTFLAGS: \"-D warnings\"\n"
-        "      SOLDR_TARGET_BLOCK_FREE_GB: \"2\"\n"
+        '      RUSTFLAGS: "-D warnings"\n'
+        '      SOLDR_TARGET_BLOCK_FREE_GB: "2"\n'
         "      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}\n"
         "      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}\n"
         "    steps:\n"
@@ -317,7 +327,7 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         "          s3-bucket: forge-ci-cache\n"
         "          s3-endpoint: sfo3.digitaloceanspaces.com\n"
         "          cache-preset: foundation\n"
-        "          prebuild-deps-flags: \"\"\n"
+        '          prebuild-deps-flags: ""\n'
         "          prebuild-deps: none\n"
         "          linker: platform-default\n"
         "          cache-payload-warn-bytes: 2GiB\n"
@@ -372,10 +382,10 @@ def render_pr_boards() -> str:
         "        env:\n"
         "          BASE: ${{ github.event.pull_request.base.sha }}\n"
         "        run: |\n"
-        "          base=$(git merge-base \"$BASE\" HEAD || true)\n"
-        "          matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --base \"$base\" --head HEAD)\n"
-        "          echo \"selected: $matrix\"\n"
-        "          echo \"matrix=$matrix\" >> \"$GITHUB_OUTPUT\"\n"
+        '          base=$(git merge-base "$BASE" HEAD || true)\n'
+        '          matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --base "$base" --head HEAD)\n'
+        '          echo "selected: $matrix"\n'
+        '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
         + render_fbuild_bin_job(
             "board_plan",
             "    if: needs.board_plan.outputs.matrix != '[]'\n",
@@ -428,7 +438,9 @@ def render_reuse_decision() -> str:
     REUSE_JOB_TIMEOUT, so a stall
     ends as a (tolerated) step timeout rather than a job cancellation.
     """
-    required = "".join(f"          --required-job \"{job}\"\n" for job in REUSE_REQUIRED_JOBS)
+    required = "".join(
+        f'          --required-job "{job}"\n' for job in REUSE_REQUIRED_JOBS
+    )
     checkout_t, uv_t, check_t = REUSE_STEP_TIMEOUTS
     return (
         "  reuse_decision:\n"
@@ -461,8 +473,7 @@ def render_reuse_decision() -> str:
         "          GITHUB_TOKEN: ${{ github.token }}\n"
         "        run: >-\n"
         "          uv run --no-project python -m ci_lint reuse-check\n"
-        "          --workflow ci-minimal.yml --mode shadow\n"
-        + required
+        "          --workflow ci-minimal.yml --mode shadow\n" + required
     )
 
 
@@ -471,12 +482,25 @@ def render_reuse_decision() -> str:
 # live cache families (FastLED/fbuild#2071), so keep it at CI_LINT_SHA or newer.
 QUEUE_JANITOR_CI_LINT_SHA = CI_LINT_SHA
 QUEUE_JANITOR_NEEDS = (
-    "cancel-superseded", "verify", "linux", "glibc_floor", "dylint", "board_plan", "fbuild_bin",
-    "pr_boards", "reuse_decision", "test", "full", "selected-coverage", "ci-summary",
+    "cancel-superseded",
+    "verify",
+    "linux",
+    "glibc_floor",
+    "dylint",
+    "board_plan",
+    "fbuild_bin",
+    "pr_boards",
+    "reuse_decision",
+    "test",
+    "full",
+    "selected-coverage",
+    "ci-summary",
 )
 # CI summary needs every ci-minimal job except the janitor (which runs after
 # it), itself, and reuse_decision (shadow-only; GEN-021 forbids depending on it).
-CI_SUMMARY_NEEDS = tuple(j for j in QUEUE_JANITOR_NEEDS if j not in ("ci-summary", "reuse_decision"))
+CI_SUMMARY_NEEDS = tuple(
+    j for j in QUEUE_JANITOR_NEEDS if j not in ("ci-summary", "reuse_decision")
+)
 
 
 def render_glibc_floor_call() -> str:
@@ -678,13 +702,17 @@ def render_local_gate_verify() -> str:
             echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
             echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
-""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE).replace("__CI_LINT_SHA__", CI_LINT_SHA)
+""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE).replace(
+        "__CI_LINT_SHA__", CI_LINT_SHA
+    )
 
 
 def render_ci(boards: list[dict], tier: str, families: dict) -> str:
     full = tier == "full"
     minimal = tier == "minimal"
-    selected = execution_boards(boards if full else [b for b in boards if b.get("fractional", False)])
+    selected = execution_boards(
+        boards if full else [b for b in boards if b.get("fractional", False)]
+    )
     entries = "".join(
         f"          - workflow: {json.dumps(b['workflow'])}\n"
         f"            workflow_name: {json.dumps(b['workflow_name'])}\n"
@@ -711,7 +739,8 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "      coverage:\n"
             "        description: 'All full validation jobs passed on the candidate SHA'\n"
             "        value: ${{ jobs.coverage.outputs.complete }}\n"
-            if full else ""
+            if full
+            else ""
         )
         + "  workflow_dispatch:\n"
         "    inputs:\n"
@@ -719,8 +748,8 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         "        description: 'Exact 40-character commit SHA to validate'\n"
         "        type: string\n"
         "        required: true\n"
-        if not minimal else
-        "  push:\n"
+        if not minimal
+        else "  push:\n"
         "    branches: [main]\n"
         "  pull_request:\n"
         "    branches: [main]\n"
@@ -730,7 +759,8 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
     )
     gate = (
         f"    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, '{name}')\n"
-        if not minimal else ""
+        if not minimal
+        else ""
     )
     verified_ref = "${{ needs.verify.outputs.candidate_sha }}"
     verify = (
@@ -750,21 +780,22 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + "          WORKFLOW_SHA: ${{ github.sha }}\n"
         + "          EVENT_NAME: ${{ github.event_name }}\n"
         + "        run: |\n"
-        + "          if [[ ! \"$CANDIDATE_SHA\" =~ ^[0-9a-f]{40}$ ]]; then\n"
+        + '          if [[ ! "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then\n'
         + "            echo 'candidate_sha must be an exact 40-character commit SHA' >&2\n"
         + "            exit 1\n"
         + "          fi\n"
-        + "          if [ \"$EVENT_NAME\" != pull_request ] && [ \"$CANDIDATE_SHA\" != \"$WORKFLOW_SHA\" ]; then\n"
-        + "            echo \"candidate $CANDIDATE_SHA differs from workflow revision $WORKFLOW_SHA; dispatch from a ref at the candidate commit\" >&2\n"
+        + '          if [ "$EVENT_NAME" != pull_request ] && [ "$CANDIDATE_SHA" != "$WORKFLOW_SHA" ]; then\n'
+        + '            echo "candidate $CANDIDATE_SHA differs from workflow revision $WORKFLOW_SHA; dispatch from a ref at the candidate commit" >&2\n'
         + "            exit 1\n"
         + "          fi\n"
         + "          actual=$(git rev-parse HEAD)\n"
-        + "          if [ \"$actual\" != \"$CANDIDATE_SHA\" ]; then\n"
-        + "            echo \"checkout SHA $actual does not match $CANDIDATE_SHA\" >&2\n"
+        + '          if [ "$actual" != "$CANDIDATE_SHA" ]; then\n'
+        + '            echo "checkout SHA $actual does not match $CANDIDATE_SHA" >&2\n'
         + "            exit 1\n"
         + "          fi\n"
-        + "          echo \"candidate_sha=$actual\" >> \"$GITHUB_OUTPUT\"\n"
-        if not minimal else render_local_gate_verify()
+        + '          echo "candidate_sha=$actual" >> "$GITHUB_OUTPUT"\n'
+        if not minimal
+        else render_local_gate_verify()
     )
     host = (
         "  windows:\n"
@@ -815,21 +846,26 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + "    uses: ./.github/workflows/qemu-linux-runtime.yml\n"
         + "    with:\n"
         + f"      ref: {verified_ref}\n"
-        if full else ""
+        if full
+        else ""
     )
-    policy = "".join(
-        f"  {job}:\n"
-        + gate
-        + "    needs: verify\n"
-        + f"    uses: ./.github/workflows/{workflow}\n"
-        + "    with:\n"
-        + f"      ref: {verified_ref}\n"
-        for job, workflow in (
-            ("fmt", "fmt.yml"),
-            ("validate_boards", "validate-boards.yml"),
-            ("crate_gate", "crate-gate.yml"),
+    policy = (
+        "".join(
+            f"  {job}:\n"
+            + gate
+            + "    needs: verify\n"
+            + f"    uses: ./.github/workflows/{workflow}\n"
+            + "    with:\n"
+            + f"      ref: {verified_ref}\n"
+            for job, workflow in (
+                ("fmt", "fmt.yml"),
+                ("validate_boards", "validate-boards.yml"),
+                ("crate_gate", "crate-gate.yml"),
+            )
         )
-    ) if full else ""
+        if full
+        else ""
+    )
     return (
         f"# Generated by ci/render_workflows.py from ci/board_families.json.\n"
         f"name: {name}\n\n"
@@ -841,52 +877,69 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + (render_cancel_superseded() if minimal else "")
         + verify
         + "  linux:\n"
-        + ("    if: >-\n"
-           "      ${{ !cancelled()\n"
-           "          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full'))) }}\n"
-           if minimal else gate + "    needs: verify\n")
+        + (
+            "    if: >-\n"
+            "      ${{ !cancelled()\n"
+            "          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full'))) }}\n"
+            if minimal
+            else gate + "    needs: verify\n"
+        )
         + "    uses: ./.github/workflows/check-ubuntu.yml\n"
         + "    secrets: inherit\n"
         + "    with:\n"
-        + ("      ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
-              # The release cross-link is a literal `false` here, never an
-              # event expression: ci-lint's replay proof resolves a callee job
-              # `if:` only from a literal caller binding, so an expression
-              # would keep `check-ubuntu.yml:glibc-floor` in every linux-minimal
-              # replay graph (GATE-001) and break the local gate. It runs from
-              # the `glibc_floor` sibling job below on push/dispatch instead.
-              "      glibc_floor: false\n"
-              + render_dylint_call() + render_glibc_floor_call() if minimal else f"      ref: {verified_ref}\n")
+        + (
+            "      ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
+            # The release cross-link is a literal `false` here, never an
+            # event expression: ci-lint's replay proof resolves a callee job
+            # `if:` only from a literal caller binding, so an expression
+            # would keep `check-ubuntu.yml:glibc-floor` in every linux-minimal
+            # replay graph (GATE-001) and break the local gate. It runs from
+            # the `glibc_floor` sibling job below on push/dispatch instead.
+            "      glibc_floor: false\n"
+            + render_dylint_call()
+            + render_glibc_floor_call()
+            if minimal
+            else f"      ref: {verified_ref}\n"
+        )
         + host
         + policy
-        + ("" if minimal else
-           render_fbuild_bin_job("verify", gate, verified_ref)
-           + "  boards:\n"
-           + gate
-           + "    needs: [verify, fbuild_bin]\n"
-           + "    name: ${{ matrix.workflow_name }}\n"
-           + "    strategy:\n"
-           + "      fail-fast: false\n"
-           + "      matrix:\n"
-           + "        include:\n"
-           + entries
-           + "    uses: ./.github/workflows/template_build.yml\n"
-           + "    secrets: inherit\n"
-           + "    with:\n"
-           + "      workflow-name: ${{ matrix.workflow_name }}\n"
-           + "      test-dir: ${{ matrix.test_dir }}\n"
-           + "      env-name: ${{ matrix.env_name }}\n"
-           + "      firmware-ext: ${{ matrix.firmware_ext }}\n"
-           + f"      checkout_ref: {verified_ref}\n"
-           + f"      fbuild-artifact: {FBUILD_BIN_ARTIFACT}\n"
-           + "      toolchain-cache: ${{ matrix.toolchain_cache }}\n"
-           + "      package-cache-path: ${{ matrix.package_cache_path }}\n"
-           + "      package-cache-hash-files: ${{ matrix.package_cache_hash_files }}\n")
-        + ("" if minimal else
-            "  coverage:\n"
+        + (
+            ""
+            if minimal
+            else render_fbuild_bin_job("verify", gate, verified_ref)
+            + "  boards:\n"
+            + gate
+            + "    needs: [verify, fbuild_bin]\n"
+            + "    name: ${{ matrix.workflow_name }}\n"
+            + "    strategy:\n"
+            + "      fail-fast: false\n"
+            + "      matrix:\n"
+            + "        include:\n"
+            + entries
+            + "    uses: ./.github/workflows/template_build.yml\n"
+            + "    secrets: inherit\n"
+            + "    with:\n"
+            + "      workflow-name: ${{ matrix.workflow_name }}\n"
+            + "      test-dir: ${{ matrix.test_dir }}\n"
+            + "      env-name: ${{ matrix.env_name }}\n"
+            + "      firmware-ext: ${{ matrix.firmware_ext }}\n"
+            + f"      checkout_ref: {verified_ref}\n"
+            + f"      fbuild-artifact: {FBUILD_BIN_ARTIFACT}\n"
+            + "      toolchain-cache: ${{ matrix.toolchain_cache }}\n"
+            + "      package-cache-path: ${{ matrix.package_cache_path }}\n"
+            + "      package-cache-hash-files: ${{ matrix.package_cache_hash_files }}\n"
+        )
+        + (
+            ""
+            if minimal
+            else "  coverage:\n"
             + ("    name: Full coverage\n" if full else "    name: ci-test coverage\n")
             + "    if: always()\n"
-            + ("    needs: [verify, boards, linux, windows, macos, dylint, acceptance, bench, qemu, fmt, validate_boards, crate_gate]\n" if full else "    needs: [verify, boards, linux]\n")
+            + (
+                "    needs: [verify, boards, linux, windows, macos, dylint, acceptance, bench, qemu, fmt, validate_boards, crate_gate]\n"
+                if full
+                else "    needs: [verify, boards, linux]\n"
+            )
             + "    runs-on: ubuntu-latest\n"
             + "    outputs:\n"
             + "      complete: ${{ steps.complete.outputs.complete }}\n"
@@ -898,68 +951,77 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + "          VERIFY: ${{ needs.verify.result }}\n"
             + "          BOARDS: ${{ needs.boards.result }}\n"
             + "          LINUX: ${{ needs.linux.result }}\n"
-            + ("          WINDOWS: ${{ needs.windows.result }}\n"
-               "          MACOS: ${{ needs.macos.result }}\n"
-               "          DYLINT: ${{ needs.dylint.result }}\n"
-               "          ACCEPTANCE: ${{ needs.acceptance.result }}\n"
-               "          BENCH: ${{ needs.bench.result }}\n"
-               "          QEMU: ${{ needs.qemu.result }}\n"
-               "          FMT: ${{ needs.fmt.result }}\n"
-               "          VALIDATE_BOARDS: ${{ needs.validate_boards.result }}\n"
-               "          CRATE_GATE: ${{ needs.crate_gate.result }}\n" if full else "")
+            + (
+                "          WINDOWS: ${{ needs.windows.result }}\n"
+                "          MACOS: ${{ needs.macos.result }}\n"
+                "          DYLINT: ${{ needs.dylint.result }}\n"
+                "          ACCEPTANCE: ${{ needs.acceptance.result }}\n"
+                "          BENCH: ${{ needs.bench.result }}\n"
+                "          QEMU: ${{ needs.qemu.result }}\n"
+                "          FMT: ${{ needs.fmt.result }}\n"
+                "          VALIDATE_BOARDS: ${{ needs.validate_boards.result }}\n"
+                "          CRATE_GATE: ${{ needs.crate_gate.result }}\n"
+                if full
+                else ""
+            )
             + "        run: |\n"
-            + "          if [ \"$EVENT_NAME\" = pull_request ] && [ \"$LABEL_PRESENT\" != true ]; then\n"
+            + '          if [ "$EVENT_NAME" = pull_request ] && [ "$LABEL_PRESENT" != true ]; then\n'
             + "            echo 'complete=false' >> \"$GITHUB_OUTPUT\"\n"
             + "            echo 'Optional tier is not selected on this PR; coverage is incomplete' >&2\n"
             + "            exit 1\n"
             + "          fi\n"
-            + ("          for result in \"$VERIFY\" \"$BOARDS\" \"$LINUX\" \"$WINDOWS\" \"$MACOS\" \"$DYLINT\" \"$ACCEPTANCE\" \"$BENCH\" \"$QEMU\" \"$FMT\" \"$VALIDATE_BOARDS\" \"$CRATE_GATE\"; do\n" if full else "          for result in \"$VERIFY\" \"$BOARDS\" \"$LINUX\"; do\n")
-            + "            if [ \"$result\" != success ]; then\n"
-            + "              echo \"coverage incomplete: $result\" >&2\n"
+            + (
+                '          for result in "$VERIFY" "$BOARDS" "$LINUX" "$WINDOWS" "$MACOS" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$FMT" "$VALIDATE_BOARDS" "$CRATE_GATE"; do\n'
+                if full
+                else '          for result in "$VERIFY" "$BOARDS" "$LINUX"; do\n'
+            )
+            + '            if [ "$result" != success ]; then\n'
+            + '              echo "coverage incomplete: $result" >&2\n'
             + "              exit 1\n"
             + "            fi\n"
             + "          done\n"
             + "          echo 'complete=true' >> \"$GITHUB_OUTPUT\"\n"
         )
         + (render_pr_boards() + render_reuse_decision() if minimal else "")
-        + ("  test:\n"
-           "    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')\n"
-           "    uses: ./.github/workflows/ci-test.yml\n"
-           "    with:\n"
-           "      candidate_sha: ${{ github.event.pull_request.head.sha }}\n"
-           "  full:\n"
-           "    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-full')\n"
-           "    uses: ./.github/workflows/ci-full.yml\n"
-           "    with:\n"
-           "      candidate_sha: ${{ github.event.pull_request.head.sha }}\n"
-           "  selected-coverage:\n"
-           "    name: CI selected coverage\n"
-           "    if: always()\n"
-           "    needs: [linux, test, full, pr_boards]\n"
-           "    runs-on: ubuntu-latest\n"
-           "    steps:\n"
-           "      - env:\n"
-           "          LINUX: ${{ needs.linux.result }}\n"
-           "          TEST_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-test') }}\n"
-           "          TEST_RESULT: ${{ needs.test.result }}\n"
-           "          FULL_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}\n"
-           "          FULL_RESULT: ${{ needs.full.result }}\n"
-           "          FULL_COVERAGE: ${{ needs.full.outputs.coverage }}\n"
-           "          PR_BOARDS: ${{ needs.pr_boards.result }}\n"
-           "        run: |\n"
-           "          if [ \"$FULL_SELECTED\" = true ]; then\n"
-           "            test \"$FULL_RESULT\" = success\n"
-           "            test \"$FULL_COVERAGE\" = true\n"
-           "          elif [ \"$TEST_SELECTED\" = true ]; then\n"
-           "            test \"$TEST_RESULT\" = success\n"
-           "          else\n"
-           "            test \"$LINUX\" = success\n"
-           "            # Path-selected boards: skipped when the PR touches none.\n"
-           "            case \"$PR_BOARDS\" in success|skipped) ;; *) exit 1 ;; esac\n"
-           "          fi\n"
-           + render_ci_summary()
-           + render_queue_cache_janitor()
-           if minimal else "")
+        + (
+            "  test:\n"
+            "    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')\n"
+            "    uses: ./.github/workflows/ci-test.yml\n"
+            "    with:\n"
+            "      candidate_sha: ${{ github.event.pull_request.head.sha }}\n"
+            "  full:\n"
+            "    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-full')\n"
+            "    uses: ./.github/workflows/ci-full.yml\n"
+            "    with:\n"
+            "      candidate_sha: ${{ github.event.pull_request.head.sha }}\n"
+            "  selected-coverage:\n"
+            "    name: CI selected coverage\n"
+            "    if: always()\n"
+            "    needs: [linux, test, full, pr_boards]\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - env:\n"
+            "          LINUX: ${{ needs.linux.result }}\n"
+            "          TEST_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-test') }}\n"
+            "          TEST_RESULT: ${{ needs.test.result }}\n"
+            "          FULL_SELECTED: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}\n"
+            "          FULL_RESULT: ${{ needs.full.result }}\n"
+            "          FULL_COVERAGE: ${{ needs.full.outputs.coverage }}\n"
+            "          PR_BOARDS: ${{ needs.pr_boards.result }}\n"
+            "        run: |\n"
+            '          if [ "$FULL_SELECTED" = true ]; then\n'
+            '            test "$FULL_RESULT" = success\n'
+            '            test "$FULL_COVERAGE" = true\n'
+            '          elif [ "$TEST_SELECTED" = true ]; then\n'
+            '            test "$TEST_RESULT" = success\n'
+            "          else\n"
+            '            test "$LINUX" = success\n'
+            "            # Path-selected boards: skipped when the PR touches none.\n"
+            '            case "$PR_BOARDS" in success|skipped) ;; *) exit 1 ;; esac\n'
+            "          fi\n" + render_ci_summary() + render_queue_cache_janitor()
+            if minimal
+            else ""
+        )
     )
 
 
@@ -1068,18 +1130,18 @@ def render_nightly(boards: list[dict]) -> str:
         "          EVENT: ${{ github.event_name }}\n"
         "          BEFORE: ${{ github.event.before }}\n"
         "        run: |\n"
-        "          if [ \"$EVENT\" = push ]; then\n"
-        "            args=(--base \"$BEFORE\" --head \"$GITHUB_SHA\")\n"
-        "          elif [ \"$EVENT\" = schedule ] && [ -z \"$(git log --since='24 hours ago' --oneline HEAD)\" ]; then\n"
+        '          if [ "$EVENT" = push ]; then\n'
+        '            args=(--base "$BEFORE" --head "$GITHUB_SHA")\n'
+        '          elif [ "$EVENT" = schedule ] && [ -z "$(git log --since=\'24 hours ago\' --oneline HEAD)" ]; then\n'
         "            echo 'No commits in the last 24h -- nothing to dispatch'\n"
         "            echo 'workflows=[]' >> \"$GITHUB_OUTPUT\"\n"
         "            exit 0\n"
         "          else\n"
         "            args=(--all)\n"
         "          fi\n"
-        "          workflows=$(cd ci && uv run --no-project python select_boards.py \"${args[@]}\")\n"
-        "          echo \"selected: $workflows\"\n"
-        "          echo \"workflows=$workflows\" >> \"$GITHUB_OUTPUT\"\n"
+        '          workflows=$(cd ci && uv run --no-project python select_boards.py "${args[@]}")\n'
+        '          echo "selected: $workflows"\n'
+        '          echo "workflows=$workflows" >> "$GITHUB_OUTPUT"\n'
         "\n"
     )
     dispatch = (
@@ -1099,25 +1161,33 @@ def render_nightly(boards: list[dict]) -> str:
         # later board's badge: keep going, then fail once at the end.
         "          failed=()\n"
         "          for wf in $(echo \"$WORKFLOWS\" | jq -r '.[]'); do\n"
-        "            if gh workflow run \"$wf\" --ref \"$GITHUB_REF_NAME\" \\\n"
-        "              -f fbuild-run-id=\"$GITHUB_RUN_ID\" -f checkout_ref=\"$GITHUB_SHA\"; then\n"
-        "              echo \"dispatched $wf\"\n"
+        '            if gh workflow run "$wf" --ref "$GITHUB_REF_NAME" \\\n'
+        '              -f fbuild-run-id="$GITHUB_RUN_ID" -f checkout_ref="$GITHUB_SHA"; then\n'
+        '              echo "dispatched $wf"\n'
         "            else\n"
-        "              echo \"::error::failed to dispatch $wf\"\n"
-        "              failed+=(\"$wf\")\n"
+        '              echo "::error::failed to dispatch $wf"\n'
+        '              failed+=("$wf")\n'
         "            fi\n"
         "          done\n"
-        "          if [ \"${#failed[@]}\" -gt 0 ]; then\n"
-        "            echo \"failed to dispatch: ${failed[*]}\" >&2\n"
+        '          if [ "${#failed[@]}" -gt 0 ]; then\n'
+        '            echo "failed to dispatch: ${failed[*]}" >&2\n'
         "            exit 1\n"
         "          fi\n"
     )
-    return header + render_fbuild_bin_job(
-        "plan", "    if: needs.plan.outputs.workflows != '[]'\n", "${{ github.sha }}"
-    ) + dispatch
+    return (
+        header
+        + render_fbuild_bin_job(
+            "plan",
+            "    if: needs.plan.outputs.workflows != '[]'\n",
+            "${{ github.sha }}",
+        )
+        + dispatch
+    )
 
 
-def write_if_changed(path: Path, new_text: str, check: bool, drift: list[Path], updated: list[Path]) -> None:
+def write_if_changed(
+    path: Path, new_text: str, check: bool, drift: list[Path], updated: list[Path]
+) -> None:
     if path.exists():
         old = path.read_text(encoding="utf-8")
     else:
@@ -1133,7 +1203,11 @@ def write_if_changed(path: Path, new_text: str, check: bool, drift: list[Path], 
 
 def main() -> int:  # noqa: C901
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--check", action="store_true", help="exit 1 if committed workflows drift from the SOT")
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="exit 1 if committed workflows drift from the SOT",
+    )
     args = ap.parse_args()
 
     sot = load_sot()
@@ -1177,15 +1251,27 @@ def main() -> int:  # noqa: C901
         write_if_changed(path, new, args.check, drift, updated)
 
     write_if_changed(NIGHTLY_PATH, render_nightly(boards), args.check, drift, updated)
-    write_if_changed(MINIMAL_PATH, render_ci(boards, "minimal", families), args.check, drift, updated)
-    write_if_changed(TEST_PATH, render_ci(boards, "test", families), args.check, drift, updated)
-    write_if_changed(FULL_PATH, render_ci(boards, "full", families), args.check, drift, updated)
+    write_if_changed(
+        MINIMAL_PATH, render_ci(boards, "minimal", families), args.check, drift, updated
+    )
+    write_if_changed(
+        TEST_PATH, render_ci(boards, "test", families), args.check, drift, updated
+    )
+    write_if_changed(
+        FULL_PATH, render_ci(boards, "full", families), args.check, drift, updated
+    )
 
     if args.check and drift:
-        print("Drift detected -- the following workflows are out of sync with the SOT:", file=sys.stderr)
+        print(
+            "Drift detected -- the following workflows are out of sync with the SOT:",
+            file=sys.stderr,
+        )
         for p in drift:
             print(f"  - {p.relative_to(REPO)}", file=sys.stderr)
-        print("\nRun `uv run python ci/render_workflows.py` to regenerate, then commit.", file=sys.stderr)
+        print(
+            "\nRun `uv run python ci/render_workflows.py` to regenerate, then commit.",
+            file=sys.stderr,
+        )
         return 1
 
     if not args.check:

@@ -152,7 +152,9 @@ def canonicalize_mirror_base(base_url: str) -> str:
             f"mirror base_url {base_url!r} must not include credentials, query, or fragment"
         )
     if parsed.port is not None and parsed.port != 443:
-        raise ValueError(f"mirror base_url {base_url!r} uses disallowed port {parsed.port}")
+        raise ValueError(
+            f"mirror base_url {base_url!r} uses disallowed port {parsed.port}"
+        )
     host = (parsed.hostname or "").lower()
     if not host or not is_allowlisted_mirror_host(host):
         raise ValueError(
@@ -400,9 +402,8 @@ def _resolve_r2_fields(
         env_region = ""
     resolved_region = region or env_map.get("R2_REGION") or env_region or "auto"
     account_id = env_map.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    default_endpoint = (
-        env_map.get("R2_ENDPOINT", "").strip()
-        or (f"https://{account_id}.r2.cloudflarestorage.com" if account_id else "")
+    default_endpoint = env_map.get("R2_ENDPOINT", "").strip() or (
+        f"https://{account_id}.r2.cloudflarestorage.com" if account_id else ""
     )
     resolved_endpoint = (
         endpoint_url or env_map.get("FBUILD_MIRROR_ENDPOINT") or default_endpoint
@@ -418,7 +419,14 @@ def _resolve_r2_fields(
         or env_map.get("R2_PUBLIC_BASE")
         or R2_PUBLIC_BASE
     ).rstrip("/")
-    return ("r2", resolved_bucket, resolved_region, resolved_endpoint, None, resolved_public)
+    return (
+        "r2",
+        resolved_bucket,
+        resolved_region,
+        resolved_endpoint,
+        None,
+        resolved_public,
+    )
 
 
 def _resolve_preset_fields(
@@ -432,8 +440,12 @@ def _resolve_preset_fields(
     if backend_name in ("r2", "cloudflare-r2", "cloudflare"):
         return _resolve_r2_fields(env_map, bucket, region, endpoint_url, public_base)
     if backend_name in ("do-spaces", "spaces", "digitalocean"):
-        resolved_bucket = bucket or env_map.get("FBUILD_MIRROR_BUCKET") or DEFAULT_BUCKET
-        resolved_region = region or env_map.get("FBUILD_MIRROR_REGION") or DO_SPACES_REGION
+        resolved_bucket = (
+            bucket or env_map.get("FBUILD_MIRROR_BUCKET") or DEFAULT_BUCKET
+        )
+        resolved_region = (
+            region or env_map.get("FBUILD_MIRROR_REGION") or DO_SPACES_REGION
+        )
         resolved_endpoint = (
             endpoint_url
             or env_map.get("FBUILD_MIRROR_ENDPOINT")
@@ -444,7 +456,14 @@ def _resolve_preset_fields(
             or env_map.get("FBUILD_MIRROR_PUBLIC_BASE")
             or f"https://{resolved_bucket}.{resolved_region}.digitaloceanspaces.com"
         ).rstrip("/")
-        return ("do-spaces", resolved_bucket, resolved_region, resolved_endpoint, "public-read", resolved_public)
+        return (
+            "do-spaces",
+            resolved_bucket,
+            resolved_region,
+            resolved_endpoint,
+            "public-read",
+            resolved_public,
+        )
     resolved_bucket = bucket or env_map.get("FBUILD_MIRROR_BUCKET") or DEFAULT_BUCKET
     resolved_region = region or env_map.get("FBUILD_MIRROR_REGION") or "us-east-1"
     resolved_endpoint = endpoint_url or env_map.get("FBUILD_MIRROR_ENDPOINT") or ""
@@ -457,7 +476,14 @@ def _resolve_preset_fields(
         or env_map.get("FBUILD_MIRROR_PUBLIC_BASE")
         or f"{resolved_endpoint.rstrip('/')}/{resolved_bucket}"
     ).rstrip("/")
-    return (backend_name, resolved_bucket, resolved_region, resolved_endpoint, None, resolved_public)
+    return (
+        backend_name,
+        resolved_bucket,
+        resolved_region,
+        resolved_endpoint,
+        None,
+        resolved_public,
+    )
 
 
 def resolve_backend(
@@ -475,8 +501,8 @@ def resolve_backend(
     """Resolve an :class:`ArtifactBackend` from explicit args, creds file, env, and presets."""
     env_map = _merge_backend_env(env, credentials_path)
     backend_name = (
-        name or env_map.get("FBUILD_ARTIFACT_BACKEND") or "r2"
-    ).strip().lower()
+        (name or env_map.get("FBUILD_ARTIFACT_BACKEND") or "r2").strip().lower()
+    )
     (
         canonical_name,
         resolved_bucket,

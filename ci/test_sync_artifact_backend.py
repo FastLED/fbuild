@@ -44,7 +44,9 @@ class SyncArtifactBackendTests(unittest.TestCase):
         self.assertEqual(report.size_mismatches, (("b", 20, 25),))
 
     def test_compare_inventories_complete_when_all_src_keys_match(self) -> None:
-        report = sync.compare_inventories({"a": 10, "b": 20}, {"a": 10, "b": 20, "extra": 5})
+        report = sync.compare_inventories(
+            {"a": 10, "b": 20}, {"a": 10, "b": 20, "extra": 5}
+        )
         self.assertTrue(report.is_complete)
         self.assertEqual(report.src_bytes, 30)
         self.assertEqual(report.dst_bytes, 35)
@@ -83,7 +85,9 @@ class SyncArtifactBackendTests(unittest.TestCase):
             ab.NO_STORE_CACHE_CONTROL,
         )
 
-    def test_slurper_source_endpoint_uses_virtual_hosted_host_for_do_spaces(self) -> None:
+    def test_slurper_source_endpoint_uses_virtual_hosted_host_for_do_spaces(
+        self,
+    ) -> None:
         spaces = ab.resolve_backend("do-spaces", env={})
         self.assertEqual(
             sync.slurper_source_endpoint(spaces),
@@ -99,7 +103,15 @@ class SyncArtifactBackendTests(unittest.TestCase):
                         "$schema": "https://zackees.github.io/manifest.json/v1/manifest.schema.json",
                         "kind": "Index",
                         "schema_version": 1,
-                        "tools": {"fastled": {"descriptor": {"url": "shards/x.json", "sha256": "0" * 64, "size_bytes": 2}}},
+                        "tools": {
+                            "fastled": {
+                                "descriptor": {
+                                    "url": "shards/x.json",
+                                    "sha256": "0" * 64,
+                                    "size_bytes": 2,
+                                }
+                            }
+                        },
                     }
                 )
             )
@@ -135,7 +147,9 @@ class SyncArtifactBackendTests(unittest.TestCase):
         thread.start()
         try:
             base = f"http://127.0.0.1:{server.server_port}"
-            verified = sync.verify_public_object(base, "v1/a.tar.zst", len(payload), sha)
+            verified = sync.verify_public_object(
+                base, "v1/a.tar.zst", len(payload), sha
+            )
             self.assertEqual(verified["sha256"], sha)
             with self.assertRaises(RuntimeError):
                 sync.verify_public_object(base, "v1/a.tar.zst", len(payload), "0" * 64)
@@ -143,15 +157,21 @@ class SyncArtifactBackendTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_raw_key_from_bucket_url_unquotes_percent25_without_double_encoding(self) -> None:
+    def test_raw_key_from_bucket_url_unquotes_percent25_without_double_encoding(
+        self,
+    ) -> None:
         url = (
             "https://fbuild.sfo3.digitaloceanspaces.com/"
             "gpstartechnologies/library/GPStar%2520Audio/1.0.0/a.tar.gz"
         )
         raw_key = sync._raw_key_from_bucket_url(url)
-        self.assertEqual(raw_key, "gpstartechnologies/library/GPStar%20Audio/1.0.0/a.tar.gz")
+        self.assertEqual(
+            raw_key, "gpstartechnologies/library/GPStar%20Audio/1.0.0/a.tar.gz"
+        )
 
-    def test_slurper_source_endpoint_uses_bucket_and_region_not_cdn_public_base(self) -> None:
+    def test_slurper_source_endpoint_uses_bucket_and_region_not_cdn_public_base(
+        self,
+    ) -> None:
         spaces = ab.resolve_backend(
             "do-spaces",
             bucket="fbuild",
@@ -164,7 +184,9 @@ class SyncArtifactBackendTests(unittest.TestCase):
             "https://fbuild.sfo3.digitaloceanspaces.com",
         )
 
-    def test_update_manifest_mirrors_rejects_disallowed_hosts_and_preserves_extra_keys(self) -> None:
+    def test_update_manifest_mirrors_rejects_disallowed_hosts_and_preserves_extra_keys(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "manifest.json"
             manifest.write_text(
@@ -180,7 +202,8 @@ class SyncArtifactBackendTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 sync.update_manifest_mirrors(
-                    manifest, [{"id": "bad", "base_url": "https://evil.example", "weight": 100}]
+                    manifest,
+                    [{"id": "bad", "base_url": "https://evil.example", "weight": 100}],
                 )
             sync.update_manifest_mirrors(
                 manifest, [{"id": "r2", "base_url": ab.R2_PUBLIC_BASE, "weight": 100}]

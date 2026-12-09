@@ -49,7 +49,9 @@ def write_json(path: Path, doc: dict) -> Path:
     return path
 
 
-def write_board(boards_dir: Path, board_id: str, platform: str | None, **sections: object) -> Path:
+def write_board(
+    boards_dir: Path, board_id: str, platform: str | None, **sections: object
+) -> Path:
     doc: dict[str, object] = {"id": board_id}
     if platform is not None:
         doc["platform"] = platform
@@ -57,14 +59,26 @@ def write_board(boards_dir: Path, board_id: str, platform: str | None, **section
     return write_json(boards_dir / f"{board_id}.json", doc)
 
 
-def write_pio_board(pio_dir: Path, platform: str, board_id: str, **sections: object) -> Path:
+def write_pio_board(
+    pio_dir: Path, platform: str, board_id: str, **sections: object
+) -> Path:
     doc: dict[str, object] = {"id": board_id}
     doc.update(sections)
     return write_json(pio_dir / platform / "boards" / f"{board_id}.json", doc)
 
 
-PIO_BUILD = {"core": "esp32", "variant": "esp32", "f_cpu": "240000000L", "extra_flags": ["-DFOO", "-DBAR"]}
-OUR_BUILD = {"core": "esp32", "variant": "esp32", "f_cpu": "240000000L", "extra_flags": "-DFOO -DBAR"}
+PIO_BUILD = {
+    "core": "esp32",
+    "variant": "esp32",
+    "f_cpu": "240000000L",
+    "extra_flags": ["-DFOO", "-DBAR"],
+}
+OUR_BUILD = {
+    "core": "esp32",
+    "variant": "esp32",
+    "f_cpu": "240000000L",
+    "extra_flags": "-DFOO -DBAR",
+}
 
 
 class Tree:
@@ -106,32 +120,56 @@ class ExtractTests(unittest.TestCase):
         extracted = vb.extract_build({**PIO_BUILD, "unknown_key": "drop-me"})
         self.assertEqual(
             extracted,
-            {"core": "esp32", "variant": "esp32", "f_cpu": "240000000L", "extra_flags": "-DFOO -DBAR"},
+            {
+                "core": "esp32",
+                "variant": "esp32",
+                "f_cpu": "240000000L",
+                "extra_flags": "-DFOO -DBAR",
+            },
         )
 
     def test_extract_build_normalizes_list_extra_flags(self) -> None:
-        self.assertEqual(vb.extract_build({"extra_flags": ["-DA", "-DB"]})["extra_flags"], "-DA -DB")
+        self.assertEqual(
+            vb.extract_build({"extra_flags": ["-DA", "-DB"]})["extra_flags"], "-DA -DB"
+        )
 
     def test_extract_build_keeps_arduino_subfields(self) -> None:
-        extracted = vb.extract_build({"arduino": {"ldscript": "x.ld", "partitions": "p.csv", "vendor": "no"}})
-        self.assertEqual(extracted["arduino"], {"ldscript": "x.ld", "partitions": "p.csv"})
+        extracted = vb.extract_build(
+            {"arduino": {"ldscript": "x.ld", "partitions": "p.csv", "vendor": "no"}}
+        )
+        self.assertEqual(
+            extracted["arduino"], {"ldscript": "x.ld", "partitions": "p.csv"}
+        )
 
     def test_extract_build_injects_megatinycore_defines_once(self) -> None:
         first = vb.extract_build({"core": "megatinycore", "extra_flags": "-DFOO"})
-        self.assertEqual(first["extra_flags"], " ".join(["-DFOO", *vb.MEGATINYCORE_EXTRA_FLAGS]))
+        self.assertEqual(
+            first["extra_flags"], " ".join(["-DFOO", *vb.MEGATINYCORE_EXTRA_FLAGS])
+        )
         # A board that already carries one of the framework defines must not
         # get a duplicate copy spliced in.
-        preloaded = vb.extract_build({"core": "megatinycore", "extra_flags": vb.MEGATINYCORE_EXTRA_FLAGS[0]})
-        self.assertEqual(preloaded["extra_flags"].split().count(vb.MEGATINYCORE_EXTRA_FLAGS[0]), 1)
+        preloaded = vb.extract_build(
+            {"core": "megatinycore", "extra_flags": vb.MEGATINYCORE_EXTRA_FLAGS[0]}
+        )
+        self.assertEqual(
+            preloaded["extra_flags"].split().count(vb.MEGATINYCORE_EXTRA_FLAGS[0]), 1
+        )
 
     def test_extract_upload_keeps_only_upload_fields(self) -> None:
-        extracted = vb.extract_upload({"protocol": "esptool", "speed": 460800, "not_ours": 1})
+        extracted = vb.extract_upload(
+            {"protocol": "esptool", "speed": 460800, "not_ours": 1}
+        )
         self.assertEqual(extracted, {"protocol": "esptool", "speed": 460800})
 
     def test_extract_build_joins_separated_defines(self) -> None:
         # FastLED/fbuild#2038: upstream pico.json writes `-D ARDUINO_...`.
-        extracted = vb.extract_build({"extra_flags": "-D ARDUINO_RASPBERRY_PI_PICO -DARDUINO_ARCH_RP2040"})
-        self.assertEqual(extracted["extra_flags"], "-DARDUINO_RASPBERRY_PI_PICO -DARDUINO_ARCH_RP2040")
+        extracted = vb.extract_build(
+            {"extra_flags": "-D ARDUINO_RASPBERRY_PI_PICO -DARDUINO_ARCH_RP2040"}
+        )
+        self.assertEqual(
+            extracted["extra_flags"],
+            "-DARDUINO_RASPBERRY_PI_PICO -DARDUINO_ARCH_RP2040",
+        )
         self.assertEqual(vb.join_separated_defines("-DA -D"), ["-DA", "-D"])
 
     def test_normalize_extra_flags_handles_non_string(self) -> None:
@@ -171,7 +209,9 @@ class FindPioBoardTests(unittest.TestCase):
             pio = Path(tmp)
             write_pio_board(pio, "espressif32", "other", build=PIO_BUILD)
             self.assertIsNone(vb.find_pio_board("esp32dev", "espressif32", pio))
-            self.assertIsNone(vb.find_pio_board("esp32dev", "nope", Path(tmp) / "absent"))
+            self.assertIsNone(
+                vb.find_pio_board("esp32dev", "nope", Path(tmp) / "absent")
+            )
 
 
 # --- per-board validation ---------------------------------------------------
@@ -183,17 +223,42 @@ class ValidateBoardTests(unittest.TestCase):
         self.addCleanup(self.tree.close)
 
     def _board(self, **our: object) -> Path:
-        write_pio_board(self.tree.pio, "espressif32", "esp32dev", build=PIO_BUILD, upload={"protocol": "esptool"})
-        return write_board(self.tree.boards, "esp32dev", "espressif32", build=OUR_BUILD, upload={"protocol": "esptool"}, **our)
+        write_pio_board(
+            self.tree.pio,
+            "espressif32",
+            "esp32dev",
+            build=PIO_BUILD,
+            upload={"protocol": "esptool"},
+        )
+        return write_board(
+            self.tree.boards,
+            "esp32dev",
+            "espressif32",
+            build=OUR_BUILD,
+            upload={"protocol": "esptool"},
+            **our,
+        )
 
     def test_matching_board(self) -> None:
-        self.assertEqual(vb.validate_board(self._board(), self.tree.pio).status, vb.MATCH)
+        self.assertEqual(
+            vb.validate_board(self._board(), self.tree.pio).status, vb.MATCH
+        )
 
     def test_drifting_board_reports_the_field(self) -> None:
         board = write_board(
-            self.tree.boards, "esp32dev", "espressif32", build={**OUR_BUILD, "f_cpu": "80000000L"}, upload={"protocol": "esptool"}
+            self.tree.boards,
+            "esp32dev",
+            "espressif32",
+            build={**OUR_BUILD, "f_cpu": "80000000L"},
+            upload={"protocol": "esptool"},
         )
-        write_pio_board(self.tree.pio, "espressif32", "esp32dev", build=PIO_BUILD, upload={"protocol": "esptool"})
+        write_pio_board(
+            self.tree.pio,
+            "espressif32",
+            "esp32dev",
+            build=PIO_BUILD,
+            upload={"protocol": "esptool"},
+        )
         outcome = vb.validate_board(board, self.tree.pio)
         self.assertEqual(outcome.status, vb.DRIFT)
         self.assertIn("build.f_cpu", "\n".join(outcome.diffs))
@@ -206,7 +271,13 @@ class ValidateBoardTests(unittest.TestCase):
             build={**OUR_BUILD, "cmsis_dsp_lib": "arm_cortexM4lf_math"},
             upload={"protocol": "esptool"},
         )
-        write_pio_board(self.tree.pio, "espressif32", "esp32dev", build=PIO_BUILD, upload={"protocol": "esptool"})
+        write_pio_board(
+            self.tree.pio,
+            "espressif32",
+            "esp32dev",
+            build=PIO_BUILD,
+            upload={"protocol": "esptool"},
+        )
         self.assertEqual(vb.validate_board(board, self.tree.pio).status, vb.MATCH)
 
     def test_field_ahead_of_pin_is_skipped_only_while_upstream_lacks_it(self) -> None:
@@ -219,11 +290,21 @@ class ValidateBoardTests(unittest.TestCase):
             build={**our, "variant": "XIAO_ESP32C6"},
             upload={"protocol": "esptool"},
         )
-        write_pio_board(self.tree.pio, "espressif32", "seeed_xiao_esp32c6", build=pio_build, upload={"protocol": "esptool"})
+        write_pio_board(
+            self.tree.pio,
+            "espressif32",
+            "seeed_xiao_esp32c6",
+            build=pio_build,
+            upload={"protocol": "esptool"},
+        )
         self.assertEqual(vb.validate_board(board, self.tree.pio).status, vb.MATCH)
         # Once the pin carries the field, a mismatch is drift again.
         write_pio_board(
-            self.tree.pio, "espressif32", "seeed_xiao_esp32c6", build={**pio_build, "variant": "esp32c6"}, upload={"protocol": "esptool"}
+            self.tree.pio,
+            "espressif32",
+            "seeed_xiao_esp32c6",
+            build={**pio_build, "variant": "esp32c6"},
+            upload={"protocol": "esptool"},
         )
         outcome = vb.validate_board(board, self.tree.pio)
         self.assertEqual(outcome.status, vb.DRIFT)
@@ -231,8 +312,20 @@ class ValidateBoardTests(unittest.TestCase):
 
     def test_field_ahead_of_pin_is_per_board(self) -> None:
         pio_build = {k: v for k, v in PIO_BUILD.items() if k != "variant"}
-        board = write_board(self.tree.boards, "esp32dev", "espressif32", build=OUR_BUILD, upload={"protocol": "esptool"})
-        write_pio_board(self.tree.pio, "espressif32", "esp32dev", build=pio_build, upload={"protocol": "esptool"})
+        board = write_board(
+            self.tree.boards,
+            "esp32dev",
+            "espressif32",
+            build=OUR_BUILD,
+            upload={"protocol": "esptool"},
+        )
+        write_pio_board(
+            self.tree.pio,
+            "espressif32",
+            "esp32dev",
+            build=pio_build,
+            upload={"protocol": "esptool"},
+        )
         self.assertEqual(vb.validate_board(board, self.tree.pio).status, vb.DRIFT)
 
     def test_upstream_without_a_build_section_still_reports_our_fields(self) -> None:
@@ -240,20 +333,26 @@ class ValidateBoardTests(unittest.TestCase):
         # with no comparable build fields a silent match, so our asset could
         # carry anything there.
         board = self._board()
-        write_pio_board(self.tree.pio, "espressif32", "esp32dev", upload={"protocol": "esptool"})
+        write_pio_board(
+            self.tree.pio, "espressif32", "esp32dev", upload={"protocol": "esptool"}
+        )
         outcome = vb.validate_board(board, self.tree.pio)
         self.assertEqual(outcome.status, vb.DRIFT)
         self.assertIn("+ build.core", "\n".join(outcome.diffs))
 
     def test_upstream_with_empty_upload_section_reports_our_fields(self) -> None:
         board = self._board()
-        write_pio_board(self.tree.pio, "espressif32", "esp32dev", build=PIO_BUILD, upload={})
+        write_pio_board(
+            self.tree.pio, "espressif32", "esp32dev", build=PIO_BUILD, upload={}
+        )
         outcome = vb.validate_board(board, self.tree.pio)
         self.assertEqual(outcome.status, vb.DRIFT)
         self.assertIn("+ upload.protocol", "\n".join(outcome.diffs))
 
     def test_board_without_upstream_json_is_unmatched_not_matched(self) -> None:
-        board = write_board(self.tree.boards, "esp32-c5-devkitc-1", "espressif32", build=OUR_BUILD)
+        board = write_board(
+            self.tree.boards, "esp32-c5-devkitc-1", "espressif32", build=OUR_BUILD
+        )
         (self.tree.pio / "espressif32" / "boards").mkdir(parents=True, exist_ok=True)
         self.assertEqual(vb.validate_board(board, self.tree.pio).status, vb.UNMATCHED)
 
@@ -270,9 +369,23 @@ class MainTests(unittest.TestCase):
         self.tree = Tree()
         self.addCleanup(self.tree.close)
 
-    def _clean_pair(self, platform: str = "espressif32", board_id: str = "esp32dev") -> None:
-        write_pio_board(self.tree.pio, platform, board_id, build=PIO_BUILD, upload={"protocol": "esptool"})
-        write_board(self.tree.boards, board_id, platform, build=OUR_BUILD, upload={"protocol": "esptool"})
+    def _clean_pair(
+        self, platform: str = "espressif32", board_id: str = "esp32dev"
+    ) -> None:
+        write_pio_board(
+            self.tree.pio,
+            platform,
+            board_id,
+            build=PIO_BUILD,
+            upload={"protocol": "esptool"},
+        )
+        write_board(
+            self.tree.boards,
+            board_id,
+            platform,
+            build=OUR_BUILD,
+            upload={"protocol": "esptool"},
+        )
 
     def test_clean_board_exits_zero(self) -> None:
         self._clean_pair()
@@ -283,7 +396,12 @@ class MainTests(unittest.TestCase):
 
     def test_drift_exits_one_and_names_the_field(self) -> None:
         write_pio_board(self.tree.pio, "espressif32", "esp32dev", build=PIO_BUILD)
-        write_board(self.tree.boards, "esp32dev", "espressif32", build={**OUR_BUILD, "f_cpu": "1L"})
+        write_board(
+            self.tree.boards,
+            "esp32dev",
+            "espressif32",
+            build={**OUR_BUILD, "f_cpu": "1L"},
+        )
         rc, out, _err = self.tree.run()
         self.assertEqual(rc, 1)
         self.assertIn("have drifted from PlatformIO definitions", out)
@@ -316,8 +434,13 @@ class MainTests(unittest.TestCase):
 
     def test_baselined_unmatched_board_is_reported_and_passes(self) -> None:
         self._clean_pair()
-        write_board(self.tree.boards, "esp32-c5-devkitc-1", "espressif32", build=OUR_BUILD)
-        write_json(self.tree.playform, {"schema": 1, "boards": {"espressif32": ["esp32-c5-devkitc-1"]}})
+        write_board(
+            self.tree.boards, "esp32-c5-devkitc-1", "espressif32", build=OUR_BUILD
+        )
+        write_json(
+            self.tree.playform,
+            {"schema": 1, "boards": {"espressif32": ["esp32-c5-devkitc-1"]}},
+        )
         rc, out, _err = self.tree.run()
         self.assertEqual(rc, 0)
         self.assertIn("1 known-unmatched", out)
@@ -326,14 +449,21 @@ class MainTests(unittest.TestCase):
 
     def test_baseline_for_another_platform_does_not_cover_it(self) -> None:
         self._clean_pair()
-        write_board(self.tree.boards, "esp32-c5-devkitc-1", "espressif32", build=OUR_BUILD)
-        write_json(self.tree.playform, {"schema": 1, "boards": {"ststm32": ["esp32-c5-devkitc-1"]}})
+        write_board(
+            self.tree.boards, "esp32-c5-devkitc-1", "espressif32", build=OUR_BUILD
+        )
+        write_json(
+            self.tree.playform,
+            {"schema": 1, "boards": {"ststm32": ["esp32-c5-devkitc-1"]}},
+        )
         rc, _out, _err = self.tree.run()
         self.assertEqual(rc, 1)
 
     def test_malformed_baseline_is_a_hard_error(self) -> None:
         self._clean_pair()
-        self.tree.playform.write_text(json.dumps({"schema": 1, "boards": ["not-a-mapping"]}), encoding="utf-8")
+        self.tree.playform.write_text(
+            json.dumps({"schema": 1, "boards": ["not-a-mapping"]}), encoding="utf-8"
+        )
         with self.assertRaises(ValueError):
             self.tree.run()
 
@@ -390,14 +520,23 @@ class MainTests(unittest.TestCase):
 class ShippedBaselineTests(unittest.TestCase):
     def setUp(self) -> None:
         self.baseline = vb.load_baseline()
-        self.assertTrue(self.baseline, "ci/validate_boards_baseline.json is missing or empty")
+        self.assertTrue(
+            self.baseline, "ci/validate_boards_baseline.json is missing or empty"
+        )
 
     def test_every_baselined_id_still_exists_as_an_asset(self) -> None:
         # A baseline entry for a deleted board silently widens the hole.
-        assets = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in ASSETS.glob("*.json")}
+        assets = {
+            p.stem: json.loads(p.read_text(encoding="utf-8"))
+            for p in ASSETS.glob("*.json")
+        }
         for platform, board_ids in self.baseline.items():
             for board_id in board_ids:
-                self.assertIn(board_id, assets, f"baseline lists {platform}:{board_id} which is not an asset")
+                self.assertIn(
+                    board_id,
+                    assets,
+                    f"baseline lists {platform}:{board_id} which is not an asset",
+                )
                 self.assertEqual(assets[board_id].get("platform"), platform)
 
     def test_baseline_does_not_duplicate_the_fbuild_native_list(self) -> None:
@@ -410,9 +549,13 @@ class ShippedBaselineTests(unittest.TestCase):
         pinned = {
             line.split("PLATFORMIO_")[1].split("_VERSION")[0].lower()
             for line in text.splitlines()
-            if line.strip().startswith("PLATFORMIO_") and "_VERSION:" in line and "CORE" not in line
+            if line.strip().startswith("PLATFORMIO_")
+            and "_VERSION:" in line
+            and "CORE" not in line
         }
-        self.assertTrue(pinned, "could not read the platform pins out of validate-boards.yml")
+        self.assertTrue(
+            pinned, "could not read the platform pins out of validate-boards.yml"
+        )
         self.assertLessEqual(set(self.baseline), pinned)
 
     def test_baseline_entries_are_sorted_and_unique(self) -> None:

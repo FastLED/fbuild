@@ -39,7 +39,9 @@ ARDUINO_PACKAGE_INDICES: dict[str, str] = {
 }
 
 # Zephyr boards are listed via the GitHub API (directory listing)
-ZEPHYR_BOARDS_API = "https://api.github.com/repos/zephyrproject-rtos/zephyr/contents/boards"
+ZEPHYR_BOARDS_API = (
+    "https://api.github.com/repos/zephyrproject-rtos/zephyr/contents/boards"
+)
 
 # ---------------------------------------------------------------------------
 # Data types
@@ -72,7 +74,9 @@ class SourceReport:
 
 def _fetch_json(url: str, timeout: int = 30) -> object:
     """Fetch a URL and parse as JSON."""
-    req = urllib.request.Request(url, headers={"User-Agent": "fbuild-board-sources/1.0"})
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "fbuild-board-sources/1.0"}
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -266,7 +270,9 @@ def normalize_for_matching(name: str) -> str:
 
 
 def compare_boards(
-    external_reports: list[SourceReport], fbuild_ids: set[str], fbuild_names: dict[str, str]
+    external_reports: list[SourceReport],
+    fbuild_ids: set[str],
+    fbuild_names: dict[str, str],
 ) -> dict[str, list[ExternalBoard]]:
     """Find external boards with no match in fbuild.
 
@@ -359,7 +365,11 @@ def main() -> int:  # noqa: C901
                         "source": r.source_id,
                         "error": r.error,
                         "boards": [
-                            {"name": b.name, "architecture": b.architecture, "vendor": b.vendor}
+                            {
+                                "name": b.name,
+                                "architecture": b.architecture,
+                                "vendor": b.vendor,
+                            }
                             for b in r.boards
                         ],
                     }
@@ -435,9 +445,7 @@ def main() -> int:  # noqa: C901
         missing = compare_boards(all_reports, fbuild_ids, fbuild_names)
 
         # Summary
-        total_external = sum(
-            len(r.boards) for r in all_reports if not r.error
-        )
+        total_external = sum(len(r.boards) for r in all_reports if not r.error)
         total_missing = sum(len(boards) for boards in missing.values())
         errors = [r for r in all_reports if r.error]
 
@@ -449,7 +457,11 @@ def main() -> int:  # noqa: C901
                 "errors": [{"source": r.source_id, "error": r.error} for r in errors],
                 "missing_by_source": {
                     src: [
-                        {"name": b.name, "architecture": b.architecture, "vendor": b.vendor}
+                        {
+                            "name": b.name,
+                            "architecture": b.architecture,
+                            "vendor": b.vendor,
+                        }
                         for b in boards
                     ]
                     for src, boards in sorted(missing.items())

@@ -178,7 +178,10 @@ def slice_archive(
             req = urllib.request.Request(
                 source, headers={"User-Agent": "fbuild-slice-esp-libs/1"}
             )
-            with urllib.request.urlopen(req, timeout=600) as src, archive.open("wb") as dst:
+            with (
+                urllib.request.urlopen(req, timeout=600) as src,
+                archive.open("wb") as dst,
+            ):
                 shutil.copyfileobj(src, dst)
         else:
             archive = Path(source)

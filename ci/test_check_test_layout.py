@@ -1,4 +1,5 @@
 """Tests for ci/check_test_layout.py (FastLED/fbuild#1577)."""
+
 from __future__ import annotations
 
 import contextlib
@@ -47,7 +48,11 @@ class LayoutTests(unittest.TestCase):
     def test_explicit_test_target_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            make(root, "crates/fbuild-core/Cargo.toml", '[package]\nname = "x"\n\n[[test]]\nname = "y"\n')
+            make(
+                root,
+                "crates/fbuild-core/Cargo.toml",
+                '[package]\nname = "x"\n\n[[test]]\nname = "y"\n',
+            )
             self.assertIn("[[test]]", violations(root)[0])
 
     def test_helper_dirs_without_main_are_allowed(self):
@@ -60,7 +65,11 @@ class LayoutTests(unittest.TestCase):
     def test_test_false_target_with_tests_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            make(root, "crates/fbuild-x/Cargo.toml", '[package]\nname = "x"\n\n[lib]\ntest = false\n\n[dependencies]\n')
+            make(
+                root,
+                "crates/fbuild-x/Cargo.toml",
+                '[package]\nname = "x"\n\n[lib]\ntest = false\n\n[dependencies]\n',
+            )
             make(root, "crates/fbuild-x/src/lib.rs", "mod a;\n")
             make(root, "crates/fbuild-x/src/a.rs", "#[test]\nfn t() {}\n")
             problems = violations(root)
@@ -70,7 +79,11 @@ class LayoutTests(unittest.TestCase):
     def test_test_false_target_without_tests_is_fine(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            make(root, "crates/fbuild-x/Cargo.toml", '[package]\nname = "x"\n\n[[bin]]\nname = "b"\npath = "src/bin/b.rs"\ntest = false\n')
+            make(
+                root,
+                "crates/fbuild-x/Cargo.toml",
+                '[package]\nname = "x"\n\n[[bin]]\nname = "b"\npath = "src/bin/b.rs"\ntest = false\n',
+            )
             make(root, "crates/fbuild-x/src/bin/b.rs", "fn main() {}\n")
             self.assertEqual([], violations(root))
 

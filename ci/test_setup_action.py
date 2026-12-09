@@ -8,7 +8,9 @@ import yaml
 
 class SetupActionCacheTests(unittest.TestCase):
     def test_install_cache_cannot_register_an_implicit_save(self):
-        action = Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        action = (
+            Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        )
         steps = yaml.safe_load(action.read_text())["runs"]["steps"]
         restore = next(s for s in steps if s.get("id") == "fbuild-install-cache")
         self.assertEqual("actions/cache/restore@v5", restore["uses"])
@@ -19,12 +21,23 @@ class SetupActionCacheTests(unittest.TestCase):
         self.assertEqual("actions/cache/save@v5", save["uses"])
         self.assertIn("inputs.cache == 'true'", save["if"])
         self.assertIn("inputs.save == 'true'", save["if"])
-        self.assertIn("steps.fbuild-install-cache.outputs.cache-hit != 'true'", save["if"])
+        self.assertIn(
+            "steps.fbuild-install-cache.outputs.cache-hit != 'true'", save["if"]
+        )
         self.assertEqual(restore["with"]["path"], save["with"]["path"])
-        self.assertEqual("${{ steps.fbuild-install-cache.outputs.cache-primary-key }}", save["with"]["key"])
-        install = next(i for i, s in enumerate(steps) if s.get("name") == "Install fbuild")
+        self.assertEqual(
+            "${{ steps.fbuild-install-cache.outputs.cache-primary-key }}",
+            save["with"]["key"],
+        )
+        install = next(
+            i for i, s in enumerate(steps) if s.get("name") == "Install fbuild"
+        )
         self.assertGreater(steps.index(save), install)
-        activate = next(i for i, s in enumerate(steps) if s.get("name") == "Activate fbuild from install dir")
+        activate = next(
+            i
+            for i, s in enumerate(steps)
+            if s.get("name") == "Activate fbuild from install dir"
+        )
         self.assertGreater(steps.index(save), activate)
 
 
@@ -42,21 +55,27 @@ class SetupActionRestoreKeyScopeTests(unittest.TestCase):
     """
 
     def setUp(self):
-        action = Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        action = (
+            Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        )
         self.steps = yaml.safe_load(action.read_text())["runs"]["steps"]
 
     def _step(self, step_id):
         return next(s for s in self.steps if s.get("id") == step_id)
 
     def _restore_keys(self, step):
-        return [k.strip() for k in step["with"]["restore-keys"].splitlines() if k.strip()]
+        return [
+            k.strip() for k in step["with"]["restore-keys"].splitlines() if k.strip()
+        ]
 
     def test_combined_cache_restore_keys_never_cross_fbuild_versions(self):
         for step_id in ("fbuild-cache", "fbuild-cache-restore-only"):
             with self.subTest(step=step_id):
                 step = self._step(step_id)
                 keys = self._restore_keys(step)
-                self.assertTrue(keys, f"{step_id} must keep a same-hash partial-hit fallback")
+                self.assertTrue(
+                    keys, f"{step_id} must keep a same-hash partial-hit fallback"
+                )
                 for key in keys:
                     self.assertIn(
                         "steps.fbuild-hash.outputs.fbuild-hash",
@@ -78,7 +97,9 @@ class SetupActionRestoreKeyScopeTests(unittest.TestCase):
                 primary = step["with"]["key"]
                 self.assertIn("steps.fbuild-hash.outputs.fbuild-hash", primary)
                 for key in self._restore_keys(step):
-                    self.assertTrue(primary.startswith(key), f"{key} is not a prefix of {primary}")
+                    self.assertTrue(
+                        primary.startswith(key), f"{key} is not a prefix of {primary}"
+                    )
 
 
 class SetupActionInstallFreshnessTests(unittest.TestCase):
@@ -90,7 +111,9 @@ class SetupActionInstallFreshnessTests(unittest.TestCase):
     """
 
     def setUp(self):
-        action = Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        action = (
+            Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        )
         self.steps = yaml.safe_load(action.read_text())["runs"]["steps"]
 
     def _step(self, name):
@@ -106,5 +129,7 @@ class SetupActionInstallFreshnessTests(unittest.TestCase):
     def test_unpinned_install_is_never_skipped_on_a_cache_hit(self):
         install = self._step("Install fbuild")
         condition = install["if"]
-        self.assertIn("steps.fbuild-install-cache.outputs.cache-hit != 'true'", condition)
+        self.assertIn(
+            "steps.fbuild-install-cache.outputs.cache-hit != 'true'", condition
+        )
         self.assertIn("steps.resolve-paths.outputs.pip-spec == 'fbuild'", condition)

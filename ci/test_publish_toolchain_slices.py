@@ -406,7 +406,9 @@ class PublishTests(Temp):
             self.assertNotIn("ACL", extra)
             self.assertEqual(extra["CacheControl"], ab.IMMUTABLE_CACHE_CONTROL)
         asset = self.shard_doc()["components"][0]["asset"]
-        self.assertTrue(asset["slices"]["esp32s3"]["url"].startswith("https://pub-test.r2.dev/"))
+        self.assertTrue(
+            asset["slices"]["esp32s3"]["url"].startswith("https://pub-test.r2.dev/")
+        )
         self.assertIn("key", asset["slices"]["esp32s3"])
 
     def test_registering_preserves_other_index_owners(self):

@@ -581,7 +581,9 @@ def render_service_unit(
     raw_region = region if region is not None else BUCKET_REGION
     eff_region = _validate_unit_value(
         "FBUILD_MIRROR_REGION",
-        "auto" if mirror._is_r2_backend(eff_backend) and raw_region == "sfo3" else raw_region,
+        "auto"
+        if mirror._is_r2_backend(eff_backend) and raw_region == "sfo3"
+        else raw_region,
     )
     eff_endpoint = (endpoint if endpoint is not None else BUCKET_ENDPOINT).strip()
     if not eff_endpoint and mirror._is_r2_backend(eff_backend):
@@ -890,7 +892,9 @@ def main() -> int:
             reason = adoption_mismatch(droplet_backend(ip), BUCKET_BACKEND)
             if reason is not None:
                 log(reason)
-                write_status(phase="backend-mismatch", droplet_id=did, rotations=rotations)
+                write_status(
+                    phase="backend-mismatch", droplet_id=did, rotations=rotations
+                )
                 return 2
         else:
             started = _start_droplet(user_agent)

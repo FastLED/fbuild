@@ -183,7 +183,7 @@ def lint_inheritance_errors(root: Path) -> list[str]:
             )
         elif level in ESCAPING_LEVELS:
             errors.append(
-                f"::error::`[workspace.lints.clippy]` sets `{lint} = \"{level}\"`, "
+                f'::error::`[workspace.lints.clippy]` sets `{lint} = "{level}"`, '
                 "which switches the RUST-018 ratchet off. Keep the pinned "
                 '"warn" floor and suppress a single offender with '
                 f"`#[expect(clippy::{lint}, reason = ...)]` instead."

@@ -35,13 +35,15 @@ from _output import truncate_output  # noqa: E402
 
 # Repo-root files whose change forces a workspace-wide lint+test —
 # they affect every crate (cross-crate deps, toolchain pin, lint config).
-WORKSPACE_TRIGGER_FILES = frozenset({
-    "Cargo.toml",
-    "Cargo.lock",
-    "rust-toolchain.toml",
-    "rustfmt.toml",
-    "clippy.toml",
-})
+WORKSPACE_TRIGGER_FILES = frozenset(
+    {
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "rustfmt.toml",
+        "clippy.toml",
+    }
+)
 # Path prefixes that also force workspace-wide (config / shared infra).
 WORKSPACE_PREFIXES = (".cargo/",)
 # Extensions that participate in the lint/test gate. Anything else
@@ -192,7 +194,9 @@ def run_lint(crates, needs_workspace):
     # from the user's POV — they shouldn't see surprise modifications.
     fmt = run_cmd(["soldr", "cargo", "fmt", "--all", "--", "--check"])
     if fmt.returncode != 0:
-        report_failure("Formatting check failed (run `soldr cargo fmt --all` to fix)", fmt)
+        report_failure(
+            "Formatting check failed (run `soldr cargo fmt --all` to fix)", fmt
+        )
         return fmt
     cmd = ["soldr", "cargo", "clippy"]
     if needs_workspace or not crates:

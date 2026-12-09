@@ -30,7 +30,7 @@ def main():
     if "--" in args:
         sep = args.index("--")
         cargo_args = args[:sep]
-        test_args = args[sep + 1:]
+        test_args = args[sep + 1 :]
     else:
         cargo_args = args
         test_args = []

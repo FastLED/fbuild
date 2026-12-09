@@ -230,7 +230,9 @@ class LintInheritanceTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_ratchet_downgrade_to_allow_is_reported(self) -> None:
-        downgraded = WORKSPACE_LINTS.replace('cognitive_complexity = "warn"', 'cognitive_complexity = "allow"')
+        downgraded = WORKSPACE_LINTS.replace(
+            'cognitive_complexity = "warn"', 'cognitive_complexity = "allow"'
+        )
         errors = self.errors({"crates/a": INHERITING}, downgraded)
         self.assertEqual(len(errors), 1)
         self.assertIn("cognitive_complexity", errors[0])

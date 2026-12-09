@@ -199,7 +199,8 @@ class RoutedJobTests(unittest.TestCase):
                     step = next(s for s in pool["steps"] if s.get("id") == "select")
                     self.assertEqual("lease", step["with"]["source"])
                     self.assertEqual(
-                        "${{ vars.FORGE_POOL_LEASE_CLASS }}", step["with"]["lease-class"]
+                        "${{ vars.FORGE_POOL_LEASE_CLASS }}",
+                        step["with"]["lease-class"],
                     )
                     lease_jobs.append(step["with"]["lease-job"])
             self.assertEqual(len(lease_jobs), len(set(lease_jobs)))
@@ -216,12 +217,16 @@ class RoutedJobTests(unittest.TestCase):
                     # A declined lease falls back to the Dell pool; the job
                     # output default stays hosted for a skipped selector.
                     expected = (
-                        "${{ vars.FORGE_POOL_LABELS }}" if name in LEASED else "ubuntu-latest"
+                        "${{ vars.FORGE_POOL_LABELS }}"
+                        if name in LEASED
+                        else "ubuntu-latest"
                     )
                     self.assertEqual(step["with"]["fallback"], expected)
                     if name in LEASED:
                         self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
-                        self.assertIn("head.repo.full_name == github.repository", step["if"])
+                        self.assertIn(
+                            "head.repo.full_name == github.repository", step["if"]
+                        )
                     self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
 
 

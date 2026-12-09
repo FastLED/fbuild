@@ -44,7 +44,9 @@ class ArtifactBackendTests(unittest.TestCase):
         self.assertEqual(backend.name, "r2")
         self.assertEqual(backend.region, "auto")
         self.assertEqual(backend.bucket, "fbuild")
-        self.assertEqual(backend.endpoint_url, "https://abc123.r2.cloudflarestorage.com")
+        self.assertEqual(
+            backend.endpoint_url, "https://abc123.r2.cloudflarestorage.com"
+        )
         self.assertEqual(backend.public_base, ab.R2_PUBLIC_BASE)
         self.assertIsNone(backend.acl)
         self.assertEqual(backend.cache_control, ab.IMMUTABLE_CACHE_CONTROL)
@@ -58,16 +60,22 @@ class ArtifactBackendTests(unittest.TestCase):
         self.assertEqual(backend.name, "do-spaces")
         self.assertEqual(backend.region, "sfo3")
         self.assertEqual(backend.endpoint_url, "https://sfo3.digitaloceanspaces.com")
-        self.assertEqual(backend.public_base, "https://fbuild.sfo3.digitaloceanspaces.com")
+        self.assertEqual(
+            backend.public_base, "https://fbuild.sfo3.digitaloceanspaces.com"
+        )
         self.assertEqual(backend.acl, "public-read")
 
     def test_upload_to_r2_never_sends_acl_or_calls_put_object_acl(self) -> None:
-        backend = ab.resolve_backend("r2", endpoint_url="https://acct.r2.cloudflarestorage.com", env={})
+        backend = ab.resolve_backend(
+            "r2", endpoint_url="https://acct.r2.cloudflarestorage.com", env={}
+        )
         s3 = FakeS3()
         with tempfile.TemporaryDirectory() as tmp:
             artifact = Path(tmp) / "slice.tar.zst"
             artifact.write_bytes(b"hello-r2")
-            ab.upload_file(s3, backend, artifact, "v1/test/slice.tar.zst", verify_size=True)
+            ab.upload_file(
+                s3, backend, artifact, "v1/test/slice.tar.zst", verify_size=True
+            )
         self.assertEqual(s3.acl_calls, [])
         self.assertEqual(len(s3.uploads), 1)
         _, bucket, key, extra = s3.uploads[0]
@@ -107,14 +115,18 @@ class ArtifactBackendTests(unittest.TestCase):
             )
 
             env_file = Path(tmp) / "r2.env"
-            env_file.write_text("R2_ACCESS_KEY_ID='RAK'\nR2_SECRET_ACCESS_KEY=\"RSK\"\n")
+            env_file.write_text(
+                "R2_ACCESS_KEY_ID='RAK'\nR2_SECRET_ACCESS_KEY=\"RSK\"\n"
+            )
             self.assertEqual(
                 ab.load_credentials(env_file, env={}),
                 ab.Credentials("RAK", "RSK"),
             )
 
             cf_file = Path(tmp) / "agent.env"
-            cf_file.write_text("CLOUDFLARE_TOKEN_ID=tid-1\nCLOUDFLARE_API_TOKEN=tok-secret\n")
+            cf_file.write_text(
+                "CLOUDFLARE_TOKEN_ID=tid-1\nCLOUDFLARE_API_TOKEN=tok-secret\n"
+            )
             expected_secret = hashlib.sha256(b"tok-secret").hexdigest()
             self.assertEqual(
                 ab.load_credentials(cf_file, env={}),
@@ -129,7 +141,8 @@ class ArtifactBackendTests(unittest.TestCase):
             "AWS_SECRET_ACCESS_KEY": "DSK",
         }
         self.assertEqual(
-            ab.load_credentials(env=env, backend_name="r2"), ab.Credentials("RAK", "RSK")
+            ab.load_credentials(env=env, backend_name="r2"),
+            ab.Credentials("RAK", "RSK"),
         )
         self.assertEqual(
             ab.load_credentials(env=env, backend_name="do-spaces"),
@@ -194,7 +207,9 @@ class ArtifactBackendTests(unittest.TestCase):
                     "FBUILD_MIRROR_REGION": "sfo3",
                 },
             )
-            self.assertEqual(backend.endpoint_url, "https://from-file.r2.cloudflarestorage.com")
+            self.assertEqual(
+                backend.endpoint_url, "https://from-file.r2.cloudflarestorage.com"
+            )
             self.assertEqual(backend.bucket, "bkt-file")
             self.assertEqual(backend.region, "auto")
 

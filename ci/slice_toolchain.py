@@ -237,9 +237,10 @@ def write_slice(path: Path, root: Path, entries: list[Entry], level: int) -> dic
 
 def _extract(archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
-    with archive.open("rb") as raw, zstandard.ZstdDecompressor().stream_reader(
-        raw
-    ) as stream:
+    with (
+        archive.open("rb") as raw,
+        zstandard.ZstdDecompressor().stream_reader(raw) as stream,
+    ):
         with tarfile.open(fileobj=stream, mode="r|") as tar:
             if sys.version_info >= (3, 12):
                 tar.extractall(dest, filter="data")
@@ -277,7 +278,15 @@ def verify_slice(archive: Path, chip: str, scratch: Path) -> dict:
     unit = scratch / f"{chip}-probe.cpp"
     unit.write_text("int probe() { return 1; }\n")
     compiled = _run(
-        [str(compiler), "-std=gnu++17", "-Os", "-c", str(unit), "-o", str(scratch / f"{chip}-probe.o")]
+        [
+            str(compiler),
+            "-std=gnu++17",
+            "-Os",
+            "-c",
+            str(unit),
+            "-o",
+            str(scratch / f"{chip}-probe.o"),
+        ]
     )
     if compiled.returncode != 0:
         raise ValueError(f"{chip} probe compile failed: {compiled.stderr.strip()}")
@@ -329,7 +338,9 @@ def slice_toolchain(
             f"(have: {', '.join(available)})"
         )
     name, version = _stem(root)
-    label = _token(name, "toolchain name") + (f"-{_token(version, 'version')}" if version else "")
+    label = _token(name, "toolchain name") + (
+        f"-{_token(version, 'version')}" if version else ""
+    )
     result = {
         "toolchain": name,
         "version": version,

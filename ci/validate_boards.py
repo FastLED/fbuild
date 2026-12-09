@@ -24,9 +24,17 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-
 # Must match enrich_boards.rs exactly
-BUILD_FIELDS = ("core", "variant", "extra_flags", "f_cpu", "f_flash", "f_image", "flash_mode", "mcu")
+BUILD_FIELDS = (
+    "core",
+    "variant",
+    "extra_flags",
+    "f_cpu",
+    "f_flash",
+    "f_image",
+    "flash_mode",
+    "mcu",
+)
 ARDUINO_FIELDS = ("ldscript", "partitions", "memory_type")
 
 # Intentional fbuild-only extensions to the board schema that PlatformIO does
@@ -142,7 +150,11 @@ DXCORE_EXTRA_FLAGS = (
 
 
 def home_dir() -> Path:
-    home = os.environ.get("USERPROFILE") if sys.platform == "win32" else os.environ.get("HOME")
+    home = (
+        os.environ.get("USERPROFILE")
+        if sys.platform == "win32"
+        else os.environ.get("HOME")
+    )
     return Path(home or "")
 
 
@@ -152,7 +164,14 @@ def pio_platforms_dir() -> Path:
 
 def assets_boards_dir() -> Path:
     """Locate the fbuild board assets directory relative to this script."""
-    return Path(__file__).resolve().parent.parent / "crates" / "fbuild-config" / "assets" / "boards" / "json"
+    return (
+        Path(__file__).resolve().parent.parent
+        / "crates"
+        / "fbuild-config"
+        / "assets"
+        / "boards"
+        / "json"
+    )
 
 
 def normalize_extra_flags(val: object) -> str:
@@ -213,7 +232,9 @@ def extract_build(pio_build: dict) -> dict:
         if field in pio_build:
             val = pio_build[field]
             if field == "extra_flags":
-                val = merge_extra_flags(core if isinstance(core, str) else None, normalize_extra_flags(val))
+                val = merge_extra_flags(
+                    core if isinstance(core, str) else None, normalize_extra_flags(val)
+                )
             build[field] = val
 
     # Extract arduino sub-fields
@@ -269,7 +290,9 @@ def diff_dicts(expected: dict, actual: dict, path: str = "") -> list[str]:
         elif isinstance(expected[key], dict) and isinstance(actual[key], dict):
             diffs.extend(diff_dicts(expected[key], actual[key], full_path))
         elif expected[key] != actual[key]:
-            diffs.append(f"  ~ {full_path}: expected {expected[key]!r}, got {actual[key]!r}")
+            diffs.append(
+                f"  ~ {full_path}: expected {expected[key]!r}, got {actual[key]!r}"
+            )
     return diffs
 
 
@@ -304,8 +327,13 @@ def load_baseline(path: Path | None = None) -> dict[str, frozenset[str]]:
     doc = json.loads(baseline_path.read_text(encoding="utf-8"))
     boards = doc.get("boards")
     if not isinstance(boards, dict):
-        raise ValueError(f"{baseline_path}: 'boards' must map platform -> list of board ids")
-    return {str(platform): frozenset(str(i) for i in ids) for platform, ids in boards.items()}
+        raise ValueError(
+            f"{baseline_path}: 'boards' must map platform -> list of board ids"
+        )
+    return {
+        str(platform): frozenset(str(i) for i in ids)
+        for platform, ids in boards.items()
+    }
 
 
 def compare_board(board: dict, pio_board: dict) -> list[str]:
@@ -322,8 +350,15 @@ def compare_board(board: dict, pio_board: dict) -> list[str]:
     actual_build = raw_build if isinstance(raw_build, dict) else {}
     # Strip intentional fbuild-only extensions from the actual side so
     # they aren't reported as drift (see FBUILD_EXTENSION_BUILD_FIELDS).
-    ahead = BUILD_FIELDS_AHEAD_OF_PIN.get(str(board.get("id", "")), frozenset()) - expected_build.keys()
-    actual_build = {k: v for k, v in actual_build.items() if k not in FBUILD_EXTENSION_BUILD_FIELDS | ahead}
+    ahead = (
+        BUILD_FIELDS_AHEAD_OF_PIN.get(str(board.get("id", "")), frozenset())
+        - expected_build.keys()
+    )
+    actual_build = {
+        k: v
+        for k, v in actual_build.items()
+        if k not in FBUILD_EXTENSION_BUILD_FIELDS | ahead
+    }
     if expected_build or actual_build:
         diffs.extend(diff_dicts(expected_build, actual_build, "build"))
 
@@ -401,7 +436,13 @@ def run_external_comparison(output_json: bool = False) -> int:
             "external_board_count": total_external,
             "missing_count": total_missing,
             "errors": [{"source": r.source_id, "error": r.error} for r in errors],
-            "missing_by_source": {src: [{"name": b.name, "architecture": b.architecture, "vendor": b.vendor} for b in boards] for src, boards in sorted(missing.items())},
+            "missing_by_source": {
+                src: [
+                    {"name": b.name, "architecture": b.architecture, "vendor": b.vendor}
+                    for b in boards
+                ]
+                for src, boards in sorted(missing.items())
+            },
         }
         print(json.dumps(out, indent=2))
     else:
@@ -477,7 +518,10 @@ def main() -> int:  # noqa: C901
     if filter_platforms:
         missing = filter_platforms - installed
         if missing:
-            print(f"Error: requested platforms not installed: {', '.join(sorted(missing))}", file=sys.stderr)
+            print(
+                f"Error: requested platforms not installed: {', '.join(sorted(missing))}",
+                file=sys.stderr,
+            )
             return 1
         check_platforms = filter_platforms
     else:
@@ -593,10 +637,14 @@ def main() -> int:  # noqa: C901
         for platform, _board_id in unmatched_known:
             by_platform[platform] = by_platform.get(platform, 0) + 1
         detail = ", ".join(f"{p}={n}" for p, n in sorted(by_platform.items()))
-        print(f"  known-unmatched (no upstream JSON in the platform pin -- see ci/validate_boards_baseline.json): {detail}")
+        print(
+            f"  known-unmatched (no upstream JSON in the platform pin -- see ci/validate_boards_baseline.json): {detail}"
+        )
     if fbuild_native:
         ids_str = ", ".join(sorted(fbuild_native_ids))
-        print(f"  fbuild-native (intentional skip, no PlatformIO upstream — see FastLED/FastLED#2845): {ids_str}")
+        print(
+            f"  fbuild-native (intentional skip, no PlatformIO upstream — see FastLED/FastLED#2845): {ids_str}"
+        )
     print()
 
     if failures:
@@ -607,7 +655,9 @@ def main() -> int:  # noqa: C901
             for diff in diffs:
                 print(f"    {diff}")
             print()
-        print("To fix: run 'soldr cargo run -p fbuild-config --bin enrich_boards' and commit the changes.")
+        print(
+            "To fix: run 'soldr cargo run -p fbuild-config --bin enrich_boards' and commit the changes."
+        )
         return 1
 
     print("All checked boards match PlatformIO definitions.")

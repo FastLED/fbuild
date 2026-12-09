@@ -4,6 +4,7 @@ A push to main dispatches only the per-board workflows whose trigger paths
 the push touched; the nightly sweep dispatches every board so README badges
 refresh on a schedule.
 """
+
 from __future__ import annotations
 
 import io
@@ -34,15 +35,27 @@ FAMILIES = {
 }
 COMMON = ["crates/fbuild-core/**", "Cargo.lock", "crates/fbuild-build-mcu/*argo.toml"]
 BOARDS = [
-    {"workflow": "build-uno.yml", "test_dir": "tests/platform/uno", "family": "avr", "core": True},
-    {"workflow": "build-attiny85.yml", "test_dir": "tests/platform/attiny85", "family": "avr"},
-    {"workflow": "build-esp32c3.yml", "test_dir": "tests/platform/esp32c3", "family": "esp32"},
+    {
+        "workflow": "build-uno.yml",
+        "test_dir": "tests/platform/uno",
+        "family": "avr",
+        "core": True,
+    },
+    {
+        "workflow": "build-attiny85.yml",
+        "test_dir": "tests/platform/attiny85",
+        "family": "avr",
+    },
+    {
+        "workflow": "build-esp32c3.yml",
+        "test_dir": "tests/platform/esp32c3",
+        "family": "esp32",
+    },
 ]
 
 
 def select(changed):
     return select_workflows(BOARDS, FAMILIES, COMMON, changed)
-
 
 
 class PackageCacheMatrixTests(unittest.TestCase):
@@ -63,24 +76,38 @@ class PackageCacheMatrixTests(unittest.TestCase):
         self.assertTrue(caches, "no board opts into the package cache")
         for workflow, cache in caches.items():
             with self.subTest(workflow=workflow):
-                rows = select_boards.matrix_entries(sot["boards"], sot["families"], [workflow])
+                rows = select_boards.matrix_entries(
+                    sot["boards"], sot["families"], [workflow]
+                )
                 self.assertEqual(1, len(rows))
                 self.assertEqual(cache["path"], rows[0]["package_cache_path"])
-                self.assertEqual(cache["hash_files"], rows[0]["package_cache_hash_files"])
+                self.assertEqual(
+                    cache["hash_files"], rows[0]["package_cache_hash_files"]
+                )
 
     def test_matrix_carries_an_empty_pair_for_every_other_board(self):
         sot = render_workflows.load_sot()
         plain = next(board for board in sot["boards"] if not board.get("package_cache"))
-        rows = select_boards.matrix_entries(sot["boards"], sot["families"], [plain["workflow"]])
+        rows = select_boards.matrix_entries(
+            sot["boards"], sot["families"], [plain["workflow"]]
+        )
         self.assertEqual("", rows[0]["package_cache_path"])
         self.assertEqual("", rows[0]["package_cache_hash_files"])
 
+
 class PathMatchTests(unittest.TestCase):
     def test_double_star_crosses_directories(self):
-        self.assertTrue(path_matches("crates/fbuild-core/**", "crates/fbuild-core/src/a/b.rs"))
+        self.assertTrue(
+            path_matches("crates/fbuild-core/**", "crates/fbuild-core/src/a/b.rs")
+        )
 
     def test_single_star_stays_in_one_segment(self):
-        self.assertTrue(path_matches("crates/fbuild-build-mcu/*argo.toml", "crates/fbuild-build-mcu/Cargo.toml"))
+        self.assertTrue(
+            path_matches(
+                "crates/fbuild-build-mcu/*argo.toml",
+                "crates/fbuild-build-mcu/Cargo.toml",
+            )
+        )
         self.assertFalse(path_matches("crates/x/*.rs", "crates/x/sub/a.rs"))
 
     def test_literal(self):
@@ -93,7 +120,9 @@ class SelectTests(unittest.TestCase):
         self.assertEqual([], select(["README.md", "docs/x.md"]))
 
     def test_board_test_dir_selects_only_that_board(self):
-        self.assertEqual(["build-attiny85.yml"], select(["tests/platform/attiny85/platformio.ini"]))
+        self.assertEqual(
+            ["build-attiny85.yml"], select(["tests/platform/attiny85/platformio.ini"])
+        )
 
     def test_family_code_selects_the_family(self):
         self.assertEqual(
@@ -105,25 +134,34 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(["build-uno.yml"], select(["crates/fbuild-core/src/lib.rs"]))
 
     def test_own_workflow_file_selects_board(self):
-        self.assertEqual(["build-esp32c3.yml"], select([".github/workflows/build-esp32c3.yml"]))
+        self.assertEqual(
+            ["build-esp32c3.yml"], select([".github/workflows/build-esp32c3.yml"])
+        )
 
     def test_test_only_changes_select_nothing(self):
         # FastLED/fbuild#1577: moving or editing tests must not fan out to
         # platform builds; the Linux test job already runs them.
         self.assertEqual(
             [],
-            select([
-                "crates/fbuild-core/tests/it/main.rs",
-                "crates/fbuild-build/tests/env_isolated/avr_build.rs",
-                "crates/fbuild-build-mcu/src/avr/orchestrator_tests.rs",
-                "ci/test_select_boards.py",
-            ]),
+            select(
+                [
+                    "crates/fbuild-core/tests/it/main.rs",
+                    "crates/fbuild-build/tests/env_isolated/avr_build.rs",
+                    "crates/fbuild-build-mcu/src/avr/orchestrator_tests.rs",
+                    "ci/test_select_boards.py",
+                ]
+            ),
         )
 
     def test_test_change_alongside_source_still_selects(self):
         self.assertEqual(
             ["build-attiny85.yml", "build-uno.yml"],
-            select(["crates/fbuild-core/tests/it/main.rs", "crates/fbuild-build-mcu/src/avr/mod.rs"]),
+            select(
+                [
+                    "crates/fbuild-core/tests/it/main.rs",
+                    "crates/fbuild-build-mcu/src/avr/mod.rs",
+                ]
+            ),
         )
 
     def test_unknown_diff_selects_everything(self):
@@ -156,11 +194,21 @@ class RealSotTests(unittest.TestCase):
         from render_workflows import load_common_paths, load_sot
 
         sot = load_sot()
-        return select_workflows(sot["boards"], sot["families"], load_common_paths(), changed)
+        return select_workflows(
+            sot["boards"], sot["families"], load_common_paths(), changed
+        )
 
     def test_include_farm_change_builds_every_esp32_variant(self):
         selected = self.select(["crates/fbuild-build-engine/src/include_farm.rs"])
-        for variant in ("esp32dev", "esp32s2", "esp32s3", "esp32c3", "esp32c6", "esp32h2", "esp32p4"):
+        for variant in (
+            "esp32dev",
+            "esp32s2",
+            "esp32s3",
+            "esp32c3",
+            "esp32c6",
+            "esp32h2",
+            "esp32p4",
+        ):
             self.assertIn(f"build-{variant}.yml", selected)
 
     def test_other_engine_change_builds_core_boards_only(self):
@@ -173,10 +221,17 @@ class MatrixOnlyBoardTests(unittest.TestCase):
     """A `matrix_only` board is built from the CI matrices but has no workflow
     file, so the dispatcher must never be handed its id (FastLED/fbuild#2131)."""
 
-    FAMILIES = {**FAMILIES, "renesas": {"crate_paths": ["crates/fbuild-build-arm/src/renesas/**"]}}
+    FAMILIES = {
+        **FAMILIES,
+        "renesas": {"crate_paths": ["crates/fbuild-build-arm/src/renesas/**"]},
+    }
     BOARDS = [
         *BOARDS,
-        {"workflow": "build-uno_r4_wifi.yml", "test_dir": "tests/platform/uno_r4_wifi", "family": "renesas"},
+        {
+            "workflow": "build-uno_r4_wifi.yml",
+            "test_dir": "tests/platform/uno_r4_wifi",
+            "family": "renesas",
+        },
         {
             "workflow": "matrix-portenta_c33",
             "test_dir": "tests/platform/portenta_c33",
@@ -186,11 +241,26 @@ class MatrixOnlyBoardTests(unittest.TestCase):
     ]
 
     def run_main(self, *argv, changed):
-        boards = [{**b, "workflow_name": b["workflow"], "env_name": "e", "firmware_ext": "bin"} for b in self.BOARDS]
-        return MainTests().run_main(*argv, sot={"boards": boards, "families": self.FAMILIES}, changed=changed)
+        boards = [
+            {
+                **b,
+                "workflow_name": b["workflow"],
+                "env_name": "e",
+                "firmware_ext": "bin",
+            }
+            for b in self.BOARDS
+        ]
+        return MainTests().run_main(
+            *argv, sot={"boards": boards, "families": self.FAMILIES}, changed=changed
+        )
 
     def test_family_change_puts_it_in_the_pr_matrix(self) -> None:
-        rc, out = self.run_main("--matrix", "--base", "b", changed=["crates/fbuild-build-arm/src/renesas/mod.rs"])
+        rc, out = self.run_main(
+            "--matrix",
+            "--base",
+            "b",
+            changed=["crates/fbuild-build-arm/src/renesas/mod.rs"],
+        )
         self.assertEqual(0, rc)
         self.assertEqual(
             ["build-uno_r4_wifi.yml", "matrix-portenta_c33"],
@@ -209,9 +279,14 @@ class MatrixOnlyBoardTests(unittest.TestCase):
                 self.assertNotIn("matrix-portenta_c33", json.loads(out))
 
     def test_its_id_is_not_a_trigger_path(self) -> None:
-        paths = render_workflows.render_paths_for_board(self.BOARDS[-1], self.FAMILIES, COMMON)
+        paths = render_workflows.render_paths_for_board(
+            self.BOARDS[-1], self.FAMILIES, COMMON
+        )
         self.assertEqual(
-            ["tests/platform/portenta_c33/**", "crates/fbuild-build-arm/src/renesas/**"],
+            [
+                "tests/platform/portenta_c33/**",
+                "crates/fbuild-build-arm/src/renesas/**",
+            ],
             paths,
         )
 
@@ -221,9 +296,15 @@ class MatrixOnlyBoardTests(unittest.TestCase):
         self.assertIn("matrix-portenta_c33", [b["workflow"] for b in matrix_only])
         for board in matrix_only:
             with self.subTest(board=board["workflow"]):
-                self.assertFalse((render_workflows.WORKFLOWS_DIR / board["workflow"]).exists())
+                self.assertFalse(
+                    (render_workflows.WORKFLOWS_DIR / board["workflow"]).exists()
+                )
                 self.assertFalse(board["workflow"].endswith(".yml"))
-                self.assertTrue((render_workflows.REPO / board["test_dir"] / "platformio.ini").is_file())
+                self.assertTrue(
+                    (
+                        render_workflows.REPO / board["test_dir"] / "platformio.ini"
+                    ).is_file()
+                )
 
 
 class ChangedFilesTests(unittest.TestCase):
@@ -240,7 +321,9 @@ class ChangedFilesTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_failed_git_diff_is_unknown_and_says_why(self) -> None:
-        failed = subprocess.CompletedProcess([], 128, stdout="", stderr="fatal: bad revision 'nosuch'")
+        failed = subprocess.CompletedProcess(
+            [], 128, stdout="", stderr="fatal: bad revision 'nosuch'"
+        )
         with (
             patch.object(select_boards.subprocess, "run", return_value=failed),
             redirect_stderr(io.StringIO()) as err,
@@ -254,7 +337,9 @@ class ChangedFilesTests(unittest.TestCase):
         ok = subprocess.CompletedProcess([], 0, stdout="a.rs\nsrc/b.rs\n\n", stderr="")
         with patch.object(select_boards.subprocess, "run", return_value=ok) as run:
             self.assertEqual(["a.rs", "src/b.rs"], changed_files("base1", "head1"))
-        self.assertEqual(["git", "diff", "--name-only", "base1", "head1"], run.call_args[0][0])
+        self.assertEqual(
+            ["git", "diff", "--name-only", "base1", "head1"], run.call_args[0][0]
+        )
 
 
 class MainTests(unittest.TestCase):
@@ -286,7 +371,11 @@ class MainTests(unittest.TestCase):
 
     def test_all_skips_the_diff_entirely(self) -> None:
         calls: list[tuple[str, str]] = []
-        rc, out = self.run_main("--all", changed=["tests/platform/attiny85/platformio.ini"], diff_calls=calls)
+        rc, out = self.run_main(
+            "--all",
+            changed=["tests/platform/attiny85/platformio.ini"],
+            diff_calls=calls,
+        )
         self.assertEqual(0, rc)
         self.assertEqual([], calls)
         # A consulted diff would have narrowed this to build-attiny85.yml.
@@ -294,18 +383,29 @@ class MainTests(unittest.TestCase):
 
     def test_base_and_head_are_forwarded_to_the_diff(self) -> None:
         calls: list[tuple[str, str]] = []
-        rc, out = self.run_main("--base", "abc123", "--head", "def456", changed=[], diff_calls=calls)
+        rc, out = self.run_main(
+            "--base", "abc123", "--head", "def456", changed=[], diff_calls=calls
+        )
         self.assertEqual(0, rc)
         self.assertEqual([("abc123", "def456")], calls)
         self.assertEqual([], json.loads(out))
 
     def test_matrix_flag_emits_template_records(self) -> None:
         boards = [
-            {**b, "workflow_name": b["workflow"], "env_name": "e", "firmware_ext": "hex"} for b in BOARDS
+            {
+                **b,
+                "workflow_name": b["workflow"],
+                "env_name": "e",
+                "firmware_ext": "hex",
+            }
+            for b in BOARDS
         ]
         sot = {
             "boards": boards,
-            "families": {**FAMILIES, "esp32": {**FAMILIES["esp32"], "toolchain_cache": True}},
+            "families": {
+                **FAMILIES,
+                "esp32": {**FAMILIES["esp32"], "toolchain_cache": True},
+            },
         }
         rc, out = self.run_main(
             "--matrix",

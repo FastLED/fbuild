@@ -14,7 +14,9 @@ class LintCommandTest(unittest.TestCase):
         self.assertEqual(command, ["soldr", "lint", "rust", "--cross-dylint"])
 
     def test_run_lint_refuses_a_non_linux_host(self) -> None:
-        with mock.patch.object(local_lint_gate.platform, "system", return_value="Darwin"):
+        with mock.patch.object(
+            local_lint_gate.platform, "system", return_value="Darwin"
+        ):
             with self.assertRaises(SystemExit) as raised:
                 local_lint_gate.run_lint()
         self.assertEqual(raised.exception.code, 1)

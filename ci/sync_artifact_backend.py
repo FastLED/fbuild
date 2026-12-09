@@ -90,18 +90,12 @@ class ParityReport:
         }
 
 
-def compare_inventories(
-    src: dict[str, int], dst: dict[str, int]
-) -> ParityReport:
+def compare_inventories(src: dict[str, int], dst: dict[str, int]) -> ParityReport:
     """Compare source and destination `key -> size` maps."""
     missing = tuple(sorted(k for k in src if k not in dst))
     extra = tuple(sorted(k for k in dst if k not in src))
     mismatches = tuple(
-        sorted(
-            (k, src[k], dst[k])
-            for k in src
-            if k in dst and src[k] != dst[k]
-        )
+        sorted((k, src[k], dst[k]) for k in src if k in dst and src[k] != dst[k])
     )
     return ParityReport(
         src_count=len(src),
@@ -332,7 +326,9 @@ def _slurper_request(
         body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Cloudflare API HTTP {exc.code}: {body}") from exc
     if res.get("success") is False:
-        raise RuntimeError(f"Cloudflare API returned success=false: {res.get('errors')}")
+        raise RuntimeError(
+            f"Cloudflare API returned success=false: {res.get('errors')}"
+        )
     return res
 
 
@@ -356,14 +352,12 @@ _SINGLE_BACKEND_ENV_KEYS = (
 
 def _isolated_role_env() -> dict[str, str]:
     """Strip single-backend FBUILD_MIRROR_* vars so src and dst cannot cross-contaminate."""
-    return {
-        k: v
-        for k, v in os.environ.items()
-        if k not in _SINGLE_BACKEND_ENV_KEYS
-    }
+    return {k: v for k, v in os.environ.items() if k not in _SINGLE_BACKEND_ENV_KEYS}
 
 
-def _backend_from_args(args: argparse.Namespace, role: str) -> tuple[ab.ArtifactBackend, ab.Credentials]:
+def _backend_from_args(
+    args: argparse.Namespace, role: str
+) -> tuple[ab.ArtifactBackend, ab.Credentials]:
     creds_path = getattr(args, f"{role}_credentials")
     role_env = _isolated_role_env()
     backend = ab.resolve_backend(
@@ -384,7 +378,12 @@ def _raw_key_from_bucket_url(url: str) -> str | None:
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or not host or not ab.is_allowlisted_mirror_host(host):
         return None
-    if host in ("github.com", "objects.githubusercontent.com", "raw.githubusercontent.com", "fastled.github.io"):
+    if host in (
+        "github.com",
+        "objects.githubusercontent.com",
+        "raw.githubusercontent.com",
+        "fastled.github.io",
+    ):
         return None
     path = parsed.path.lstrip("/")
     if not path:
@@ -521,7 +520,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if args.dry_run or not todo:
         print(
             json.dumps(
-                {"dry_run": args.dry_run, "todo_count": len(todo), "parity": report.to_dict()},
+                {
+                    "dry_run": args.dry_run,
+                    "todo_count": len(todo),
+                    "parity": report.to_dict(),
+                },
                 indent=2,
             )
         )
@@ -641,7 +644,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_verify = sub.add_parser("verify", help="verify key+size parity across two buckets")
+    p_verify = sub.add_parser(
+        "verify", help="verify key+size parity across two buckets"
+    )
     _add_backend_args(p_verify, "src")
     _add_backend_args(p_verify, "dst")
     p_verify.add_argument("--prefix", default="")
@@ -652,14 +657,18 @@ def main(argv: list[str] | None = None) -> int:
         help="also fetch and SHA-256-verify representative public objects from this manifest",
     )
 
-    p_sync = sub.add_parser("sync", help="copy missing or mismatched objects src -> dst")
+    p_sync = sub.add_parser(
+        "sync", help="copy missing or mismatched objects src -> dst"
+    )
     _add_backend_args(p_sync, "src")
     _add_backend_args(p_sync, "dst")
     p_sync.add_argument("--prefix", default="")
     p_sync.add_argument("--workers", type=int, default=8)
     p_sync.add_argument("--dry-run", action="store_true")
 
-    p_slurper = sub.add_parser("slurper", help="start or poll a Cloudflare R2 Super Slurper job")
+    p_slurper = sub.add_parser(
+        "slurper", help="start or poll a Cloudflare R2 Super Slurper job"
+    )
     p_slurper.add_argument("--action", choices=("start", "status"), required=True)
     p_slurper.add_argument("--job-id", default=None)
     p_slurper.add_argument("--overwrite", action="store_true")
@@ -679,7 +688,8 @@ def main(argv: list[str] | None = None) -> int:
     p_slurper.add_argument("--dst-credentials", type=Path, default=None)
 
     p_mirrors = sub.add_parser(
-        "set-mirrors", help="update top-level mirrors[] and bump serial on manifest.json"
+        "set-mirrors",
+        help="update top-level mirrors[] and bump serial on manifest.json",
     )
     p_mirrors.add_argument("--manifest", type=Path, required=True)
     p_mirrors.add_argument("--mirror", action="append", required=True)

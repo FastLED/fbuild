@@ -34,7 +34,6 @@ import re
 import sys
 from pathlib import Path, PurePosixPath
 
-
 # Directories that are allowed to contain a `Cargo.toml`. Keep this list
 # in sync with the `[workspace] members` + `exclude` lists in the root
 # `Cargo.toml` and with `APPROVED_MEMBERS` in
@@ -240,7 +239,7 @@ def main() -> None:
         "FastLED/fbuild#560). New functionality must be folded into one of "
         "the existing crates as a module, not introduced as a brand-new "
         "crate. The approved Cargo project directories are: "
-        f"{sorted(APPROVED_CRATE_DIRS - {''}) }, plus the workspace root. "
+        f"{sorted(APPROVED_CRATE_DIRS - {''})}, plus the workspace root. "
         "If a new crate is genuinely justified, update "
         "`APPROVED_CRATE_DIRS` in `ci/hooks/crate_guard.py` AND "
         "`APPROVED_MEMBERS` in `ci/check_workspace_crates.py` in the same "

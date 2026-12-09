@@ -69,9 +69,7 @@ def check(root: Path) -> int:
     except RatchetError as error:
         print(error, file=sys.stderr)
         return 1
-    return subprocess.run(
-        basedpyright_command(paths), cwd=root, check=False
-    ).returncode
+    return subprocess.run(basedpyright_command(paths), cwd=root, check=False).returncode
 
 
 def main() -> int:

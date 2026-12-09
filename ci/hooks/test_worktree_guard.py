@@ -12,13 +12,13 @@ from unittest.mock import patch
 
 # Import the module under test from the same dir as this test file.
 sys.path.insert(0, os.path.dirname(__file__))
+import worktree_guard  # noqa: E402
 from worktree_guard import (  # noqa: E402
     is_inside_worktree,
     normalize_path,
     requests_worktree_isolation,
     session_cwd,
 )
-import worktree_guard  # noqa: E402
 
 
 class NormalizePathTests(unittest.TestCase):
@@ -60,9 +60,7 @@ class IsInsideWorktreeTests(unittest.TestCase):
 
     def test_windows_path(self) -> None:
         self.assertTrue(
-            is_inside_worktree(
-                "C:\\Users\\dev\\fbuild\\.claude\\worktrees\\fix-485"
-            ),
+            is_inside_worktree("C:\\Users\\dev\\fbuild\\.claude\\worktrees\\fix-485"),
         )
 
     def test_main_checkout_is_allowed(self) -> None:

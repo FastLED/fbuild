@@ -62,7 +62,9 @@ class Fixture:
         )
         return relative
 
-    def registry(self, scripts: dict[str, list[str]], untested: list[str], schema: int = 1) -> Path:
+    def registry(
+        self, scripts: dict[str, list[str]], untested: list[str], schema: int = 1
+    ) -> Path:
         lines = [f"schema = {schema}", "untested = ["]
         lines += [f'  "{stem}",' for stem in untested]
         lines.append("]")
@@ -101,12 +103,18 @@ class GateCoverageCase(unittest.TestCase):
         )
 
     def test_registry_entry_nobody_invokes_is_a_violation(self) -> None:
-        registry = coverage.Registry(scripts={"ghost": ("ci/test_ghost.py",)}, untested=())
-        self.assertIn("ghost: declared but no workflow invokes it", self.problems(registry))
+        registry = coverage.Registry(
+            scripts={"ghost": ("ci/test_ghost.py",)}, untested=()
+        )
+        self.assertIn(
+            "ghost: declared but no workflow invokes it", self.problems(registry)
+        )
 
     def test_declared_test_must_exist(self) -> None:
         self.fixture.gate("alpha")
-        registry = coverage.Registry(scripts={"alpha": ("ci/test_alpha.py",)}, untested=())
+        registry = coverage.Registry(
+            scripts={"alpha": ("ci/test_alpha.py",)}, untested=()
+        )
         self.assertIn("does not exist", self.problems(registry)[0])
 
     def test_declared_test_must_mention_its_subject(self) -> None:
@@ -114,7 +122,8 @@ class GateCoverageCase(unittest.TestCase):
         relative = self.fixture.covering_test("alpha", mentions="something else")
         registry = coverage.Registry(scripts={"alpha": (relative,)}, untested=())
         self.assertEqual(
-            self.problems(registry), [f"alpha: declared test {relative} never mentions it"]
+            self.problems(registry),
+            [f"alpha: declared test {relative} never mentions it"],
         )
 
     def test_covered_gate_with_a_real_test_passes(self) -> None:
@@ -142,7 +151,9 @@ class GateCoverageCase(unittest.TestCase):
     def test_stale_untested_entry_fails_once_a_test_lands(self) -> None:
         self.fixture.gate("alpha")
         relative = self.fixture.covering_test("alpha")
-        registry = coverage.Registry(scripts={"alpha": (relative,)}, untested=("alpha",))
+        registry = coverage.Registry(
+            scripts={"alpha": (relative,)}, untested=("alpha",)
+        )
         self.assertIn(
             f"alpha: listed as untested but declares tests ['{relative}']",
             self.problems(registry),
@@ -171,7 +182,14 @@ class GateCoverageCase(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             exit_code = coverage.main(
-                ["--root", str(self.fixture.root), "--registry", str(registry), "--budget", "0"]
+                [
+                    "--root",
+                    str(self.fixture.root),
+                    "--registry",
+                    str(registry),
+                    "--budget",
+                    "0",
+                ]
             )
         self.assertEqual(exit_code, 1)
         self.assertIn("alpha: invoked by alpha.yml", output.getvalue())

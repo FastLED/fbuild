@@ -46,7 +46,9 @@ class StripWorktreePrefixTests(unittest.TestCase):
         # Nested `.claude/worktrees/.claude/worktrees/...` should not
         # double-strip — the regex anchors at start and matches once.
         self.assertEqual(
-            _strip_worktree_prefix(".claude/worktrees/feat-x/.claude/worktrees/feat-y/crates/foo"),
+            _strip_worktree_prefix(
+                ".claude/worktrees/feat-x/.claude/worktrees/feat-y/crates/foo"
+            ),
             ".claude/worktrees/feat-y/crates/foo",
         )
 
@@ -86,8 +88,11 @@ class RelativeDirIntegrationTests(unittest.TestCase):
 
     def test_worktree_member_path_resolves_to_member(self) -> None:
         path = self._resolve(
-            ".claude", "worktrees", "feat-zccache-embedded-790-phase1",
-            "crates", "fbuild-build",
+            ".claude",
+            "worktrees",
+            "feat-zccache-embedded-790-phase1",
+            "crates",
+            "fbuild-build",
         )
         with patch("crate_guard.repo_root", return_value=self.root):
             rel = relative_dir(path)
@@ -101,8 +106,11 @@ class RelativeDirIntegrationTests(unittest.TestCase):
 
     def test_worktree_new_crate_still_rejected(self) -> None:
         path = self._resolve(
-            ".claude", "worktrees", "feat-foo",
-            "crates", "fbuild-brand-new-crate",
+            ".claude",
+            "worktrees",
+            "feat-foo",
+            "crates",
+            "fbuild-brand-new-crate",
         )
         with patch("crate_guard.repo_root", return_value=self.root):
             rel = relative_dir(path)

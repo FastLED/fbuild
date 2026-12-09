@@ -63,17 +63,21 @@ class ToolGuardTests(unittest.TestCase):
         self.assertEqual(result[0], "python")
 
     def test_extracts_powershell_command_field(self):
-        command = extract_command({
-            "tool_name": "PowerShell",
-            "tool_input": {"command": "cargo test"},
-        })
+        command = extract_command(
+            {
+                "tool_name": "PowerShell",
+                "tool_input": {"command": "cargo test"},
+            }
+        )
         self.assertEqual(command, "cargo test")
 
     def test_extracts_shell_script_field(self):
-        command = extract_command({
-            "tool_name": "Shell",
-            "tool_input": {"script": "cargo test"},
-        })
+        command = extract_command(
+            {
+                "tool_name": "Shell",
+                "tool_input": {"script": "cargo test"},
+            }
+        )
         self.assertEqual(command, "cargo test")
 
 

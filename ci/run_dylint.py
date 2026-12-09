@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", help="Check one edited file's crate instead of the workspace")
+    parser.add_argument(
+        "--package", help="Check one edited file's crate instead of the workspace"
+    )
     args = parser.parse_args(argv)
     activate()
     # Soldr's rustup route needs an explicit Cargo home when the surrounding
