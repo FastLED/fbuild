@@ -348,9 +348,12 @@ pub(crate) async fn run_qemu_process(
                         }
                     }
                     Err(_) => {
-                        final_outcome = Some(monitor.timeout_outcome());
-                        let _ = child.kill().await;
-                        break;
+                        // Recv poll elapsed — only terminate when an actual overall timeout expired.
+                        if monitor.timed_out() {
+                            final_outcome = Some(monitor.timeout_outcome());
+                            let _ = child.kill().await;
+                            break;
+                        }
                     }
                 }
             }
