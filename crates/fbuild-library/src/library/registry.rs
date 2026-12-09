@@ -94,7 +94,7 @@ fn select_version(
     metadata: &RegistryMetadata,
     version_spec: Option<&str>,
 ) -> Result<ResolvedLibrary> {
-    let version_req = version_spec.and_then(|s| parse_version_req(s.trim()));
+    let version_req = version_spec.map(parse_version_req).transpose()?.flatten();
     let best = metadata
         .versions
         .iter()
@@ -155,13 +155,67 @@ fn lenient_parse_version(s: &str) -> Option<semver::Version> {
 
 /// Parse a PlatformIO version constraint into a semver::VersionReq.
 ///
-/// Handles formats like: "^1.1.1", ">=3.4.0", "~2.0", "1.5.6", "@^6.3.0"
-fn parse_version_req(spec: &str) -> Option<semver::VersionReq> {
+/// Handles formats like: "^1.1.1", ">=3.4.0", "~2.0", "1.5.6", "@^6.3.0".
+/// `None` means "any version" (an empty or `*` spec); a constraint that cannot
+/// be parsed is an error, never a silent fallback to the newest release.
+fn parse_version_req(spec: &str) -> Result<Option<semver::VersionReq>> {
     let spec = spec.trim().trim_start_matches('@').trim();
     if spec.is_empty() || spec == "*" {
-        return None;
+        return Ok(None);
     }
-    semver::VersionReq::parse(spec).ok()
+    let normalized = normalize_constraint(spec);
+    semver::VersionReq::parse(&normalized)
+        .map(Some)
+        .map_err(|error| {
+            FbuildError::PackageError(format!(
+                "malformed library version constraint '{spec}': {error}"
+            ))
+        })
+}
+
+/// Rewrite a PlatformIO constraint into the syntax `semver::VersionReq` reads.
+///
+/// PlatformIO pins an exact release with a bare version (`7.4.2`) or `==`, and
+/// allows space-separated comparator lists (`>=7.0.0 <8.0.0`). semver reads a
+/// bare version as a caret requirement and wants `,` between clauses, so both
+/// spellings are translated before parsing (FastLED/fbuild#2309).
+fn normalize_constraint(spec: &str) -> String {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut pending_operator: Option<&str> = None;
+    for token in spec.split_whitespace() {
+        let clause = match pending_operator.take() {
+            Some(operator) => normalize_clause(&format!("{operator}{token}")),
+            None if is_bare_operator(token) => {
+                pending_operator = Some(token);
+                continue;
+            }
+            None => normalize_clause(token),
+        };
+        clauses.push(clause);
+    }
+    if let Some(operator) = pending_operator {
+        // A dangling operator cannot satisfy any version; keep it so the
+        // semver parse reports the original spec as malformed.
+        clauses.push(operator.to_string());
+    }
+    clauses.join(", ")
+}
+
+/// True for a token that is nothing but a comparator, split off its version
+/// by whitespace (e.g. the `==` in `== 7.4.2`).
+fn is_bare_operator(token: &str) -> bool {
+    matches!(token, "==" | "=" | ">=" | "<=" | ">" | "<" | "~" | "^")
+}
+
+/// Translate one comparator clause: `==X` -> `=X`, and a bare version -> `=X`.
+fn normalize_clause(clause: &str) -> String {
+    if let Some(rest) = clause.strip_prefix("==") {
+        return format!("={rest}");
+    }
+    if clause.starts_with(|c: char| c.is_ascii_digit()) {
+        return format!("={clause}");
+    }
+    clause.to_string()
 }
 
 #[cfg(test)]
@@ -282,7 +336,7 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_caret() {
-        let req = parse_version_req("^1.1.1").unwrap();
+        let req = parse_version_req("^1.1.1").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(1, 1, 1)));
         assert!(req.matches(&semver::Version::new(1, 9, 0)));
         assert!(!req.matches(&semver::Version::new(2, 0, 0)));
@@ -291,7 +345,7 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_tilde() {
-        let req = parse_version_req("~2.0").unwrap();
+        let req = parse_version_req("~2.0").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(2, 0, 0)));
         assert!(req.matches(&semver::Version::new(2, 0, 9)));
         assert!(!req.matches(&semver::Version::new(2, 1, 0)));
@@ -299,13 +353,38 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_exact() {
-        let req = parse_version_req("1.5.6").unwrap();
+        let req = parse_version_req("1.5.6").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(1, 5, 6)));
+        // A bare PlatformIO version is an exact pin, not a caret range.
+        assert!(!req.matches(&semver::Version::new(1, 5, 7)));
+        assert!(!req.matches(&semver::Version::new(1, 6, 0)));
+    }
+
+    #[test]
+    fn test_parse_version_req_platformio_spellings() {
+        let exact = parse_version_req("==1.5.6").unwrap().unwrap();
+        assert!(exact.matches(&semver::Version::new(1, 5, 6)));
+        assert!(!exact.matches(&semver::Version::new(1, 5, 7)));
+        let spaced = parse_version_req("== 1.5.6").unwrap().unwrap();
+        assert!(spaced.matches(&semver::Version::new(1, 5, 6)));
+        assert!(!spaced.matches(&semver::Version::new(1, 5, 7)));
+        let range = parse_version_req(">=7.0.0 <8.0.0").unwrap().unwrap();
+        assert!(range.matches(&semver::Version::new(7, 4, 3)));
+        assert!(!range.matches(&semver::Version::new(8, 0, 0)));
+        assert!(!range.matches(&semver::Version::new(6, 21, 5)));
+    }
+
+    #[test]
+    fn test_parse_version_req_malformed_is_an_error() {
+        let error = parse_version_req("not-a-version").unwrap_err();
+        assert!(matches!(error, FbuildError::PackageError(_)), "{error}");
+        assert!(error.to_string().contains("not-a-version"), "{error}");
+        assert!(parse_version_req(">=").is_err());
     }
 
     #[test]
     fn test_parse_version_req_with_at() {
-        let req = parse_version_req("@ ^6.3.0").unwrap();
+        let req = parse_version_req("@ ^6.3.0").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(6, 3, 0)));
         assert!(req.matches(&semver::Version::new(6, 12, 0)));
         assert!(!req.matches(&semver::Version::new(7, 0, 0)));
@@ -313,11 +392,47 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_star() {
-        assert!(parse_version_req("*").is_none());
+        assert!(parse_version_req("*").unwrap().is_none());
     }
 
     #[test]
     fn test_parse_version_req_empty() {
-        assert!(parse_version_req("").is_none());
+        assert!(parse_version_req("").unwrap().is_none());
+    }
+
+    // FastLED/fbuild#2309: PlatformIO spells an exact pin as a bare version
+    // (`7.4.2`) or `==`, allows space-separated comparator lists, and refuses
+    // to install the latest version when the constraint cannot be parsed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn platformio_version_pins_are_exact_and_malformed_specs_fail() {
+        let client = client(&[
+            lib("bblanchon", "ArduinoJson", "7.4.2"),
+            lib("bblanchon", "ArduinoJson", "7.4.3"),
+            lib("bblanchon", "ArduinoJson", "8.0.0"),
+        ])
+        .await;
+        for (spec, expected) in [
+            ("7.4.2", "7.4.2"),
+            ("==7.4.2", "7.4.2"),
+            (">=7.0.0 <8.0.0", "7.4.3"),
+            ("^7.4.2", "7.4.3"),
+        ] {
+            let resolved = resolve_library_with(&client, "bblanchon", "ArduinoJson", Some(spec))
+                .await
+                .unwrap_or_else(|error| panic!("constraint {spec} should resolve: {error}"));
+            assert_eq!(resolved.version, expected, "constraint {spec}");
+        }
+        let malformed =
+            resolve_library_with(&client, "bblanchon", "ArduinoJson", Some("not-a-version"))
+                .await
+                .expect_err("an unparseable constraint must not fall back to the latest version");
+        assert!(
+            matches!(malformed, FbuildError::PackageError(_)),
+            "{malformed}"
+        );
+        assert!(
+            malformed.to_string().contains("not-a-version"),
+            "{malformed}"
+        );
     }
 }
