@@ -101,3 +101,36 @@ fn content_hash_ignores_location_and_tracks_bytes() {
     assert_ne!(content_hash(b"a"), content_hash(b"b"));
     assert_eq!(content_hash(b"abc").len(), 32);
 }
+
+#[test]
+fn with_input_file_tracks_input_bytes_and_disables_cache_when_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tool = tmp.path().join("esptool");
+    write_tool(&tool, b"tool-bytes");
+
+    let input_a = tmp.path().join("a.elf");
+    let input_a_copy = tmp.path().join("copy_a.elf");
+    let input_b = tmp.path().join("b.elf");
+    std::fs::write(&input_a, b"elf-v1").unwrap();
+    std::fs::write(&input_a_copy, b"elf-v1").unwrap();
+    std::fs::write(&input_b, b"elf-v2").unwrap();
+
+    let key_a =
+        ArtifactKey::with_input_file(&tool, &input_a, &["esp32p4", "dio", "80m", "16MB"]).unwrap();
+    let key_a_copy =
+        ArtifactKey::with_input_file(&tool, &input_a_copy, &["esp32p4", "dio", "80m", "16MB"])
+            .unwrap();
+    let key_b =
+        ArtifactKey::with_input_file(&tool, &input_b, &["esp32p4", "dio", "80m", "16MB"]).unwrap();
+
+    assert_eq!(key_a, key_a_copy);
+    assert_ne!(key_a, key_b);
+    assert!(
+        ArtifactKey::with_input_file(
+            &tool,
+            &tmp.path().join("missing.elf"),
+            &["esp32p4", "dio", "80m", "16MB"],
+        )
+        .is_none()
+    );
+}

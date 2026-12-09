@@ -28,6 +28,7 @@ const CACHE_SCHEME: &str = "v1";
 pub(super) const CACHE_DIR_NAME: &str = "boot-artifacts";
 
 /// Cache key for one derived artifact.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct ArtifactKey {
     digest: String,
 }
@@ -59,6 +60,19 @@ impl ArtifactKey {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         Some(Self { digest: hex })
+    }
+
+    /// Derive a key from the producing tool, the content hash of `input_file`,
+    /// and every additional parameter that changes the produced bytes. Returns
+    /// `None` (cache disabled) if either the tool cannot be stamped or
+    /// `input_file` cannot be read.
+    pub(super) fn with_input_file(tool: &Path, input_file: &Path, parts: &[&str]) -> Option<Self> {
+        let bytes = std::fs::read(input_file).ok()?;
+        let hash = content_hash(&bytes);
+        let mut all_parts = Vec::with_capacity(parts.len() + 1);
+        all_parts.push(hash.as_str());
+        all_parts.extend_from_slice(parts);
+        Self::new(tool, &all_parts)
     }
 
     fn path_in(&self, cache_root: &Path) -> NormalizedPath {
@@ -113,8 +127,8 @@ impl ArtifactKey {
     }
 }
 
-/// Hex content hash of a partition CSV, for the `partitions.bin` key: the
-/// generated table depends on the CSV's bytes, not on where it lives.
+/// Hex content hash of an input file (e.g. a bootloader ELF or partition CSV):
+/// the derived artifact depends on the input's bytes, not on where it lives.
 pub(super) fn content_hash(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest[..16]
