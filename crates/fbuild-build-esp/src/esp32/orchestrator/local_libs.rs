@@ -6,8 +6,7 @@ use fbuild_core::Result;
 use fbuild_packages::library::library_compiler::JobGate;
 
 use super::super::esp32_compiler::Esp32Compiler;
-use crate::compiler::Compiler as _;
-use crate::flag_overlay::{LanguageExtraFlags, apply_overlay_flags};
+use crate::flag_overlay::LanguageExtraFlags;
 
 /// Compile each selected `lib/` library as an archive. `libraries` comes from
 /// [`crate::framework_libs::select_local_libraries`], so a library nothing
@@ -32,8 +31,9 @@ pub(super) async fn compile_local_libraries(
 ) -> Result<Vec<PathBuf>> {
     use fbuild_packages::Toolchain;
 
-    let c_flags = apply_overlay_flags(&compiler.c_flags(), src_overlay, "dummy.c");
-    let cpp_flags = apply_overlay_flags(&compiler.cpp_flags(), src_overlay, "dummy.cpp");
+    let unflags = crate::compiler::Compiler::build_unflags(compiler);
+    let (c_flags, cpp_flags) =
+        super::library_flags::library_compile_flags(compiler, src_overlay, unflags);
     // Use gcc-ar for LTO archives so the linker-plugin index is written.
     let ar_path = toolchain.get_ar_path();
     let gcc_ar_path = toolchain.get_gcc_ar_path();
@@ -145,8 +145,8 @@ impl ProjectLibrary {
         )
         .with_build_unflags(build_unflags.to_vec())
         .with_eh_frame_policy(eh_frame_policy);
-        let c_flags = apply_overlay_flags(&compiler.c_flags(), src_overlay, "dummy.c");
-        let cpp_flags = apply_overlay_flags(&compiler.cpp_flags(), src_overlay, "dummy.cpp");
+        let (c_flags, cpp_flags) =
+            super::library_flags::library_compile_flags(&compiler, src_overlay, build_unflags);
 
         let mut existing_lib_names = std::collections::HashSet::new();
         if let Ok(entries) = std::fs::read_dir(params.project_dir.join("lib")) {
@@ -227,3 +227,7 @@ impl ProjectLibrary {
         .await
     }
 }
+
+#[cfg(test)]
+#[path = "local_libs_tests.rs"]
+mod tests;
