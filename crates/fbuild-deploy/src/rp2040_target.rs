@@ -54,6 +54,12 @@ pub(super) fn preflash_eligible_port_names(candidates: &[PicoCdcPort]) -> BTreeS
         .collect()
 }
 
+fn matches_usb_serial(port: &PicoCdcPort, serial: &str) -> bool {
+    port.serial_number
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case(serial))
+}
+
 pub(super) fn resolve_requested_runtime_target(
     selector: &str,
     candidates: &[PicoCdcPort],
@@ -61,7 +67,7 @@ pub(super) fn resolve_requested_runtime_target(
     let matches: Vec<_> = if let Some(serial) = serial_selector(selector) {
         candidates
             .iter()
-            .filter(|candidate| candidate.serial_number.as_deref() == Some(serial))
+            .filter(|candidate| matches_usb_serial(candidate, serial))
             .collect()
     } else {
         candidates
@@ -69,24 +75,37 @@ pub(super) fn resolve_requested_runtime_target(
             .filter(|candidate| candidate.name == selector)
             .collect()
     };
-    match matches.as_slice() {
-        // An explicit selector never overrides known-unhealthy Windows PnP
-        // state: a phantom/problem devnode is a historical record, not a live
-        // endpoint, and opening or 1200-baud-touching it is guaranteed stale
-        // (FastLED/fbuild#1147).
-        [only] if only.health.is_known_unhealthy() => Err(FbuildError::DeployFailed(format!(
-            "RP2040 runtime selector {selector:?} matches {}, which Windows reports as not usable; fbuild will not open or reset a stale devnode record — reconnect the board (or enter BOOTSEL) and retry",
-            describe_unhealthy(only)
-        ))),
+    if matches.is_empty() {
+        return Err(FbuildError::DeployFailed(format!(
+            "RP2040 runtime selector {selector:?} did not match a catalogue-identified CDC port"
+        )));
+    }
+    let eligible: Vec<_> = matches
+        .iter()
+        .copied()
+        .filter(|candidate| !candidate.health.is_known_unhealthy())
+        .collect();
+    match eligible.as_slice() {
         [only] => Ok(RequestedRuntimeTarget {
             port: only.name.clone(),
             serial_number: only.serial_number.clone(),
             vendor_id: only.vendor_id,
             product_id: only.product_id,
         }),
-        [] => Err(FbuildError::DeployFailed(format!(
-            "RP2040 runtime selector {selector:?} did not match a catalogue-identified CDC port"
-        ))),
+        // An explicit selector never overrides known-unhealthy Windows PnP
+        // state: a phantom/problem devnode is a historical record, not a live
+        // endpoint, and opening or 1200-baud-touching it is guaranteed stale
+        // (FastLED/fbuild#1147).
+        [] => {
+            let details = matches
+                .iter()
+                .map(|port| describe_unhealthy(port))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(FbuildError::DeployFailed(format!(
+                "RP2040 runtime selector {selector:?} matches {details}, which Windows reports as not usable; fbuild will not open or reset a stale devnode record — reconnect the board (or enter BOOTSEL) and retry"
+            )))
+        }
         many => Err(FbuildError::DeployFailed(format!(
             "RP2040 runtime selector {selector:?} is ambiguous across: {}",
             many.iter()
@@ -118,7 +137,7 @@ pub(super) fn select_cdc_candidate(
     if let Some(serial) = requested_serial {
         let matching: Vec<_> = eligible
             .iter()
-            .filter(|port| port.serial_number.as_deref() == Some(serial))
+            .filter(|port| matches_usb_serial(port, serial))
             .collect();
         return match matching.as_slice() {
             [] => Ok(None),
@@ -387,5 +406,168 @@ mod tests {
         let ports = vec![cdc("COM5", Some("PICO-9"))];
         assert!(resolve_requested_runtime_target("COM5", &ports).is_ok());
         assert!(resolve_requested_runtime_target("SER=PICO-9", &ports).is_ok());
+    }
+
+    #[test]
+    fn resolve_requested_runtime_target_prefers_healthy_over_phantom_and_problem() {
+        let with_phantom = vec![
+            cdc_with_health(
+                "COM12",
+                Some("5303284720C4641C"),
+                PortHealth::Phantom {
+                    problem_code: Some(45),
+                    status: None,
+                },
+            ),
+            cdc_with_health(
+                "COM27",
+                Some("5303284720C4641C"),
+                PortHealth::HealthyPresent,
+            ),
+        ];
+        let target = resolve_requested_runtime_target("SER=5303284720C4641C", &with_phantom)
+            .expect("healthy renumbered endpoint must win over phantom history");
+        assert_eq!(target.port, "COM27");
+        assert_eq!(target.serial_number.as_deref(), Some("5303284720C4641C"));
+
+        let with_problem = vec![
+            cdc_with_health(
+                "COM12",
+                Some("5303284720C4641C"),
+                PortHealth::PresentProblem {
+                    problem_code: 31,
+                    status: None,
+                },
+            ),
+            cdc_with_health(
+                "COM27",
+                Some("5303284720C4641C"),
+                PortHealth::HealthyPresent,
+            ),
+        ];
+        let target = resolve_requested_runtime_target("SER=5303284720C4641C", &with_problem)
+            .expect("healthy endpoint must win over present-problem record");
+        assert_eq!(target.port, "COM27");
+    }
+
+    #[test]
+    fn usb_serial_matching_is_case_insensitive_in_target_and_candidate_selection() {
+        let ports = vec![
+            cdc_with_health(
+                "COM12",
+                Some("5303284720C4641C"),
+                PortHealth::Phantom {
+                    problem_code: None,
+                    status: None,
+                },
+            ),
+            cdc_with_health(
+                "COM27",
+                Some("5303284720C4641C"),
+                PortHealth::HealthyPresent,
+            ),
+        ];
+        let target = resolve_requested_runtime_target("ser=5303284720c4641c", &ports)
+            .expect("lowercase serial selector must match uppercase USB serial");
+        assert_eq!(target.port, "COM27");
+        assert_eq!(target.serial_number.as_deref(), Some("5303284720C4641C"));
+
+        let selected = select_cdc_candidate(
+            Some("COM12"),
+            Some("5303284720c4641c"),
+            &BTreeSet::from(["COM12".to_string()]),
+            &ports,
+        )
+        .unwrap()
+        .expect("lowercase requested_serial must match uppercase USB serial");
+        assert_eq!(selected.name, "COM27");
+    }
+
+    #[test]
+    fn unhealthy_only_serial_matches_keep_detailed_diagnostic() {
+        let single_phantom = vec![cdc_with_health(
+            "COM12",
+            Some("5303284720C4641C"),
+            PortHealth::Phantom {
+                problem_code: Some(45),
+                status: None,
+            },
+        )];
+        let single_msg = resolve_requested_runtime_target("ser=5303284720c4641c", &single_phantom)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            single_msg.contains("health phantom"),
+            "missing health: {single_msg}"
+        );
+        assert!(
+            single_msg.contains("problem code 45"),
+            "missing code: {single_msg}"
+        );
+
+        let only_unhealthy = vec![
+            cdc_with_health(
+                "COM12",
+                Some("5303284720C4641C"),
+                PortHealth::Phantom {
+                    problem_code: Some(45),
+                    status: None,
+                },
+            ),
+            cdc_with_health(
+                "COM14",
+                Some("5303284720C4641C"),
+                PortHealth::PresentProblem {
+                    problem_code: 31,
+                    status: None,
+                },
+            ),
+        ];
+        let multi_msg = resolve_requested_runtime_target("SER=5303284720C4641C", &only_unhealthy)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            multi_msg.contains("health phantom") && multi_msg.contains("problem code 31"),
+            "expected unhealthy diagnostic details for all matching records: {multi_msg}"
+        );
+        assert!(
+            !multi_msg.contains("is ambiguous across"),
+            "unhealthy-only matches must not be reported as ambiguous: {multi_msg}"
+        );
+    }
+
+    #[test]
+    fn multiple_healthy_serial_matches_still_report_ambiguity() {
+        let ports = vec![
+            cdc_with_health(
+                "COM10",
+                Some("5303284720C4641C"),
+                PortHealth::Phantom {
+                    problem_code: None,
+                    status: None,
+                },
+            ),
+            cdc_with_health(
+                "COM12",
+                Some("5303284720C4641C"),
+                PortHealth::HealthyPresent,
+            ),
+            cdc_with_health(
+                "COM27",
+                Some("5303284720C4641C"),
+                PortHealth::HealthyPresent,
+            ),
+        ];
+        let message = resolve_requested_runtime_target("SER=5303284720C4641C", &ports)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("is ambiguous across: COM12, COM27"),
+            "expected healthy ambiguity list without phantom COM10: {message}"
+        );
+        assert!(
+            !message.contains("COM10"),
+            "phantom port must not appear in healthy ambiguity error: {message}"
+        );
     }
 }
