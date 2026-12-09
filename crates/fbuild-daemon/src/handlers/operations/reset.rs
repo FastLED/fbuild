@@ -8,6 +8,30 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use std::sync::Arc;
 
+/// RAII guard that unconditionally completes reset preemption on drop,
+/// clearing `deploy_pending_ports`, `deploy_preempted_keys`, and the
+/// preemption tracker on success, error, timeout, panic, or cancellation
+/// (FastLED/fbuild#2319).
+struct ResetPreemptionGuard {
+    serial_manager: Arc<fbuild_serial::SharedSerialManager>,
+    port: String,
+}
+
+impl ResetPreemptionGuard {
+    fn new(serial_manager: Arc<fbuild_serial::SharedSerialManager>, port: String) -> Self {
+        Self {
+            serial_manager,
+            port,
+        }
+    }
+}
+
+impl Drop for ResetPreemptionGuard {
+    fn drop(&mut self) {
+        self.serial_manager.clear_preemption_sync(&self.port);
+    }
+}
+
 /// POST /api/reset
 ///
 /// Reset a device via serial port DTR/RTS toggling.
@@ -16,6 +40,17 @@ pub async fn reset(
     State(ctx): State<Arc<DaemonContext>>,
     Json(req): Json<ResetRequest>,
 ) -> (StatusCode, Json<OperationResponse>) {
+    reset_with_runner(ctx, req, fbuild_deploy::reset::reset_device).await
+}
+
+pub(crate) async fn reset_with_runner<F>(
+    ctx: Arc<DaemonContext>,
+    req: ResetRequest,
+    reset_fn: F,
+) -> (StatusCode, Json<OperationResponse>)
+where
+    F: FnOnce(&str, &str, bool) -> fbuild_core::Result<bool> + Send + 'static,
+{
     let request_id = req
         .request_id
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -57,6 +92,8 @@ pub async fn reset(
             Json(OperationResponse::fail(request_id, error.to_string())),
         );
     }
+    let preemption_guard =
+        ResetPreemptionGuard::new(Arc::clone(&ctx.serial_manager), req.port.clone());
 
     let platform_str = platform.to_string();
     // FastLED/fbuild#808 (CRITICAL): DTR/RTS toggling is fundamentally
@@ -66,14 +103,13 @@ pub async fn reset(
     const RESET_HARD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
     let result = tokio::time::timeout(
         RESET_HARD_DEADLINE,
-        tokio::task::spawn_blocking(move || {
-            fbuild_deploy::reset::reset_device(&platform_str, &port, verbose)
-        }),
+        tokio::task::spawn_blocking(move || reset_fn(&platform_str, &port, verbose)),
     )
     .await;
 
-    // Clear preemption
-    ctx.serial_manager.clear_preemption(&req.port).await;
+    // Release preemption immediately now that the reset attempt finished; the
+    // RAII guard also ensures cleanup on early returns, panics, or future drop.
+    drop(preemption_guard);
 
     let result = match result {
         Ok(inner) => inner,
