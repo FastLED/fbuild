@@ -118,11 +118,6 @@ struct RpcEntry {
     tx: Option<oneshot::Sender<Result<String, SessionError>>>,
 }
 
-type RpcWaiter = (
-    oneshot::Sender<Result<String, SessionError>>,
-    Option<String>,
-);
-
 struct Inner {
     sink: tokio::sync::Mutex<Option<WsSink>>,
     /// Serializes status checks plus FIFO registration with terminal/preempt
@@ -210,51 +205,14 @@ impl Inner {
         self.line_notify.notify_waiters();
     }
 
-    /// Dispatch one `data` line: to the oldest RPC waiter if one is
+    /// Dispatch one `data` line: to the matching RPC waiter if one is
     /// registered and the line is a `REMOTE:` reply, otherwise to the line
     /// queue.
     fn dispatch_data_line(&self, line: String) {
         #[cfg(test)]
         self.lines_received_for_test.fetch_add(1, Ordering::Relaxed);
         if let Some(stripped) = line.strip_prefix(REMOTE_PREFIX) {
-            let reply_id = serde_json::from_str::<serde_json::Value>(stripped)
-                .ok()
-                .and_then(|value| value.get("id").map(ToString::to_string));
-            if let Some(ref id) = reply_id {
-                let mut stale = self.stale_rpc_ids.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pos) = stale.iter().position(|old| old == id) {
-                    stale.remove(pos);
-                    #[cfg(test)]
-                    self.lines_discarded_for_test
-                        .fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-            }
-            let waiter = {
-                let mut fifo = self.rpc_fifo.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(ref id) = reply_id {
-                    fifo.iter()
-                        .position(|entry| entry.request_id.as_ref() == Some(id))
-                        .or_else(|| fifo.iter().position(|entry| entry.request_id.is_none()))
-                        .and_then(|pos| fifo.remove(pos))
-                } else {
-                    fifo.pop_front()
-                }
-            };
-            if let Some(entry) = waiter {
-                let delivered = entry
-                    .tx
-                    .is_some_and(|tx| tx.send(Ok(stripped.to_string())).is_ok());
-                #[cfg(test)]
-                if delivered {
-                    self.lines_delivered_for_test
-                        .fetch_add(1, Ordering::Relaxed);
-                } else {
-                    self.lines_discarded_for_test
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                #[cfg(not(test))]
-                let _ = delivered;
+            if self.dispatch_rpc_reply(stripped) {
                 return;
             }
         }
@@ -280,6 +238,7 @@ impl Inner {
                 got = ?kind,
                 "protocol desync: reply kind does not match the head of the FIFO"
             );
+            self.remove_rpc(entry.rpc_id);
             if let Some(tx) = entry.tx {
                 let _ = tx.send(Err(SessionError::ProtocolDesync));
             }
@@ -299,21 +258,6 @@ impl Inner {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|entry| entry.id != id);
-        }
-    }
-
-    fn abandon_rpc_id(&self, request_id: &str) {
-        let mut fifo = self.rpc_fifo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = fifo
-            .iter()
-            .position(|entry| entry.request_id.as_deref() == Some(request_id))
-        {
-            fifo.remove(pos);
-            let mut stale = self.stale_rpc_ids.lock().unwrap_or_else(|e| e.into_inner());
-            if stale.len() == 1024 {
-                stale.pop_front();
-            }
-            stale.push_back(request_id.to_string());
         }
     }
 
@@ -653,9 +597,10 @@ impl SerialSession {
             if self.inner.status() == SessionStatus::Preempted {
                 return Err(SessionError::Preempted);
             }
-            let rpc_id = rpc_waiter
-                .as_ref()
-                .map(|_| self.inner.next_rpc_id.fetch_add(1, Ordering::Relaxed));
+            if sink.is_none() {
+                return Err(SessionError::Closed);
+            }
+            let rpc_id = rpc_waiter.as_ref().map(|waiter| waiter.id);
             self.inner
                 .reply_fifo
                 .lock()
@@ -665,16 +610,8 @@ impl SerialSession {
                     tx: Some(tx),
                     rpc_id,
                 });
-            if let Some((rpc_waiter, request_id)) = rpc_waiter {
-                self.inner
-                    .rpc_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_back(RpcEntry {
-                        id: rpc_id.expect("RPC waiter has an ID"),
-                        request_id,
-                        tx: Some(rpc_waiter),
-                    });
+            if let Some(waiter) = rpc_waiter {
+                self.inner.register_rpc_waiter(waiter);
             }
             drop(_request_gate);
             match sink.as_mut() {
@@ -685,7 +622,10 @@ impl SerialSession {
                     )
                     .await
                 }
-                None => return Err(SessionError::Closed),
+                None => {
+                    self.inner.remove_rpc(rpc_id);
+                    return Err(SessionError::Closed);
+                }
             }
         };
         match send_result {
@@ -757,30 +697,48 @@ impl SerialSession {
         )
         .ok()
         .and_then(|value| value.get("id").map(ToString::to_string));
+        let rpc_id = self.inner.next_rpc_id.fetch_add(1, Ordering::Relaxed);
+        let mut guard = RpcWaiterGuard::new(&self.inner, rpc_id, request_id.clone());
 
         let data = format!("{line}\n");
         let encoded =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data.as_bytes());
         let msg = serde_json::to_string(&ClientMessage::Write { data: encoded })
             .expect("fbuild-python: ClientMessage::Write serialization is infallible");
-        self.send_and_await_reply_with_rpc_waiter(
-            msg,
-            ReplyKind::Write,
-            timeout,
-            Some((rpc_tx, request_id.clone())),
-        )
-        .await?;
+        if let Err(err) = self
+            .send_and_await_reply_with_rpc_waiter(
+                msg,
+                ReplyKind::Write,
+                timeout,
+                Some(RpcWaiter {
+                    id: rpc_id,
+                    tx: rpc_tx,
+                    request_id,
+                }),
+            )
+            .await
+        {
+            if err != SessionError::Timeout {
+                guard.disarm();
+                if err != SessionError::Preempted {
+                    self.inner.remove_rpc(Some(rpc_id));
+                }
+            }
+            return Err(err);
+        }
 
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         match tokio::time::timeout(remaining, rpc_rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(SessionError::Closed),
-            Err(_) => {
-                if let Some(id) = request_id {
-                    self.inner.abandon_rpc_id(&id);
-                }
-                Err(SessionError::Timeout)
+            Ok(Ok(result)) => {
+                guard.disarm();
+                result
             }
+            Ok(Err(_)) => {
+                guard.disarm();
+                self.inner.remove_rpc(Some(rpc_id));
+                Err(SessionError::Closed)
+            }
+            Err(_) => Err(SessionError::Timeout),
         }
     }
 
@@ -989,9 +947,11 @@ async fn reader_task(inner: Arc<Inner>, mut read: WsSource, auto_reconnect: bool
 
 mod attach;
 mod handshake;
+mod rpc;
 
 pub(crate) use attach::attach_message;
 pub(crate) use handshake::{DEFAULT_HANDSHAKE_TIMEOUT, HandshakeClock, HandshakeStage};
+use rpc::{RpcWaiter, RpcWaiterGuard};
 
 #[cfg(test)]
 #[path = "serial_session/tests.rs"]
