@@ -38,6 +38,10 @@ async fn resolve_library_with(
     version_spec: Option<&str>,
 ) -> Result<ResolvedLibrary> {
     tracing::info!("resolving library: {}...", name);
+    let version_req = match version_spec {
+        Some(spec) => parse_version_req(spec)?,
+        None => None,
+    };
     let metadata = if owner.is_empty() {
         select_owner(client, name).await?
     } else {
@@ -46,7 +50,7 @@ async fn resolve_library_with(
             .await
             .map_err(index_error)?
     };
-    let resolved = select_version(&metadata, version_spec)?;
+    let resolved = select_version(&metadata, version_spec, version_req.as_ref())?;
     tracing::info!(
         "resolved {}/{}@{}",
         resolved.owner,
@@ -89,17 +93,17 @@ async fn select_owner(client: &RegistryClient, name: &str) -> Result<RegistryMet
     }
 }
 
-/// The highest version of `metadata` satisfying `version_spec`.
+/// The highest version of `metadata` satisfying `version_req`.
 fn select_version(
     metadata: &RegistryMetadata,
     version_spec: Option<&str>,
+    version_req: Option<&semver::VersionReq>,
 ) -> Result<ResolvedLibrary> {
-    let version_req = version_spec.and_then(|s| parse_version_req(s.trim()));
     let best = metadata
         .versions
         .iter()
         .filter_map(|version| Some((lenient_parse_version(&version.name)?, version)))
-        .filter(|(parsed, _)| version_req.as_ref().is_none_or(|req| req.matches(parsed)))
+        .filter(|(parsed, _)| version_req.is_none_or(|req| req.matches(parsed)))
         .max_by(|(a, _), (b, _)| a.cmp(b));
     let Some((_, version)) = best else {
         return Err(no_matching_version(metadata, version_spec));
@@ -153,15 +157,70 @@ fn lenient_parse_version(s: &str) -> Option<semver::Version> {
     semver::Version::parse(&padded).ok()
 }
 
-/// Parse a PlatformIO version constraint into a semver::VersionReq.
+/// Parse a PlatformIO version constraint into a `semver::VersionReq`.
 ///
-/// Handles formats like: "^1.1.1", ">=3.4.0", "~2.0", "1.5.6", "@^6.3.0"
-fn parse_version_req(spec: &str) -> Option<semver::VersionReq> {
-    let spec = spec.trim().trim_start_matches('@').trim();
-    if spec.is_empty() || spec == "*" {
-        return None;
+/// Handles formats like: `"^1.1.1"`, `">=3.4.0"`, `"~2.0"`, `"1.5.6"` (exact),
+/// `"==1.5.6"` (exact), `">=7.0.0 <8.0.0"` (space-separated range), `"@^6.3.0"`.
+/// Empty specs and `"*"` mean "no constraint" (`Ok(None)`). Malformed
+/// constraints fail fast with [`FbuildError::PackageError`].
+fn parse_version_req(spec: &str) -> Result<Option<semver::VersionReq>> {
+    let trimmed = spec.trim();
+    let trimmed = trimmed.strip_prefix('@').map_or(trimmed, str::trim);
+    if trimmed.is_empty() || trimmed == "*" {
+        return Ok(None);
     }
-    semver::VersionReq::parse(spec).ok()
+
+    let comparators = normalize_comparators(trimmed, spec)?;
+    let normalized = comparators.join(", ");
+    let req = semver::VersionReq::parse(&normalized).map_err(|err| {
+        FbuildError::PackageError(format!("invalid version constraint '{spec}': {err}"))
+    })?;
+    Ok(Some(req))
+}
+
+fn normalize_comparators(trimmed: &str, original: &str) -> Result<Vec<String>> {
+    let mut comparators = Vec::new();
+    for segment in trimmed.split(',') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            return Err(FbuildError::PackageError(format!(
+                "invalid version constraint '{original}': empty comparator clause"
+            )));
+        }
+        let mut tokens = segment.split_whitespace();
+        while let Some(token) = tokens.next() {
+            let raw = if is_standalone_operator(token) {
+                let Some(version) = tokens.next() else {
+                    return Err(FbuildError::PackageError(format!(
+                        "invalid version constraint '{original}': dangling operator '{token}'"
+                    )));
+                };
+                format!("{token}{version}")
+            } else {
+                token.to_string()
+            };
+            comparators.push(normalize_comparator(&raw));
+        }
+    }
+    Ok(comparators)
+}
+
+fn is_standalone_operator(token: &str) -> bool {
+    matches!(token, "==" | ">=" | "<=" | ">" | "<" | "=" | "^" | "~")
+}
+
+fn normalize_comparator(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("==") {
+        return format!("={rest}");
+    }
+    if raw.starts_with(['^', '~', '>', '<', '=']) {
+        return raw.to_string();
+    }
+    let core = raw.split(['-', '+']).next().unwrap_or(raw);
+    if core.split('.').any(|part| matches!(part, "*" | "x" | "X")) {
+        return raw.to_string();
+    }
+    format!("={raw}")
 }
 
 #[cfg(test)]
@@ -282,7 +341,7 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_caret() {
-        let req = parse_version_req("^1.1.1").unwrap();
+        let req = parse_version_req("^1.1.1").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(1, 1, 1)));
         assert!(req.matches(&semver::Version::new(1, 9, 0)));
         assert!(!req.matches(&semver::Version::new(2, 0, 0)));
@@ -291,21 +350,120 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_tilde() {
-        let req = parse_version_req("~2.0").unwrap();
+        let req = parse_version_req("~2.0").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(2, 0, 0)));
         assert!(req.matches(&semver::Version::new(2, 0, 9)));
         assert!(!req.matches(&semver::Version::new(2, 1, 0)));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exact_pins_space_ranges_and_malformed_constraints_are_enforced() {
+        let client = client(&[
+            lib("bblanchon", "ArduinoJson", "7.4.2"),
+            lib("bblanchon", "ArduinoJson", "7.4.3"),
+            lib("bblanchon", "ArduinoJson", "8.0.0"),
+        ])
+        .await;
+
+        let exact = resolve_library_with(&client, "bblanchon", "ArduinoJson", Some("7.4.2"))
+            .await
+            .unwrap();
+        assert_eq!(exact.version, "7.4.2");
+
+        let double_eq = resolve_library_with(&client, "bblanchon", "ArduinoJson", Some("==7.4.2"))
+            .await
+            .unwrap();
+        assert_eq!(double_eq.version, "7.4.2");
+
+        let range =
+            resolve_library_with(&client, "bblanchon", "ArduinoJson", Some(">=7.0.0 <8.0.0"))
+                .await
+                .unwrap();
+        assert_eq!(range.version, "7.4.3");
+
+        let caret = resolve_library_with(&client, "bblanchon", "ArduinoJson", Some("^7.4.2"))
+            .await
+            .unwrap();
+        assert_eq!(caret.version, "7.4.3");
+
+        let err = resolve_library_with(&client, "bblanchon", "ArduinoJson", Some("not-a-version"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FbuildError::PackageError(_)),
+            "expected PackageError, got: {err:?}"
+        );
+    }
+
     #[test]
     fn test_parse_version_req_exact() {
-        let req = parse_version_req("1.5.6").unwrap();
+        let req = parse_version_req("1.5.6").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(1, 5, 6)));
+        assert!(!req.matches(&semver::Version::new(1, 5, 7)));
+    }
+
+    #[test]
+    fn test_parse_version_req_double_equals() {
+        for spec in ["==1.5.6", "== 1.5.6", "@==1.5.6"] {
+            let req = parse_version_req(spec).unwrap().unwrap();
+            assert!(req.matches(&semver::Version::new(1, 5, 6)), "{spec}");
+            assert!(!req.matches(&semver::Version::new(1, 5, 7)), "{spec}");
+        }
+    }
+
+    #[test]
+    fn test_parse_version_req_space_separated_ranges() {
+        for spec in [
+            ">=7.0.0 <8.0.0",
+            ">= 7.0.0 < 8.0.0",
+            ">=7.0.0, <8.0.0",
+            ">= 7.0.0, < 8.0.0",
+        ] {
+            let req = parse_version_req(spec).unwrap().unwrap();
+            assert!(!req.matches(&semver::Version::new(6, 9, 9)), "{spec}");
+            assert!(req.matches(&semver::Version::new(7, 0, 0)), "{spec}");
+            assert!(req.matches(&semver::Version::new(7, 4, 3)), "{spec}");
+            assert!(!req.matches(&semver::Version::new(8, 0, 0)), "{spec}");
+        }
+    }
+
+    #[test]
+    fn test_parse_version_req_wildcard_and_prerelease() {
+        let wildcard = parse_version_req("1.2.*").unwrap().unwrap();
+        assert!(wildcard.matches(&semver::Version::new(1, 2, 0)));
+        assert!(wildcard.matches(&semver::Version::new(1, 2, 9)));
+        assert!(!wildcard.matches(&semver::Version::new(1, 3, 0)));
+
+        let pre = parse_version_req("1.5.6-alpha.x").unwrap().unwrap();
+        assert!(pre.matches(&semver::Version::parse("1.5.6-alpha.x").unwrap()));
+        assert!(!pre.matches(&semver::Version::new(1, 5, 6)));
+    }
+
+    #[test]
+    fn test_parse_version_req_rejects_malformed() {
+        for spec in [
+            "not-a-version",
+            "@not-a-version",
+            "@@1.5.6",
+            "===1.5.6",
+            ">=7.0.0,",
+            ",>=7.0.0",
+            ">=7.0.0, , <8.0.0",
+            ">=",
+            "^",
+            "7.4.2 || 8.0.0",
+        ] {
+            let err = parse_version_req(spec).unwrap_err();
+            assert!(
+                matches!(err, FbuildError::PackageError(_)),
+                "expected PackageError for '{spec}', got: {err:?}"
+            );
+        }
     }
 
     #[test]
     fn test_parse_version_req_with_at() {
-        let req = parse_version_req("@ ^6.3.0").unwrap();
+        let req = parse_version_req("@ ^6.3.0").unwrap().unwrap();
         assert!(req.matches(&semver::Version::new(6, 3, 0)));
         assert!(req.matches(&semver::Version::new(6, 12, 0)));
         assert!(!req.matches(&semver::Version::new(7, 0, 0)));
@@ -313,11 +471,11 @@ mod tests {
 
     #[test]
     fn test_parse_version_req_star() {
-        assert!(parse_version_req("*").is_none());
+        assert!(parse_version_req("*").unwrap().is_none());
     }
 
     #[test]
     fn test_parse_version_req_empty() {
-        assert!(parse_version_req("").is_none());
+        assert!(parse_version_req("").unwrap().is_none());
     }
 }
