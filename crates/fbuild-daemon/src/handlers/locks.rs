@@ -45,11 +45,15 @@ fn port_matches(actual: &str, requested: &str) -> bool {
 }
 
 fn session_matches_request(session: &PortSessionInfo, request: &ClearLocksRequest) -> bool {
-    let port_matches_request = request
+    if request.port.is_none() && request.client_id.is_none() {
+        return request.stale;
+    }
+
+    let port_ok = request
         .port
         .as_deref()
-        .is_some_and(|port| port_matches(&session.port, port));
-    let client_matches_request = request.client_id.as_deref().is_some_and(|client_id| {
+        .is_none_or(|port| port_matches(&session.port, port));
+    let client_ok = request.client_id.as_deref().is_none_or(|client_id| {
         session.owner_client_id.as_deref() == Some(client_id)
             || session.writer_client_id.as_deref() == Some(client_id)
             || session
@@ -62,11 +66,7 @@ fn session_matches_request(session: &PortSessionInfo, request: &ClearLocksReques
                 .any(|client| client.client_id == client_id)
     });
 
-    if request.port.is_none() && request.client_id.is_none() {
-        request.serial && request.stale
-    } else {
-        port_matches_request || client_matches_request
-    }
+    port_ok && client_ok
 }
 
 fn session_stale_reason(session: &PortSessionInfo) -> Option<String> {
@@ -74,27 +74,17 @@ fn session_stale_reason(session: &PortSessionInfo) -> Option<String> {
         return Some("no active reader or writer clients".to_string());
     }
 
-    if let Some(owner_id) = session.owner_client_id.as_deref() {
-        if let Some(owner) = session.clients.iter().find(|c| c.client_id == owner_id) {
-            if let Some(pid) = owner.metadata.pid {
-                return if is_pid_alive(pid) {
-                    None
-                } else {
-                    Some(format!("owner pid {pid} is no longer running"))
-                };
-            }
-        }
-    }
-
-    let known_pids: Vec<u32> = session
-        .clients
-        .iter()
-        .filter_map(|client| client.metadata.pid)
-        .collect();
-    if !known_pids.is_empty() && known_pids.iter().all(|pid| !is_pid_alive(*pid)) {
+    if all_clients_dead(session) {
+        let mut dead_pids: Vec<u32> = session
+            .clients
+            .iter()
+            .filter_map(|client| client.metadata.pid)
+            .collect();
+        dead_pids.sort_unstable();
+        dead_pids.dedup();
         return Some(format!(
-            "all known client pid(s) are gone: {}",
-            known_pids
+            "all attached client pid(s) are gone: {}",
+            dead_pids
                 .iter()
                 .map(u32::to_string)
                 .collect::<Vec<_>>()
@@ -197,7 +187,7 @@ fn live_refusal_reason(session: &PortSessionInfo) -> String {
     if session
         .clients
         .iter()
-        .any(|client| client.metadata.pid.is_some())
+        .any(|client| client.metadata.pid.is_some_and(is_pid_alive))
     {
         return "at least one attached client pid is still running".to_string();
     }
@@ -289,12 +279,14 @@ pub async fn clear_locks(
     let keys: Vec<_> = ctx.project_locks.iter().map(|e| e.key().clone()).collect();
 
     for key in keys {
-        if let Some(entry) = ctx.project_locks.get(&key) {
-            if entry.value().try_lock().is_ok() {
-                drop(entry);
-                ctx.project_locks.remove(&key);
-                cleared_project_count += 1;
-            }
+        if ctx
+            .project_locks
+            .remove_if(&key, |_, lock| {
+                Arc::strong_count(lock) == 1 && lock.try_lock().is_ok()
+            })
+            .is_some()
+        {
+            cleared_project_count += 1;
         }
     }
 
@@ -686,6 +678,137 @@ mod tests {
         let Json(response) = clear_locks(State(ctx.clone()), Some(Json(req))).await;
 
         assert_eq!(response.cleared_serial_count, 1);
+        assert!(response.refused.is_empty());
+        assert!(ctx.serial_manager.get_port_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn clear_locks_does_not_evict_project_lock_with_external_arc_clone() {
+        let ctx = test_context();
+        let project = Path::new("/tmp/fbuild-external-arc-project");
+        let key = NormalizedPath::from(project);
+        let external = ctx.project_lock(project);
+
+        let Json(response) = clear_locks(State(ctx.clone()), None).await;
+
+        assert_eq!(response.cleared_project_count, 0);
+        assert!(ctx.project_locks.contains_key(&key));
+        let reacquired = ctx.project_lock(project);
+        assert!(
+            Arc::ptr_eq(&external, &reacquired),
+            "clear_locks evicted a project lock that still had an external Arc holder"
+        );
+
+        drop(reacquired);
+        drop(external);
+
+        let Json(after_drop) = clear_locks(State(ctx.clone()), None).await;
+        assert_eq!(after_drop.cleared_project_count, 1);
+        assert!(!ctx.project_locks.contains_key(&key));
+    }
+
+    #[tokio::test]
+    async fn clear_locks_stale_does_not_evict_session_with_dead_owner_and_live_reader() {
+        let ctx = test_context();
+        let mut session = SerialSession::new("COM_DEAD_OWNER_LIVE_READER".to_string(), 115200);
+        session.is_open = true;
+        session.owner_client_id = Some("client-dead".to_string());
+        session.reader_client_ids.insert("client-live".to_string());
+        for (client, pid) in [
+            ("client-dead", u32::MAX),
+            ("client-live", std::process::id()),
+        ] {
+            session.client_metadata.insert(
+                client.to_string(),
+                SerialClientMetadata {
+                    pid: Some(pid),
+                    exe: None,
+                    cwd: None,
+                    argv: None,
+                },
+            );
+        }
+        ctx.serial_manager.insert_session_for_test(session);
+
+        let req = ClearLocksRequest {
+            serial: true,
+            stale: true,
+            ..Default::default()
+        };
+        let Json(response) = clear_locks(State(ctx.clone()), Some(Json(req))).await;
+
+        assert_eq!(response.cleared_serial_count, 0);
+        assert_eq!(ctx.serial_manager.get_port_sessions().len(), 1);
+        assert!(
+            response
+                .refused
+                .iter()
+                .any(|msg| msg.contains("still running")),
+            "expected live-reader refusal, got {:?}",
+            response.refused
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_locks_port_and_client_id_filters_intersect_instead_of_union() {
+        let ctx = test_context();
+        insert_serial_session(&ctx, "COM1", "alice", Some(std::process::id()));
+        insert_serial_session(&ctx, "COM2", "bob", Some(std::process::id()));
+
+        let req = ClearLocksRequest {
+            port: Some("COM1".to_string()),
+            client_id: Some("bob".to_string()),
+            force: true,
+            ..Default::default()
+        };
+        let Json(response) = clear_locks(State(ctx.clone()), Some(Json(req))).await;
+
+        assert_eq!(response.cleared_serial_count, 0);
+        assert_eq!(ctx.serial_manager.get_port_sessions().len(), 2);
+        assert!(
+            response
+                .refused
+                .iter()
+                .any(|msg| msg.contains("no matching serial sessions found")),
+            "expected no-match refusal, got {:?}",
+            response.refused
+        );
+
+        // An exact (port, client_id) pair with force: true still closes only that session.
+        insert_serial_session(&ctx, "COM3", "bob", Some(std::process::id()));
+        let exact_req = ClearLocksRequest {
+            port: Some("COM3".to_string()),
+            client_id: Some("bob".to_string()),
+            force: true,
+            ..Default::default()
+        };
+        let Json(exact_response) = clear_locks(State(ctx.clone()), Some(Json(exact_req))).await;
+
+        assert_eq!(exact_response.cleared_serial_count, 1);
+        assert_eq!(
+            exact_response.cleared_serial_sessions,
+            vec!["COM3".to_string()]
+        );
+        assert_eq!(ctx.serial_manager.get_port_sessions().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn clear_locks_stale_without_serial_flag_closes_stale_session() {
+        let ctx = test_context();
+        insert_serial_session(&ctx, "COM_STALE_ONLY", "client-dead", Some(u32::MAX));
+
+        let req = ClearLocksRequest {
+            serial: false,
+            stale: true,
+            ..Default::default()
+        };
+        let Json(response) = clear_locks(State(ctx.clone()), Some(Json(req))).await;
+
+        assert_eq!(response.cleared_serial_count, 1, "{:?}", response.refused);
+        assert_eq!(
+            response.cleared_serial_sessions,
+            vec!["COM_STALE_ONLY".to_string()]
+        );
         assert!(response.refused.is_empty());
         assert!(ctx.serial_manager.get_port_sessions().is_empty());
     }
