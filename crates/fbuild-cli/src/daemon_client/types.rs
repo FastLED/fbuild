@@ -87,7 +87,7 @@ pub struct InstallDepsRequest {
     pub caller_cwd: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeployRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_dir_override: Option<String>,
@@ -172,13 +172,21 @@ pub struct DeployRequest {
     /// intentionally non-elevating; #1147 is the first daemon consumer.
     #[serde(default, skip_serializing_if = "is_default_usb_recovery_policy")]
     pub usb_recovery_policy: fbuild_core::usb::UsbRecoveryPolicy,
+    /// Resolved `--shrink` mode forwarded to the daemon (FastLED/fbuild#1459, #2326).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrink: Option<String>,
+    /// Resolved prebuilt-artifact policy (`disabled`/`libs`/`core`), forwarded
+    /// because the daemon does not inherit the caller's flags or environment
+    /// (FastLED/fbuild#2196, #2326).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prebuilt_libs: Option<String>,
 }
 
 fn is_default_usb_recovery_policy(policy: &fbuild_core::usb::UsbRecoveryPolicy) -> bool {
     *policy == fbuild_core::usb::UsbRecoveryPolicy::Default
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TestEmuRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_dir_override: Option<String>,
@@ -205,6 +213,14 @@ pub struct TestEmuRequest {
     pub caller_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pio_env: BTreeMap<String, String>,
+    /// Resolved `--shrink` mode forwarded to the daemon (FastLED/fbuild#1459, #2326).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrink: Option<String>,
+    /// Resolved prebuilt-artifact policy (`disabled`/`libs`/`core`), forwarded
+    /// because the daemon does not inherit the caller's flags or environment
+    /// (FastLED/fbuild#2196, #2326).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prebuilt_libs: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -608,4 +624,122 @@ pub struct ResetRequest {
     pub verbose: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_deploy_request(shrink: Option<&str>, prebuilt_libs: Option<&str>) -> DeployRequest {
+        DeployRequest {
+            build_dir_override: None,
+            project_dir: "/tmp/p".to_string(),
+            environment: Some("esp32s3".to_string()),
+            port: None,
+            lease_id: None,
+            lease_wait_ms: 0,
+            protocol: None,
+            transport: None,
+            monitor_after: false,
+            skip_build: false,
+            clean_build: false,
+            clean_all: false,
+            verbose: false,
+            monitor_timeout: None,
+            monitor_halt_on_error: None,
+            monitor_halt_on_success: None,
+            monitor_expect: None,
+            monitor_show_timestamp: true,
+            baud_rate: None,
+            no_probe_rs: false,
+            skip_flash_size_preflight: false,
+            to: None,
+            emulator: None,
+            target: None,
+            qemu: false,
+            qemu_timeout: 30,
+            request_id: None,
+            caller_pid: None,
+            caller_cwd: None,
+            src_dir: None,
+            caller_path: None,
+            output_dir: None,
+            pio_env: BTreeMap::new(),
+            usb_recovery_policy: fbuild_core::usb::UsbRecoveryPolicy::Default,
+            shrink: shrink.map(str::to_string),
+            prebuilt_libs: prebuilt_libs.map(str::to_string),
+        }
+    }
+
+    fn sample_test_emu_request(
+        shrink: Option<&str>,
+        prebuilt_libs: Option<&str>,
+    ) -> TestEmuRequest {
+        TestEmuRequest {
+            build_dir_override: None,
+            project_dir: "/tmp/p".to_string(),
+            environment: Some("esp32s3".to_string()),
+            verbose: false,
+            timeout: None,
+            halt_on_error: None,
+            halt_on_success: None,
+            expect: None,
+            emulator: None,
+            show_timestamp: true,
+            request_id: None,
+            caller_pid: None,
+            caller_cwd: None,
+            pio_env: BTreeMap::new(),
+            shrink: shrink.map(str::to_string),
+            prebuilt_libs: prebuilt_libs.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn deploy_request_shrink_and_prebuilt_libs_round_trip() {
+        let req = sample_deploy_request(Some("printf"), Some("disabled"));
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(wire.contains("\"shrink\":\"printf\""));
+        assert!(wire.contains("\"prebuilt_libs\":\"disabled\""));
+
+        let decoded: DeployRequest = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded.shrink.as_deref(), Some("printf"));
+        assert_eq!(decoded.prebuilt_libs.as_deref(), Some("disabled"));
+    }
+
+    #[test]
+    fn deploy_request_deserializes_without_shrink_and_prebuilt_libs() {
+        let req = sample_deploy_request(None, None);
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(!wire.contains("\"shrink\""));
+        assert!(!wire.contains("\"prebuilt_libs\""));
+
+        let decoded: DeployRequest = serde_json::from_str(&wire).unwrap();
+        assert!(decoded.shrink.is_none());
+        assert!(decoded.prebuilt_libs.is_none());
+    }
+
+    #[test]
+    fn test_emu_request_shrink_and_prebuilt_libs_round_trip() {
+        let req = sample_test_emu_request(Some("safe"), Some("core"));
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(wire.contains("\"shrink\":\"safe\""));
+        assert!(wire.contains("\"prebuilt_libs\":\"core\""));
+
+        let decoded: TestEmuRequest = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded.shrink.as_deref(), Some("safe"));
+        assert_eq!(decoded.prebuilt_libs.as_deref(), Some("core"));
+    }
+
+    #[test]
+    fn test_emu_request_deserializes_without_shrink_and_prebuilt_libs() {
+        let req = sample_test_emu_request(None, None);
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(!wire.contains("\"shrink\""));
+        assert!(!wire.contains("\"prebuilt_libs\""));
+
+        let decoded: TestEmuRequest = serde_json::from_str(&wire).unwrap();
+        assert!(decoded.shrink.is_none());
+        assert!(decoded.prebuilt_libs.is_none());
+    }
 }

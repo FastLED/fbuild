@@ -176,6 +176,24 @@ pub(crate) fn qemu_extra_build_flags(platform: fbuild_core::Platform, mcu: &str)
     }
 }
 
+/// Parse a wire-forwarded `--shrink` mode string (FastLED/fbuild#1459, #2326).
+///
+/// Absent or unrecognized values fall back to [`fbuild_build::shrink::ShrinkMode::default()`]
+/// so older clients and forward-compatible peers never fail deserialization.
+pub(crate) fn parse_shrink_mode(raw: Option<&str>) -> fbuild_build::shrink::ShrinkMode {
+    raw.and_then(|value| value.parse().ok()).unwrap_or_default()
+}
+
+/// Parse a wire-forwarded prebuilt-artifact policy string
+/// (FastLED/fbuild#2196, #2326).
+///
+/// Absent or unrecognized values fall back to [`fbuild_build::prebuilt::PrebuiltPolicy::default()`]
+/// (`Libs`).
+pub(crate) fn parse_prebuilt_policy(raw: Option<&str>) -> fbuild_build::prebuilt::PrebuiltPolicy {
+    raw.and_then(fbuild_build::prebuilt::PrebuiltPolicy::parse)
+        .unwrap_or_default()
+}
+
 /// RAII guard that sets `operation_in_progress` to true on creation and
 /// clears it when the *last* concurrent operation drops. Also tracks daemon
 /// state and current operation description.

@@ -2,9 +2,9 @@
 
 use super::common::{
     DeployRoute, EmulatorKind, OperationGuard, compute_esp32_image_hash, export_artifacts_bundle,
-    infer_default_emulator_kind, parse_deploy_route, qemu_extra_build_flags, resolve_build_dir,
-    resolve_client_path, resolve_env_platform, resolve_request_project_dir,
-    trust_device_hash_enabled,
+    infer_default_emulator_kind, parse_deploy_route, parse_prebuilt_policy, parse_shrink_mode,
+    qemu_extra_build_flags, resolve_build_dir, resolve_client_path, resolve_env_platform,
+    resolve_request_project_dir, trust_device_hash_enabled,
 };
 use super::deploy_port::{append_warning_to_stderr, choose_deploy_port};
 use super::deploy_port_wait::{PortWaitReporter, deploy_port_wait_budget};
@@ -184,38 +184,22 @@ pub async fn deploy(
             &env_name,
             fbuild_core::BuildProfile::Release,
         );
-        let params = fbuild_build::BuildParams {
-            prebuilt_libs: Default::default(),
-            project_dir: project_dir.clone(),
-            shrink: Default::default(),
-            env_name: env_name.clone(),
-            clean_all: req.clean_all,
-            clean_only: false,
-            clean: req.clean_build || req.clean_all,
-            profile: fbuild_core::BuildProfile::Release,
-            build_dir,
-            verbose: req.verbose,
-            jobs: None,
-            generate_compiledb: false,
-            compiledb_only: false,
-            log_sender: None,
-            symbol_analysis: false,
-            symbol_analysis_path: None,
-            no_timestamp: false,
-            src_dir: req.src_dir,
-            pio_env: req.pio_env,
-            extra_build_flags: if deploy_route == DeployRoute::Emulator(EmulatorKind::Qemu) {
-                board
-                    .as_ref()
-                    .map(|board| qemu_extra_build_flags(platform, &board.mcu))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
-            watch_set_cache: Some(Arc::clone(&ctx.watch_set_cache) as Arc<_>),
-            bloat_analysis: false,
-            caller_path: req.caller_path.clone(),
+        let extra_build_flags = if deploy_route == DeployRoute::Emulator(EmulatorKind::Qemu) {
+            board
+                .as_ref()
+                .map(|board| qemu_extra_build_flags(platform, &board.mcu))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
+        let params = build_deploy_params(
+            &req,
+            &project_dir,
+            &env_name,
+            build_dir,
+            extra_build_flags,
+            Some(Arc::clone(&ctx.watch_set_cache) as Arc<_>),
+        );
 
         // fbuild#813: orchestrator.build is now async — call directly,
         // no spawn_blocking. The daemon runtime is multi-threaded so
@@ -1520,6 +1504,42 @@ fn resolve_recovery_port(
         deployer_port
     } else {
         requested.or(deployer_port)
+    }
+}
+
+/// Construct [`fbuild_build::BuildParams`] for the pre-deploy build step.
+pub(crate) fn build_deploy_params(
+    req: &DeployRequest,
+    project_dir: &std::path::Path,
+    env_name: &str,
+    build_dir: PathBuf,
+    extra_build_flags: Vec<String>,
+    watch_set_cache: Option<Arc<dyn fbuild_build::build_fingerprint::WatchSetStampCache>>,
+) -> fbuild_build::BuildParams {
+    fbuild_build::BuildParams {
+        prebuilt_libs: parse_prebuilt_policy(req.prebuilt_libs.as_deref()),
+        project_dir: project_dir.to_path_buf(),
+        shrink: parse_shrink_mode(req.shrink.as_deref()),
+        env_name: env_name.to_string(),
+        clean_all: req.clean_all,
+        clean_only: false,
+        clean: req.clean_build || req.clean_all,
+        profile: fbuild_core::BuildProfile::Release,
+        build_dir,
+        verbose: req.verbose,
+        jobs: None,
+        generate_compiledb: false,
+        compiledb_only: false,
+        log_sender: None,
+        symbol_analysis: false,
+        symbol_analysis_path: None,
+        no_timestamp: false,
+        src_dir: req.src_dir.clone(),
+        pio_env: req.pio_env.clone(),
+        extra_build_flags,
+        watch_set_cache,
+        bloat_analysis: false,
+        caller_path: req.caller_path.clone(),
     }
 }
 

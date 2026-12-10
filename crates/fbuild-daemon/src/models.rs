@@ -98,7 +98,7 @@ pub struct BuildRequest {
 }
 
 /// POST /api/deploy
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DeployRequest {
     pub project_dir: String,
     pub environment: Option<String>,
@@ -188,6 +188,16 @@ pub struct DeployRequest {
     /// daemon remains unprivileged and merely carries this typed policy.
     #[serde(default)]
     pub usb_recovery_policy: fbuild_core::usb::UsbRecoveryPolicy,
+    /// Resolved `--shrink` mode (`auto`/`off`/`safe`/`aggressive`/`printf`).
+    /// Forwarded because the daemon does not inherit the caller's flags.
+    /// See FastLED/fbuild#1459, #2326.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrink: Option<String>,
+    /// Resolved prebuilt-artifact policy (`disabled`/`libs`/`core`), forwarded
+    /// because the daemon does not inherit the caller's flags or environment
+    /// (FastLED/fbuild#2196, #2326). Absent = `libs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prebuilt_libs: Option<String>,
 }
 
 fn default_qemu_timeout() -> u32 {
@@ -569,7 +579,7 @@ pub struct DeviceStatusResponse {
 }
 
 /// POST /api/test-emu — build firmware then run it in an emulator.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TestEmuRequest {
     pub project_dir: String,
     pub environment: Option<String>,
@@ -595,6 +605,16 @@ pub struct TestEmuRequest {
     /// Drop the `<env>` segment of the build-dir path (see [`BuildRequest::flatten_env`]).
     #[serde(default)]
     pub flatten_env: bool,
+    /// Resolved `--shrink` mode (`auto`/`off`/`safe`/`aggressive`/`printf`).
+    /// Forwarded because the daemon does not inherit the caller's flags.
+    /// See FastLED/fbuild#1459, #2326.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrink: Option<String>,
+    /// Resolved prebuilt-artifact policy (`disabled`/`libs`/`core`), forwarded
+    /// because the daemon does not inherit the caller's flags or environment
+    /// (FastLED/fbuild#2196, #2326). Absent = `libs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prebuilt_libs: Option<String>,
 }
 
 /// GET /api/cache/stats response.
@@ -1300,5 +1320,61 @@ mod tests {
                 .and_then(fbuild_build::prebuilt::PrebuiltPolicy::parse),
             Some(fbuild_build::prebuilt::PrebuiltPolicy::Disabled)
         );
+    }
+
+    #[test]
+    fn deploy_request_shrink_and_prebuilt_libs_round_trip() {
+        let json = r#"{
+            "project_dir": "/tmp/p",
+            "shrink": "printf",
+            "prebuilt_libs": "disabled"
+        }"#;
+        let req: DeployRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.shrink.as_deref(), Some("printf"));
+        assert_eq!(req.prebuilt_libs.as_deref(), Some("disabled"));
+
+        let wire = serde_json::to_string(&req).unwrap();
+        let round_tripped: DeployRequest = serde_json::from_str(&wire).unwrap();
+        assert_eq!(round_tripped.shrink.as_deref(), Some("printf"));
+        assert_eq!(round_tripped.prebuilt_libs.as_deref(), Some("disabled"));
+    }
+
+    #[test]
+    fn deploy_request_without_shrink_and_prebuilt_libs_deserializes_to_none() {
+        let json = r#"{"project_dir": "/tmp/p"}"#;
+        let req: DeployRequest = serde_json::from_str(json).unwrap();
+        assert!(req.shrink.is_none());
+        assert!(req.prebuilt_libs.is_none());
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(!wire.contains("\"shrink\""));
+        assert!(!wire.contains("\"prebuilt_libs\""));
+    }
+
+    #[test]
+    fn test_emu_request_shrink_and_prebuilt_libs_round_trip() {
+        let json = r#"{
+            "project_dir": "/tmp/p",
+            "shrink": "safe",
+            "prebuilt_libs": "core"
+        }"#;
+        let req: TestEmuRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(req.shrink.as_deref(), Some("safe"));
+        assert_eq!(req.prebuilt_libs.as_deref(), Some("core"));
+
+        let wire = serde_json::to_string(&req).unwrap();
+        let round_tripped: TestEmuRequest = serde_json::from_str(&wire).unwrap();
+        assert_eq!(round_tripped.shrink.as_deref(), Some("safe"));
+        assert_eq!(round_tripped.prebuilt_libs.as_deref(), Some("core"));
+    }
+
+    #[test]
+    fn test_emu_request_without_shrink_and_prebuilt_libs_deserializes_to_none() {
+        let json = r#"{"project_dir": "/tmp/p"}"#;
+        let req: TestEmuRequest = serde_json::from_str(json).unwrap();
+        assert!(req.shrink.is_none());
+        assert!(req.prebuilt_libs.is_none());
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(!wire.contains("\"shrink\""));
+        assert!(!wire.contains("\"prebuilt_libs\""));
     }
 }

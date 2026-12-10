@@ -1,7 +1,55 @@
 //! `fbuild build` handler and a couple of path / browser helpers.
 
+use super::args::{Cli, CliShrinkMode};
 use crate::daemon_client::{self, BuildRequest, DaemonClient};
 use crate::output;
+
+/// Global build-policy flags captured from [`Cli`] before matching subcommands,
+/// so `build`, `deploy`, and `test-emu` resolve and report `--shrink`/`--no-shrink`
+/// and `--no-prebuilt-libs`/`--prebuilt-core` identically (FastLED/fbuild#2326).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GlobalBuildPolicies {
+    pub shrink: Option<CliShrinkMode>,
+    pub no_shrink: bool,
+    pub no_prebuilt_libs: bool,
+    pub prebuilt_core: bool,
+}
+
+impl GlobalBuildPolicies {
+    pub(super) fn from_cli(cli: &Cli) -> Self {
+        Self {
+            shrink: cli.shrink,
+            no_shrink: cli.no_shrink,
+            no_prebuilt_libs: cli.no_prebuilt_libs,
+            prebuilt_core: cli.prebuilt_core,
+        }
+    }
+
+    pub(super) fn resolve_and_report(
+        self,
+        sub_shrink: Option<CliShrinkMode>,
+        sub_no_shrink: bool,
+        project_dir: &str,
+        environment: Option<&str>,
+        report: bool,
+    ) -> (
+        fbuild_build::shrink::ShrinkMode,
+        fbuild_build::prebuilt::PrebuiltPolicy,
+    ) {
+        let shrink_mode = fbuild_build::shrink::resolve_explicit(
+            self.shrink.map(fbuild_build::shrink::ShrinkMode::from),
+            sub_shrink.map(fbuild_build::shrink::ShrinkMode::from),
+            sub_no_shrink || self.no_shrink,
+        );
+        let prebuilt_policy =
+            super::prebuilt_notice::resolve_from_cli(self.no_prebuilt_libs, self.prebuilt_core);
+        if report {
+            super::shrink_notice::report_build_shrink(project_dir, environment, shrink_mode);
+            super::prebuilt_notice::report_build_prebuilt(prebuilt_policy);
+        }
+        (shrink_mode, prebuilt_policy)
+    }
+}
 
 pub async fn open_in_browser(url: &str) -> fbuild_core::Result<()> {
     let args: Vec<&str> = if fbuild_core::platform::host::is_windows() {
@@ -182,4 +230,81 @@ pub async fn normalize_path(path: &str) -> fbuild_core::Result<String> {
             fbuild_core::FbuildError::Other(format!("cannot resolve path '{}': {}", path, e))
         })?;
     Ok(canon.as_path().to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use crate::cli::args::Commands;
+    use clap::Parser;
+    use fbuild_build::prebuilt::PrebuiltPolicy;
+    use fbuild_build::shrink::ShrinkMode;
+
+    #[test]
+    fn deploy_resolves_subcommand_shrink_and_global_no_prebuilt_libs() {
+        let cli = Cli::try_parse_from([
+            "fbuild",
+            "--no-prebuilt-libs",
+            "deploy",
+            "--shrink=printf",
+            "tests/platform/esp32s3",
+        ])
+        .expect("deploy args must parse");
+        let policies = GlobalBuildPolicies::from_cli(&cli);
+        let Some(Commands::Deploy {
+            shrink, no_shrink, ..
+        }) = cli.command
+        else {
+            panic!("expected Commands::Deploy");
+        };
+        let (shrink_mode, prebuilt_policy) =
+            policies.resolve_and_report(shrink, no_shrink, "tests/platform/esp32s3", None, false);
+        assert_eq!(shrink_mode, ShrinkMode::Printf);
+        assert_eq!(prebuilt_policy, PrebuiltPolicy::Disabled);
+    }
+
+    #[test]
+    fn test_emu_resolves_subcommand_shrink_and_global_no_prebuilt_libs() {
+        let cli = Cli::try_parse_from([
+            "fbuild",
+            "--no-prebuilt-libs",
+            "test-emu",
+            "--shrink=safe",
+            "tests/platform/uno",
+        ])
+        .expect("test-emu args must parse");
+        let policies = GlobalBuildPolicies::from_cli(&cli);
+        let Some(Commands::TestEmu {
+            shrink, no_shrink, ..
+        }) = cli.command
+        else {
+            panic!("expected Commands::TestEmu");
+        };
+        let (shrink_mode, prebuilt_policy) =
+            policies.resolve_and_report(shrink, no_shrink, "tests/platform/uno", None, false);
+        assert_eq!(shrink_mode, ShrinkMode::Safe);
+        assert_eq!(prebuilt_policy, PrebuiltPolicy::Disabled);
+    }
+
+    #[test]
+    fn subcommand_no_shrink_overrides_global_shrink_for_deploy_and_test_emu() {
+        let cli = Cli::try_parse_from([
+            "fbuild",
+            "--shrink=aggressive",
+            "test-emu",
+            "--no-shrink",
+            "tests/platform/uno",
+        ])
+        .expect("args must parse");
+        let policies = GlobalBuildPolicies::from_cli(&cli);
+        let Some(Commands::TestEmu {
+            shrink, no_shrink, ..
+        }) = cli.command
+        else {
+            panic!("expected Commands::TestEmu");
+        };
+        let (shrink_mode, _) =
+            policies.resolve_and_report(shrink, no_shrink, "tests/platform/uno", None, false);
+        assert_eq!(shrink_mode, ShrinkMode::Off);
+    }
 }

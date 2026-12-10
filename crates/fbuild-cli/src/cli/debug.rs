@@ -554,41 +554,7 @@ pub async fn run_debug(
     if no_flash {
         output::progress("--no-flash: using the existing build without rebuilding/reflashing");
     } else {
-        output::progress(format!(
-            "Building and flashing '{}' (env={}) before attaching gdb...",
-            project_dir, target.env_name
-        ));
-        super::deploy::run_deploy(
-            project_dir.clone(),
-            Some(target.env_name.clone()),
-            port.clone(),
-            None,
-            None,
-            None,
-            None,
-            false,
-            false,
-            false,
-            false,
-            None,
-            None,
-            None,
-            None,
-            false,
-            false,
-            false,
-            30,
-            None,
-            false,
-            // `fbuild debug` has no skip flag: keep the preflight on.
-            false,
-            None,
-            None,
-            None,
-            None,
-            fbuild_core::usb::UsbRecoveryPolicy::Default,
-        )
-        .await?;
+        flash_for_debug(&project_dir, &target.env_name, port.as_deref()).await?;
     }
 
     let elf_path = resolve_debug_elf(&project_path)?;
@@ -649,6 +615,46 @@ pub async fn run_debug(
         });
     }
     Ok(())
+}
+
+async fn flash_for_debug(project_dir: &str, env_name: &str, port: Option<&str>) -> Result<()> {
+    output::progress(format!(
+        "Building and flashing '{}' (env={}) before attaching gdb...",
+        project_dir, env_name
+    ));
+    super::deploy::run_deploy(
+        project_dir.to_string(),
+        Some(env_name.to_string()),
+        port.map(str::to_string),
+        None,
+        None,
+        None,
+        None,
+        false,
+        false,
+        false,
+        false,
+        None,
+        None,
+        None,
+        None,
+        false,
+        false,
+        false,
+        30,
+        None,
+        false,
+        // `fbuild debug` has no skip flag: keep the preflight on.
+        false,
+        None,
+        None,
+        None,
+        None,
+        fbuild_core::usb::UsbRecoveryPolicy::Default,
+        fbuild_build::shrink::ShrinkMode::default(),
+        fbuild_build::prebuilt::PrebuiltPolicy::default(),
+    )
+    .await
 }
 
 #[cfg(test)]
