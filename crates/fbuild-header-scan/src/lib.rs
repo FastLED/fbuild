@@ -7,6 +7,7 @@
 //! independently testable and reusable.
 
 mod active;
+mod condition;
 mod scanner;
 mod walker;
 
