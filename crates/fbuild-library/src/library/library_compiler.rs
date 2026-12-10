@@ -426,7 +426,7 @@ pub async fn compile_library_link_inputs_gated(
         all_objects.len(),
         archive_path.display()
     );
-    archive_objects(ar_path, &all_objects, &archive_path).await?;
+    archive_objects(ar_path, &all_objects, &archive_path, archive_timeout()).await?;
 
     tracing::info!(
         "compiled library {}: {} changed / {} total files -> {}",
@@ -810,17 +810,43 @@ async fn build_include_flags(include_dirs: &[PathBuf], _temp_dir: &Path) -> Resu
     }
 }
 
-/// Create a static archive from object files.
-async fn archive_objects(ar_path: &Path, objects: &[PathBuf], output: &Path) -> Result<()> {
-    // Preserve the library archiver's 60s watchdog (#844).
-    fbuild_core::archive::create(
-        ar_path,
-        objects,
-        output,
-        "ar",
-        std::time::Duration::from_secs(60),
-    )
-    .await
+/// Default watchdog for one archiver invocation (#844).
+///
+/// `ar` over a library's object set is normally millisecond work, so a minute
+/// is already generous; on a loaded CI runner five fixtures stampeding the box
+/// can still exceed it, which turned a merge-queue group red with
+/// `Timeout("command timed out after 60s")` and no build defect
+/// (FastLED/fbuild#2399).
+pub(crate) const DEFAULT_ARCHIVE_TIMEOUT_SECS: u64 = 60;
+
+/// Environment override for [`DEFAULT_ARCHIVE_TIMEOUT_SECS`].
+pub(crate) const ARCHIVE_TIMEOUT_ENV: &str = "FBUILD_LIBRARY_ARCHIVE_TIMEOUT_SECS";
+
+/// Effective archiver watchdog: the env override when it is a positive second
+/// count, otherwise [`DEFAULT_ARCHIVE_TIMEOUT_SECS`]. Garbage (empty, `0`,
+/// `-5`, `1.5`, `60s`) never narrows or removes the hang guard.
+fn archive_timeout_from(raw: Option<&str>) -> std::time::Duration {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map_or_else(
+            || std::time::Duration::from_secs(DEFAULT_ARCHIVE_TIMEOUT_SECS),
+            std::time::Duration::from_secs,
+        )
+}
+
+/// Resolve the archiver watchdog from the live environment.
+fn archive_timeout() -> std::time::Duration {
+    archive_timeout_from(std::env::var(ARCHIVE_TIMEOUT_ENV).ok().as_deref())
+}
+
+/// Create a static archive from object files, bounded by `timeout`.
+async fn archive_objects(
+    ar_path: &Path,
+    objects: &[PathBuf],
+    output: &Path,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    fbuild_core::archive::create(ar_path, objects, output, "ar", timeout).await
 }
 
 /// Compute the object file path for a source file.
@@ -901,3 +927,9 @@ mod signal_tests;
 #[cfg(test)]
 #[path = "library_dispatch_tests.rs"]
 mod dispatch_tests;
+
+/// Archiver watchdog budget: default, override and propagation
+/// (FastLED/fbuild#2399). Separate file for the same LOC-gate reason.
+#[cfg(test)]
+#[path = "library_compiler_archive_timeout_tests.rs"]
+mod archive_timeout_tests;

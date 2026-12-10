@@ -287,6 +287,13 @@ jobs:
           uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build-engine --lib optional_framework_archive_preserves_only_referenced_initializers -- --ignored
           uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build-arm --lib optional_library_rescans_earlier_dependency_archive -- --ignored
       - name: Test library assembly and archive policies with native GCC
+        env:
+          # Five fixtures archive native GCC output in parallel; on a loaded
+          # runner `ar` alone has spent >60 s and killed a merge-group run with
+          # Timeout("command timed out after 60s") and no build defect
+          # (FastLED/fbuild#2399). 300 s keeps the hang guard while giving the
+          # pool the headroom a cold page cache needs.
+          FBUILD_LIBRARY_ARCHIVE_TIMEOUT_SECS: "300"
         run: |
           uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-library --lib library_assembly -- --include-ignored
           uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-library --lib archive_policy_tests -- --include-ignored
