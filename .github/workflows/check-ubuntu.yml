@@ -238,6 +238,9 @@ jobs:
           target-cache: true
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          # setup-soldr defaults prebuild-deps-flags to `--release`, so clear
+          # it to match `soldr cargo test` (dev profile; FastLED/fbuild#2395).
+          prebuild-deps-flags: ""
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           # Opt out of the implicit `SOLDR_LINKER=fast` injection so cargo /
           # rust-toolchain.toml stays in charge. Silences the routine
@@ -418,6 +421,9 @@ jobs:
           target-cache: true
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          # setup-soldr defaults prebuild-deps-flags to `--release`, so clear
+          # it to match `soldr cargo test` (dev profile; FastLED/fbuild#2395).
+          prebuild-deps-flags: ""
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           linker: platform-default
       - name: Run embedded-CPython facade tests
