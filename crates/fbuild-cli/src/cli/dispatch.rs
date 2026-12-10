@@ -9,7 +9,7 @@ use super::args::{BloatCmd, Cli, Commands, IdeAction, resolve_project_dir, rewri
 use super::bloat_lookup::run_bloat_lookup;
 use super::boards::run_boards;
 use super::bringup::run_bringup;
-use super::build::run_build;
+use super::build::{GlobalBuildPolicies, run_build};
 use super::build_progress::run_build_progress;
 use super::cache::run_cache;
 use super::clang_tools::{run_clang_tool, run_iwyu};
@@ -165,8 +165,10 @@ pub async fn async_main() {
         update_check::run_passive_check(env!("CARGO_PKG_VERSION"), &update_check_opts).await;
     });
 
-    // Extract top-level project_dir before matching (since match partially moves cli)
+    // Extract top-level project_dir and build-policy flags before matching
+    // (since match partially moves cli)
     let top_level_project_dir = cli.project_dir.clone();
+    let global_policies = GlobalBuildPolicies::from_cli(&cli);
 
     let result = match cli.command {
         Some(Commands::Symbols {
@@ -279,29 +281,13 @@ pub async fn async_main() {
             bloat_analysis,
         }) => {
             let project_dir = resolve_project_dir(project_dir, &top_level_project_dir);
-            // `--shrink` had no consumer at all until FastLED/fbuild#1459:
-            // an explicit request was accepted and then silently dropped.
-            // Report the decision honestly before the build starts — the only
-            // reducer wired to the link stage today is ESP32 `printf`.
-            let shrink_mode = fbuild_build::shrink::resolve_explicit(
-                cli.shrink.map(fbuild_build::shrink::ShrinkMode::from),
-                shrink.map(fbuild_build::shrink::ShrinkMode::from),
-                no_shrink || cli.no_shrink,
-            );
-            super::shrink_notice::report_build_shrink(
+            let (shrink_mode, prebuilt_policy) = global_policies.resolve_and_report(
+                shrink,
+                no_shrink,
                 &project_dir,
                 environment.as_deref(),
-                shrink_mode,
+                true,
             );
-            // Decision 8b's flags are resolved here, at the argv/env boundary
-            // (the daemon never reads the caller's environment), and reported
-            // honestly: the core-object serving ladder does not exist yet.
-            // The same resolved verdict is both reported and FORWARDED: a flag
-            // that changes the notice but not the request is the silent no-op
-            // FastLED/fbuild#2196 exists to remove.
-            let prebuilt_policy =
-                super::prebuilt_notice::resolve_from_cli(cli.no_prebuilt_libs, cli.prebuilt_core);
-            super::prebuilt_notice::report_build_prebuilt(prebuilt_policy);
             if platformio {
                 pio_build(
                     &project_dir,
@@ -360,12 +346,19 @@ pub async fn async_main() {
             emulator,
             target,
             output_dir,
-            shrink: _,
-            no_shrink: _,
+            shrink,
+            no_shrink,
             admin,
             no_admin,
         }) => {
             let project_dir = resolve_project_dir(project_dir, &top_level_project_dir);
+            let (shrink_mode, prebuilt_policy) = global_policies.resolve_and_report(
+                shrink,
+                no_shrink,
+                &project_dir,
+                environment.as_deref(),
+                !skip_build,
+            );
             if platformio {
                 pio_deploy(
                     &project_dir,
@@ -416,6 +409,8 @@ pub async fn async_main() {
                     } else {
                         fbuild_core::usb::UsbRecoveryPolicy::Default
                     },
+                    shrink_mode,
+                    prebuilt_policy,
                 )
                 .await
             }
@@ -659,8 +654,8 @@ pub async fn async_main() {
             project_dir,
             environment,
             verbose,
-            shrink: _,
-            no_shrink: _,
+            shrink,
+            no_shrink,
             timeout,
             halt_on_error,
             halt_on_success,
@@ -669,6 +664,13 @@ pub async fn async_main() {
             emulator,
         }) => {
             let project_dir = resolve_project_dir(project_dir, &top_level_project_dir);
+            let (shrink_mode, prebuilt_policy) = global_policies.resolve_and_report(
+                shrink,
+                no_shrink,
+                &project_dir,
+                environment.as_deref(),
+                true,
+            );
             run_test_emu(
                 project_dir,
                 environment,
@@ -679,6 +681,8 @@ pub async fn async_main() {
                 expect,
                 no_timestamp,
                 emulator,
+                shrink_mode,
+                prebuilt_policy,
             )
             .await
         }
@@ -893,6 +897,13 @@ pub async fn async_main() {
         None => {
             // Default action: deploy with monitor (like Python fbuild)
             let project_dir = cli.project_dir.unwrap_or_else(|| ".".to_string());
+            let (shrink_mode, prebuilt_policy) = global_policies.resolve_and_report(
+                None,
+                false,
+                &project_dir,
+                cli.environment.as_deref(),
+                true,
+            );
             if cli.platformio {
                 pio_deploy(
                     &project_dir,
@@ -940,6 +951,8 @@ pub async fn async_main() {
                     None,
                     None,
                     fbuild_core::usb::UsbRecoveryPolicy::Default,
+                    shrink_mode,
+                    prebuilt_policy,
                 )
                 .await
             }

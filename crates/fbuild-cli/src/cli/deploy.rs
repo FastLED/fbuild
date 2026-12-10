@@ -170,6 +170,8 @@ pub async fn run_deploy(
     target: Option<String>,
     output_dir: Option<String>,
     usb_recovery_policy: fbuild_core::usb::UsbRecoveryPolicy,
+    shrink: fbuild_build::shrink::ShrinkMode,
+    prebuilt_libs: fbuild_build::prebuilt::PrebuiltPolicy,
 ) -> fbuild_core::Result<()> {
     // Linux: make attached boards openable without root (FastLED/fbuild#1621).
     super::udev_install::ensure_device_access();
@@ -235,6 +237,8 @@ pub async fn run_deploy(
         output_dir,
         pio_env: daemon_client::capture_pio_env(),
         usb_recovery_policy,
+        shrink: Some(shrink.as_str().to_string()),
+        prebuilt_libs: Some(prebuilt_libs.as_str().to_string()),
     };
 
     let resp = client.deploy(&req).await?;
@@ -465,6 +469,8 @@ pub async fn run_test_emu(
     expect: Option<String>,
     no_timestamp: bool,
     emulator: Option<String>,
+    shrink: fbuild_build::shrink::ShrinkMode,
+    prebuilt_libs: fbuild_build::prebuilt::PrebuiltPolicy,
 ) -> fbuild_core::Result<()> {
     daemon_client::ensure_daemon_running().await?;
     let client = DaemonClient::new();
@@ -486,6 +492,8 @@ pub async fn run_test_emu(
         caller_pid,
         caller_cwd,
         pio_env: daemon_client::capture_pio_env(),
+        shrink: Some(shrink.as_str().to_string()),
+        prebuilt_libs: Some(prebuilt_libs.as_str().to_string()),
     };
 
     let resp = client.test_emu(&req).await?;

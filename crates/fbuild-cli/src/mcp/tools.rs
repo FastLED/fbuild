@@ -200,6 +200,8 @@ pub(super) async fn execute_tool(
                 output_dir: None,
                 pio_env: crate::daemon_client::capture_pio_env(),
                 usb_recovery_policy: fbuild_core::usb::UsbRecoveryPolicy::Default,
+                shrink: None,
+                prebuilt_libs: None,
             };
 
             let resp = client

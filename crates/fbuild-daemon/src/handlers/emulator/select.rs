@@ -300,38 +300,22 @@ pub async fn test_emu(
         }))
         .with_flatten_env(req.flatten_env)
         .resolve();
-        let params = fbuild_build::BuildParams {
-            prebuilt_libs: Default::default(),
-            project_dir: project_dir.clone(),
-            shrink: Default::default(),
-            env_name: env_name.clone(),
-            clean_all: false,
-            clean_only: false,
-            clean: false,
-            profile: fbuild_core::BuildProfile::Release,
-            build_dir,
-            verbose: req.verbose,
-            jobs: None,
-            generate_compiledb: false,
-            compiledb_only: false,
-            log_sender: None,
-            symbol_analysis: false,
-            symbol_analysis_path: None,
-            no_timestamp: false,
-            src_dir: None,
-            pio_env: req.pio_env.clone(),
-            extra_build_flags: if needs_qemu_flags {
-                board_for_flags
-                    .as_ref()
-                    .map(|b| crate::handlers::operations::qemu_extra_build_flags(platform, &b.mcu))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
-            watch_set_cache: Some(std::sync::Arc::clone(&ctx.watch_set_cache) as std::sync::Arc<_>),
-            bloat_analysis: false,
-            caller_path: None,
+        let extra_build_flags = if needs_qemu_flags {
+            board_for_flags
+                .as_ref()
+                .map(|b| crate::handlers::operations::qemu_extra_build_flags(platform, &b.mcu))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
+        let params = build_test_emu_params(
+            &req,
+            &project_dir,
+            &env_name,
+            build_dir,
+            extra_build_flags,
+            Some(std::sync::Arc::clone(&ctx.watch_set_cache) as std::sync::Arc<_>),
+        );
 
         let p = platform;
         // FastLED/fbuild#808 (CRITICAL): wall-clock cap on the
@@ -435,4 +419,91 @@ pub async fn test_emu(
             stderr: Some(emu_result.stderr),
         }),
     )
+}
+
+/// Construct [`fbuild_build::BuildParams`] for the pre-emulator build step.
+pub(crate) fn build_test_emu_params(
+    req: &crate::models::TestEmuRequest,
+    project_dir: &Path,
+    env_name: &str,
+    build_dir: PathBuf,
+    extra_build_flags: Vec<String>,
+    watch_set_cache: Option<Arc<dyn fbuild_build::build_fingerprint::WatchSetStampCache>>,
+) -> fbuild_build::BuildParams {
+    fbuild_build::BuildParams {
+        prebuilt_libs: crate::handlers::operations::parse_prebuilt_policy(
+            req.prebuilt_libs.as_deref(),
+        ),
+        project_dir: project_dir.to_path_buf(),
+        shrink: crate::handlers::operations::parse_shrink_mode(req.shrink.as_deref()),
+        env_name: env_name.to_string(),
+        clean_all: false,
+        clean_only: false,
+        clean: false,
+        profile: fbuild_core::BuildProfile::Release,
+        build_dir,
+        verbose: req.verbose,
+        jobs: None,
+        generate_compiledb: false,
+        compiledb_only: false,
+        log_sender: None,
+        symbol_analysis: false,
+        symbol_analysis_path: None,
+        no_timestamp: false,
+        src_dir: None,
+        pio_env: req.pio_env.clone(),
+        extra_build_flags,
+        watch_set_cache,
+        bloat_analysis: false,
+        caller_path: None,
+    }
+}
+
+#[cfg(test)]
+mod build_params_tests {
+    use super::*;
+    use crate::models::TestEmuRequest;
+    use fbuild_build::prebuilt::PrebuiltPolicy;
+    use fbuild_build::shrink::ShrinkMode;
+
+    #[test]
+    fn test_emu_build_params_propagates_shrink_and_prebuilt_libs() {
+        let json = r#"{
+            "project_dir": "/tmp/p",
+            "environment": "esp32s3",
+            "shrink": "printf",
+            "prebuilt_libs": "disabled"
+        }"#;
+        let req: TestEmuRequest = serde_json::from_str(json).unwrap();
+        let params = build_test_emu_params(
+            &req,
+            Path::new("/tmp/p"),
+            "esp32s3",
+            fbuild_paths::get_project_build_root(Path::new("/tmp/p"))
+                .join("esp32s3")
+                .join("release"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(params.shrink, ShrinkMode::Printf);
+        assert_eq!(params.prebuilt_libs, PrebuiltPolicy::Disabled);
+    }
+
+    #[test]
+    fn test_emu_build_params_defaults_when_fields_omitted() {
+        let json = r#"{"project_dir": "/tmp/p"}"#;
+        let req: TestEmuRequest = serde_json::from_str(json).unwrap();
+        let params = build_test_emu_params(
+            &req,
+            Path::new("/tmp/p"),
+            "uno",
+            fbuild_paths::get_project_build_root(Path::new("/tmp/p"))
+                .join("uno")
+                .join("release"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(params.shrink, ShrinkMode::Auto);
+        assert_eq!(params.prebuilt_libs, PrebuiltPolicy::Libs);
+    }
 }

@@ -549,3 +549,52 @@ mod reset_preemption_tests {
         let _ = release_tx.send(());
     }
 }
+
+mod deploy_build_params_tests {
+    use super::super::deploy::build_deploy_params;
+    use crate::models::DeployRequest;
+    use fbuild_build::prebuilt::PrebuiltPolicy;
+    use fbuild_build::shrink::ShrinkMode;
+    use std::path::Path;
+
+    #[test]
+    fn deploy_build_params_propagates_shrink_and_prebuilt_libs() {
+        let json = r#"{
+            "project_dir": "/tmp/p",
+            "environment": "esp32s3",
+            "shrink": "printf",
+            "prebuilt_libs": "disabled"
+        }"#;
+        let req: DeployRequest = serde_json::from_str(json).unwrap();
+        let params = build_deploy_params(
+            &req,
+            Path::new("/tmp/p"),
+            "esp32s3",
+            fbuild_paths::get_project_build_root(Path::new("/tmp/p"))
+                .join("esp32s3")
+                .join("release"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(params.shrink, ShrinkMode::Printf);
+        assert_eq!(params.prebuilt_libs, PrebuiltPolicy::Disabled);
+    }
+
+    #[test]
+    fn deploy_build_params_defaults_when_fields_omitted() {
+        let json = r#"{"project_dir": "/tmp/p"}"#;
+        let req: DeployRequest = serde_json::from_str(json).unwrap();
+        let params = build_deploy_params(
+            &req,
+            Path::new("/tmp/p"),
+            "uno",
+            fbuild_paths::get_project_build_root(Path::new("/tmp/p"))
+                .join("uno")
+                .join("release"),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(params.shrink, ShrinkMode::Auto);
+        assert_eq!(params.prebuilt_libs, PrebuiltPolicy::Libs);
+    }
+}

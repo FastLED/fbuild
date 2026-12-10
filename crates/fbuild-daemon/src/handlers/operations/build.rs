@@ -1,8 +1,8 @@
 //! `POST /api/build` — kick off a build (streaming or buffered).
 
 use super::common::{
-    OperationGuard, export_artifacts_bundle, resolve_build_dir, resolve_client_path,
-    resolve_env_platform, resolve_request_project_dir,
+    OperationGuard, export_artifacts_bundle, parse_prebuilt_policy, parse_shrink_mode,
+    resolve_build_dir, resolve_client_path, resolve_env_platform, resolve_request_project_dir,
 };
 use crate::context::DaemonContext;
 use crate::models::{BuildRequest, OperationResponse};
@@ -260,17 +260,9 @@ pub async fn build(
         let params = fbuild_build::BuildParams {
             // Decision 1: the request carries the verdict; the daemon never
             // reads its own environment for it (FastLED/fbuild#2196).
-            prebuilt_libs: req
-                .prebuilt_libs
-                .as_deref()
-                .and_then(fbuild_build::prebuilt::PrebuiltPolicy::parse)
-                .unwrap_or_default(),
+            prebuilt_libs: parse_prebuilt_policy(req.prebuilt_libs.as_deref()),
             project_dir: project_dir.clone(),
-            shrink: req
-                .shrink
-                .as_deref()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_default(),
+            shrink: parse_shrink_mode(req.shrink.as_deref()),
             env_name: env_name.clone(),
             clean_all: req.clean_all,
             clean_only: req.clean_only,
@@ -721,17 +713,9 @@ pub async fn build(
         let params = fbuild_build::BuildParams {
             // Decision 1: the request carries the verdict; the daemon never
             // reads its own environment for it (FastLED/fbuild#2196).
-            prebuilt_libs: req
-                .prebuilt_libs
-                .as_deref()
-                .and_then(fbuild_build::prebuilt::PrebuiltPolicy::parse)
-                .unwrap_or_default(),
+            prebuilt_libs: parse_prebuilt_policy(req.prebuilt_libs.as_deref()),
             project_dir: project_dir.clone(),
-            shrink: req
-                .shrink
-                .as_deref()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_default(),
+            shrink: parse_shrink_mode(req.shrink.as_deref()),
             env_name: env_name.clone(),
             clean_all: req.clean_all,
             clean_only: req.clean_only,
