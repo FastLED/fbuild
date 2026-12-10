@@ -218,6 +218,53 @@ fn pinned_entries_are_never_evicted() {
 }
 
 #[test]
+fn dead_pid_lease_is_reaped_and_evicted() {
+    let fx = fixture();
+    let stale = install(
+        &fx,
+        Kind::Toolchains,
+        "https://example.com/stale-lease.tar.gz",
+        800,
+    );
+    let live = install(
+        &fx,
+        Kind::Toolchains,
+        "https://example.com/live-lease.tar.gz",
+        800,
+    );
+    // PID 0 is guaranteed dead across all platforms (fbuild_core::platform::process::pid_is_alive).
+    fx.index
+        .pin(stale.id, 0, 1)
+        .expect("pin entry with dead pid");
+    pin(&fx, &live);
+
+    let pinned_before = fx
+        .index
+        .lookup(
+            Kind::Toolchains,
+            "https://example.com/stale-lease.tar.gz",
+            "1.0",
+        )
+        .expect("lookup")
+        .expect("entry exists");
+    assert_eq!(pinned_before.pinned, 1);
+
+    let report = reclaim(&fx.index, 800, false).expect("reclaim");
+
+    assert_eq!(
+        report.freed_bytes(),
+        800,
+        "dead-PID lease must be reaped so reclaim can evict the entry"
+    );
+    assert!(report.is_satisfied());
+    assert!(!dir_exists(&fx, stale.installed_path.as_deref().unwrap()));
+    assert!(
+        dir_exists(&fx, live.installed_path.as_deref().unwrap()),
+        "live-PID lease must remain protected"
+    );
+}
+
+#[test]
 fn a_zero_target_does_nothing() {
     let fx = fixture();
     let tool = install(

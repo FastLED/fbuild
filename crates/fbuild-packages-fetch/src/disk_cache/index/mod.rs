@@ -87,14 +87,54 @@ pub struct CacheIndex {
 impl CacheIndex {
     /// Open (or create) the index at the standard location under `cache_root`.
     /// Runs migrations if needed.
+    ///
+    /// If the existing `index.sqlite` is corrupt or not a SQLite database
+    /// (`SQLITE_CORRUPT` / `SQLITE_NOTADB` or failing `PRAGMA quick_check`),
+    /// the broken file is quarantined to `index.sqlite.corrupt.<epoch>`,
+    /// stale `-wal`/`-shm` sidecars are removed, and a fresh index is
+    /// initialized automatically.
     pub fn open(cache_root: &Path) -> rusqlite::Result<Self> {
-        let db_path = paths::index_path(cache_root);
         std::fs::create_dir_all(cache_root).map_err(|e| {
             rusqlite::Error::InvalidPath(PathBuf::from(format!(
                 "failed to create cache root: {}",
                 e
             )))
         })?;
+
+        match Self::open_and_init(cache_root) {
+            Ok(idx) => Ok(idx),
+            Err(err) if Self::is_corruption_error(&err) => {
+                match Self::quarantine_corrupt_index(cache_root) {
+                    Ok(Some(quarantined)) => {
+                        tracing::warn!(
+                            "disk_cache: corrupt SQLite index detected ({err}); \
+                             quarantined to {} and reinitializing fresh index",
+                            quarantined.display()
+                        );
+                    }
+                    Ok(None) => {
+                        tracing::warn!(
+                            "disk_cache: corrupt SQLite index detected ({err}); \
+                             cleaned sidecars and reinitializing fresh index"
+                        );
+                    }
+                    Err(io_err) => {
+                        tracing::warn!(
+                            "disk_cache: corrupt SQLite index detected ({err}), \
+                             but failed to quarantine {}: {io_err}",
+                            paths::index_path(cache_root).display()
+                        );
+                        return Err(err);
+                    }
+                }
+                Self::open_and_init(cache_root)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn open_and_init(cache_root: &Path) -> rusqlite::Result<Self> {
+        let db_path = paths::index_path(cache_root);
         let conn = Connection::open(&db_path)?;
 
         // WAL mode for crash safety and concurrent access
@@ -103,12 +143,83 @@ impl CacheIndex {
         // Enable foreign keys
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
+        Self::verify_integrity(&conn)?;
+
         let idx = Self {
             conn: Mutex::new(conn),
             cache_root: cache_root.to_path_buf(),
         };
         idx.migrate()?;
         Ok(idx)
+    }
+
+    /// Run a fast structural integrity probe so silent B-tree page corruption
+    /// is caught on open rather than surfacing later during builds or GC.
+    fn verify_integrity(conn: &Connection) -> rusqlite::Result<()> {
+        let status: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if status.eq_ignore_ascii_case("ok") {
+            Ok(())
+        } else {
+            Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(format!("PRAGMA quick_check failed: {status}")),
+            ))
+        }
+    }
+
+    fn is_corruption_error(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(sqlite_err, _)
+                if matches!(
+                    sqlite_err.code,
+                    rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+                )
+        )
+    }
+
+    /// Move a broken `index.sqlite` aside to `index.sqlite.corrupt.<epoch>`
+    /// (preserving it for forensics) and delete stale `-wal`/`-shm` sidecars.
+    fn quarantine_corrupt_index(cache_root: &Path) -> std::io::Result<Option<PathBuf>> {
+        let db_path = paths::index_path(cache_root);
+        let target = Self::next_corrupt_quarantine_path(cache_root);
+
+        let quarantined = match std::fs::rename(&db_path, &target) {
+            Ok(()) => Some(target),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+
+        for sidecar in [
+            paths::index_wal_path(cache_root),
+            paths::index_shm_path(cache_root),
+        ] {
+            if let Err(err) = std::fs::remove_file(&sidecar) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "disk_cache: failed to remove stale SQLite sidecar {}: {err}",
+                        sidecar.display()
+                    );
+                }
+            }
+        }
+
+        Ok(quarantined)
+    }
+
+    fn next_corrupt_quarantine_path(cache_root: &Path) -> PathBuf {
+        let epoch = Self::now_epoch();
+        let base = paths::index_corrupt_path(cache_root, epoch, None);
+        if !base.exists() {
+            return base;
+        }
+        for suffix in 1..u32::MAX {
+            let candidate = paths::index_corrupt_path(cache_root, epoch, Some(suffix));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        base
     }
 
     /// Open with an in-memory database (for testing).
