@@ -4,7 +4,9 @@ Data-driven configuration for Nordic NRF52 boards (ARM Cortex-M4F), embedded at 
 
 ## Files
 
-- **`nrf52840.json`** -- Flags for NRF52840 (Cortex-M4F)
+- **`nrf52832.json`** -- Flags for NRF52832 (Cortex-M4F, no native USB or CryptoCell)
+- **`nrf52833.json`** -- Flags for NRF52833 (Cortex-M4F, native USB, no CryptoCell)
+- **`nrf52840.json`** -- Flags for NRF52840 (Cortex-M4F, native USB, CryptoCell CC310)
 
 ## No LTO
 

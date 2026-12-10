@@ -11,6 +11,8 @@ use serde::Deserialize;
 use crate::compiler::{CompilerFlags, McuConfig, ObjcopyConfig, ProfileFlags};
 use crate::mcu_config::DefineEntry;
 
+const NRF52832_JSON: &str = include_str!("configs/nrf52832.json");
+const NRF52833_JSON: &str = include_str!("configs/nrf52833.json");
 const NRF52840_JSON: &str = include_str!("configs/nrf52840.json");
 
 /// Complete NRF52 MCU configuration parsed from JSON.
@@ -64,11 +66,14 @@ impl McuConfig for Nrf52McuConfig {
 
 /// Load the NRF52 MCU configuration for a specific MCU.
 pub fn get_nrf52_config_for_mcu(mcu: &str) -> Result<Nrf52McuConfig> {
-    let json = match mcu {
+    let mcu_lower = mcu.to_ascii_lowercase();
+    let json = match mcu_lower.as_str() {
+        "nrf52832" => NRF52832_JSON,
+        "nrf52833" => NRF52833_JSON,
         "nrf52840" => NRF52840_JSON,
         _ => {
             return Err(fbuild_core::FbuildError::ConfigError(format!(
-                "unsupported NRF52 MCU: '{}' (supported: nrf52840)",
+                "unsupported NRF52 MCU: '{}' (supported: nrf52832, nrf52833, nrf52840)",
                 mcu
             )));
         }
@@ -173,7 +178,7 @@ mod tests {
     fn no_profile_enables_lto_by_default() {
         // Every MCU with an embedded config; keep in sync with
         // `get_nrf52_config_for_mcu`.
-        const SUPPORTED_MCUS: &[&str] = &["nrf52840"];
+        const SUPPORTED_MCUS: &[&str] = &["nrf52832", "nrf52833", "nrf52840"];
         for mcu in SUPPORTED_MCUS {
             let config = get_nrf52_config_for_mcu(mcu).unwrap();
             for (name, profile) in &config.profiles {
@@ -203,5 +208,94 @@ mod tests {
         let defines = config.defines_map();
         assert_eq!(defines.get("ARDUINO"), Some(&"10808".to_string()));
         assert_eq!(defines.get("NRF52840_XXAA"), Some(&"1".to_string()));
+        assert_eq!(defines.get("USE_TINYUSB"), Some(&"1".to_string()));
+        assert_eq!(defines.get("USBCON"), Some(&"1".to_string()));
+        assert_eq!(defines.get("DX_CC_TEE"), Some(&"1".to_string()));
+    }
+
+    #[test]
+    fn test_nrf52832_board_config_resolves() {
+        let board =
+            fbuild_config::BoardConfig::from_board_id("adafruit_feather_nrf52832", &HashMap::new())
+                .unwrap();
+        let config = get_nrf52_config_for_mcu(&board.mcu).unwrap();
+        assert_eq!(config.name, "NRF52832");
+        assert_eq!(config.architecture, "arm-cortex-m4f");
+        assert!(
+            config
+                .compiler_flags
+                .common
+                .contains(&"-mcpu=cortex-m4".to_string())
+        );
+        assert!(
+            config
+                .compiler_flags
+                .common
+                .contains(&"-mfpu=fpv4-sp-d16".to_string())
+        );
+
+        let defines = config.defines_map();
+        assert_eq!(defines.get("ARDUINO"), Some(&"10808".to_string()));
+        assert_eq!(defines.get("NRF52832_XXAA"), Some(&"1".to_string()));
+        assert_eq!(defines.get("NRF52_SERIES"), Some(&"1".to_string()));
+        assert_eq!(defines.get("SOFTDEVICE_PRESENT"), Some(&"1".to_string()));
+        assert_eq!(
+            defines.get("ARDUINO_NRF52_ADAFRUIT"),
+            Some(&"1".to_string())
+        );
+        assert!(!defines.contains_key("USE_TINYUSB"));
+        assert!(!defines.contains_key("USBCON"));
+        assert!(!defines.contains_key("DX_CC_TEE"));
+        assert!(!defines.contains_key("NRF52840_XXAA"));
+    }
+
+    #[test]
+    fn test_nrf52833_board_config_resolves() {
+        for board_id in ["nrf52833_dk", "bbcmicrobit_v2"] {
+            let board =
+                fbuild_config::BoardConfig::from_board_id(board_id, &HashMap::new()).unwrap();
+            let config = get_nrf52_config_for_mcu(&board.mcu).unwrap();
+            assert_eq!(config.name, "NRF52833", "{board_id}");
+            assert_eq!(config.architecture, "arm-cortex-m4f", "{board_id}");
+            assert!(
+                config
+                    .compiler_flags
+                    .common
+                    .contains(&"-mcpu=cortex-m4".to_string()),
+                "{board_id}"
+            );
+
+            let defines = config.defines_map();
+            assert_eq!(defines.get("ARDUINO"), Some(&"10808".to_string()));
+            assert_eq!(defines.get("NRF52833_XXAA"), Some(&"1".to_string()));
+            assert_eq!(defines.get("NRF52_SERIES"), Some(&"1".to_string()));
+            assert_eq!(defines.get("USE_TINYUSB"), Some(&"1".to_string()));
+            assert_eq!(defines.get("USBCON"), Some(&"1".to_string()));
+            assert_eq!(defines.get("SOFTDEVICE_PRESENT"), Some(&"1".to_string()));
+            assert_eq!(
+                defines.get("ARDUINO_NRF52_ADAFRUIT"),
+                Some(&"1".to_string())
+            );
+            // nRF52833 does not include ARM CryptoCell CC310 (only nRF52840 does).
+            assert!(!defines.contains_key("DX_CC_TEE"), "{board_id}");
+            assert!(!defines.contains_key("NRF52840_XXAA"), "{board_id}");
+            assert!(!defines.contains_key("NRF52832_XXAA"), "{board_id}");
+        }
+    }
+
+    #[test]
+    fn test_nrf52_config_case_insensitive() {
+        assert_eq!(
+            get_nrf52_config_for_mcu("NRF52832").unwrap().name,
+            "NRF52832"
+        );
+        assert_eq!(
+            get_nrf52_config_for_mcu("NRF52833").unwrap().name,
+            "NRF52833"
+        );
+        assert_eq!(
+            get_nrf52_config_for_mcu("NRF52840").unwrap().name,
+            "NRF52840"
+        );
     }
 }

@@ -98,10 +98,17 @@ fn newest_api_dir(softdevice_dir: &Path, sd_name: &str, major: u32) -> Option<No
 }
 
 /// Drop the core's Nordic MDK system files (`nrfx/mdk/system_nrf52*.c`) other
-/// than `system_<mcu>.c`, the one Adafruit's chip guards would leave
-/// non-empty. A no-op when the core ships no system file for `mcu`.
+/// than the one for `mcu` (`system_nrf52.c` for nRF52832, `system_<mcu>.c`
+/// otherwise), the one Adafruit's chip guards would leave non-empty. A no-op
+/// when the core ships no system file for `mcu`.
 pub(crate) fn retain_mcu_system_source<P: AsRef<Path>>(core_sources: &mut Vec<P>, mcu: &str) {
-    let wanted = format!("system_{}.c", mcu.to_ascii_lowercase());
+    let mcu_lower = mcu.to_ascii_lowercase();
+    let wanted = match mcu_lower.as_str() {
+        // Nordic's nrfx MDK names the nRF52832 system file `system_nrf52.c`
+        // rather than `system_nrf52832.c`.
+        "nrf52832" => "system_nrf52.c".to_string(),
+        other => format!("system_{other}.c"),
+    };
     let mdk_dir = Path::new("nrfx").join("mdk");
     let mdk_system_file = |path: &Path| -> Option<String> {
         let name = path.file_name()?.to_string_lossy().into_owned();

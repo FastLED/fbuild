@@ -16,7 +16,7 @@ const STM32U5_JSON: &str = include_str!("configs/stm32u5.json");
 /// Load the STM32 MCU configuration for a specific MCU.
 ///
 /// Maps MCU name prefixes to the appropriate JSON config:
-/// - `stm32f103*` → STM32F1 (Cortex-M3)
+/// - `stm32f1*` → STM32F1 (Cortex-M3)
 /// - `stm32f4*` → STM32F4 (Cortex-M4F)
 /// - `stm32h7*` → STM32H7 (Cortex-M7)
 /// - `stm32u5*` → STM32U5 (Cortex-M33F)
@@ -26,7 +26,7 @@ const STM32U5_JSON: &str = include_str!("configs/stm32u5.json");
 /// - STM32L4xx (Cortex-M4F, no DSP): blocks FastLED/FastLED#975
 pub fn get_stm32_config_for_mcu(mcu: &str) -> Result<ArmMcuConfig> {
     let mcu_lower = mcu.to_lowercase();
-    let json = if mcu_lower.starts_with("stm32f103") {
+    let json = if mcu_lower.starts_with("stm32f1") {
         STM32F1_JSON
     } else if mcu_lower.starts_with("stm32f4") {
         STM32F4_JSON
@@ -36,7 +36,7 @@ pub fn get_stm32_config_for_mcu(mcu: &str) -> Result<ArmMcuConfig> {
         STM32U5_JSON
     } else {
         return Err(fbuild_core::FbuildError::ConfigError(format!(
-            "unsupported STM32 MCU: '{}' (supported prefixes: stm32f103, stm32f4, stm32h7, stm32u5/stm32u585; gaps tracked by FastLED/fbuild#385: stm32f0*, stm32l4*)",
+            "unsupported STM32 MCU: '{}' (supported prefixes: stm32f1, stm32f4, stm32h7, stm32u5/stm32u585; gaps tracked by FastLED/fbuild#385: stm32f0*, stm32l4*)",
             mcu
         )));
     };
@@ -213,5 +213,46 @@ mod tests {
     fn test_stm32u5_case_insensitive() {
         let config = get_stm32_config_for_mcu("STM32U585ZIT6Q").unwrap();
         assert_eq!(config.name, "STM32U5");
+    }
+
+    #[test]
+    fn test_stm32f100_and_f107_board_configs_resolve() {
+        for (board_id, expected_mcu) in [
+            ("disco_f100rb", "stm32f100rbt6"),
+            ("eval_f107vc", "stm32f107vct6"),
+        ] {
+            let board = fbuild_config::BoardConfig::from_board_id(
+                board_id,
+                &std::collections::HashMap::new(),
+            )
+            .unwrap();
+            assert_eq!(board.mcu, expected_mcu, "{board_id}");
+
+            let config = get_stm32_config_for_mcu(&board.mcu).unwrap();
+            assert_eq!(config.name, "STM32F1", "{board_id}");
+            assert_eq!(config.architecture, "arm-cortex-m3", "{board_id}");
+            assert!(
+                config
+                    .compiler_flags
+                    .common
+                    .contains(&"-mcpu=cortex-m3".to_string()),
+                "{board_id}"
+            );
+            assert!(
+                config.linker_flags.contains(&"-mcpu=cortex-m3".to_string()),
+                "{board_id}"
+            );
+            for flag in config
+                .compiler_flags
+                .common
+                .iter()
+                .chain(&config.linker_flags)
+            {
+                assert!(
+                    !flag.contains("mfloat-abi=hard") && !flag.contains("mfpu="),
+                    "{board_id} ({expected_mcu}) must not have FPU flags (found '{flag}')"
+                );
+            }
+        }
     }
 }

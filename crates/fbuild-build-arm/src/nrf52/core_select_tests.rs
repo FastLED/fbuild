@@ -170,3 +170,31 @@ fn system_named_files_outside_the_mdk_are_untouched() {
     retain_mcu_system_source(&mut sources, "nrf52840");
     assert_eq!(sources, vec![mdk("system_nrf52840.c"), elsewhere]);
 }
+
+#[test]
+fn nrf52832_retains_system_nrf52_c_only() {
+    let other = NormalizedPath::new("/core/nRF5/wiring.c");
+    for mcu in ["nrf52832", "NRF52832"] {
+        let mut sources = vec![
+            mdk("system_nrf52.c"),
+            mdk("system_nrf52833.c"),
+            mdk("system_nrf52840.c"),
+            other.clone(),
+        ];
+        retain_mcu_system_source(&mut sources, mcu);
+        assert_eq!(sources, vec![mdk("system_nrf52.c"), other.clone()], "{mcu}");
+    }
+}
+
+#[test]
+fn nrf52833_retains_system_nrf52833_c_only() {
+    let other = NormalizedPath::new("/core/nRF5/wiring.c");
+    let mut sources = vec![
+        mdk("system_nrf52.c"),
+        mdk("system_nrf52833.c"),
+        mdk("system_nrf52840.c"),
+        other.clone(),
+    ];
+    retain_mcu_system_source(&mut sources, "nrf52833");
+    assert_eq!(sources, vec![mdk("system_nrf52833.c"), other]);
+}
