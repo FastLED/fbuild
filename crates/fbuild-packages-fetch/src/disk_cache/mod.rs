@@ -370,4 +370,74 @@ mod tests {
         let report = cache.reconcile().unwrap();
         assert_eq!(report.orphan_files_removed, 0);
     }
+
+    #[test]
+    fn test_disk_cache_recovers_from_corrupt_garbage_index() {
+        let tmp = tempfile::tempdir_in(fbuild_paths::temp_subdir("disk-cache-corrupt-tests"))
+            .expect("tempdir");
+        let root = tmp.path();
+        let db_path = paths::index_path(root);
+        let wal_path = paths::index_wal_path(root);
+        let shm_path = paths::index_shm_path(root);
+
+        let garbage = b"not a valid sqlite database file at all - simulated ENOSPC garbage";
+        let stale_wal = b"stale-wal-sidecar-bytes";
+        let stale_shm = b"stale-shm-sidecar-bytes";
+        std::fs::write(&db_path, garbage).unwrap();
+        std::fs::write(&wal_path, stale_wal).unwrap();
+        std::fs::write(&shm_path, stale_shm).unwrap();
+
+        let cache = DiskCache::open_at(root)
+            .expect("DiskCache::open_at must recover from corrupt index.sqlite");
+
+        // Corrupt original must be quarantined as index.sqlite.corrupt.<epoch>
+        let quarantined: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("index.sqlite.corrupt.")
+            })
+            .collect();
+        assert_eq!(
+            quarantined.len(),
+            1,
+            "expected exactly one quarantined index.sqlite.corrupt.* file"
+        );
+        assert_eq!(
+            std::fs::read(quarantined[0].path()).unwrap().as_slice(),
+            garbage,
+            "quarantined file must preserve original corrupt bytes for forensics"
+        );
+
+        // Stale WAL/SHM bytes must not survive recovery
+        if wal_path.exists() {
+            assert_ne!(std::fs::read(&wal_path).unwrap().as_slice(), stale_wal);
+        }
+        if shm_path.exists() {
+            assert_ne!(std::fs::read(&shm_path).unwrap().as_slice(), stale_shm);
+        }
+
+        // Recovered cache must support normal record_install and lookup
+        let url = "https://example.com/recovered-pkg.tar.gz";
+        cache
+            .record_install(Kind::Packages, url, "1.2.3", "installed/pkg", 4096)
+            .expect("record_install after corruption recovery");
+        let found = cache
+            .lookup(Kind::Packages, url, "1.2.3")
+            .expect("lookup after corruption recovery")
+            .expect("entry must exist after record_install");
+        assert_eq!(found.installed_bytes, Some(4096));
+        assert_eq!(found.installed_path.as_deref(), Some("installed/pkg"));
+
+        // Reopen to prove the recovered index persists cleanly across restarts.
+        drop(cache);
+        let reopened = DiskCache::open_at(root).expect("reopen recovered cache");
+        let persisted = reopened
+            .lookup(Kind::Packages, url, "1.2.3")
+            .expect("lookup after reopen")
+            .expect("entry must persist across reopen");
+        assert_eq!(persisted.installed_bytes, Some(4096));
+    }
 }

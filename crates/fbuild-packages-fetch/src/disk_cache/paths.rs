@@ -133,6 +133,25 @@ pub fn index_path(cache_root: &Path) -> PathBuf {
     cache_root.join("index.sqlite")
 }
 
+/// WAL sidecar path for the SQLite index: `{cache_root}/index.sqlite-wal`
+pub fn index_wal_path(cache_root: &Path) -> PathBuf {
+    cache_root.join("index.sqlite-wal")
+}
+
+/// SHM sidecar path for the SQLite index: `{cache_root}/index.sqlite-shm`
+pub fn index_shm_path(cache_root: &Path) -> PathBuf {
+    cache_root.join("index.sqlite-shm")
+}
+
+/// Quarantine path for a corrupt SQLite index:
+/// `{cache_root}/index.sqlite.corrupt.{epoch}` (with optional collision suffix).
+pub fn index_corrupt_path(cache_root: &Path, epoch: i64, suffix: Option<u32>) -> PathBuf {
+    match suffix {
+        None => cache_root.join(format!("index.sqlite.corrupt.{epoch}")),
+        Some(n) => cache_root.join(format!("index.sqlite.corrupt.{epoch}.{n}")),
+    }
+}
+
 /// Archive entry path: `{cache_root}/archives/{kind}/{stem}/{hash}/{version}/`
 pub fn archive_entry_dir(cache_root: &Path, kind: Kind, url: &str, version: &str) -> PathBuf {
     let (stem, hash) = stem_and_hash(url);

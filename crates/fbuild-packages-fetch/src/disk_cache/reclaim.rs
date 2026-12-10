@@ -173,6 +173,13 @@ pub fn reclaim(
         return Ok(report);
     }
 
+    // Reap leases held by crashed/dead processes (matching `gc::run_gc`) so
+    // stale pins cannot block emergency disk-full recovery.
+    let reaped = index.reap_dead_leases()?;
+    if reaped > 0 {
+        tracing::info!("reclaim: reaped {reaped} dead-process lease(s)");
+    }
+
     let mut freed = 0u64;
     for kind in RECLAIM_ORDER {
         if freed >= needed_bytes {

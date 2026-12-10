@@ -455,3 +455,169 @@ fn test_migrations_idempotent_across_reopens() {
     let idx = CacheIndex::open(tmp.path()).unwrap();
     assert!(leases_has_refcount(&idx.conn.lock().unwrap()).unwrap());
 }
+
+/// A truncated SQLite file (valid header prefix cut short mid-page) must be
+/// quarantined and replaced with a fresh index on open.
+#[test]
+fn test_index_recovers_from_truncated_sqlite_file() {
+    let tmp = tempfile::tempdir_in(fbuild_paths::temp_subdir("disk-cache-index-corrupt"))
+        .expect("tempdir");
+    let root = tmp.path();
+    {
+        let idx = CacheIndex::open(root).unwrap();
+        idx.record_install(Kind::Packages, "https://example.com/a", "1.0", "p", 128)
+            .unwrap();
+    }
+
+    // Truncate index.sqlite mid-header/page so it still starts with SQLite magic
+    // but is structurally invalid.
+    let db_path = paths::index_path(root);
+    let raw = std::fs::read(&db_path).unwrap();
+    assert!(raw.len() > 256);
+    let truncated = &raw[..256];
+    std::fs::write(&db_path, truncated).unwrap();
+
+    let idx = CacheIndex::open(root).expect("CacheIndex::open must recover from truncated db");
+    assert_eq!(idx.entry_count().unwrap(), 0);
+    idx.record_install(Kind::Packages, "https://example.com/b", "2.0", "p2", 512)
+        .unwrap();
+    assert!(
+        idx.lookup(Kind::Packages, "https://example.com/b", "2.0")
+            .unwrap()
+            .is_some()
+    );
+
+    let quarantined: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("index.sqlite.corrupt.")
+        })
+        .collect();
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(
+        std::fs::read(quarantined[0].path()).unwrap().as_slice(),
+        truncated
+    );
+}
+
+/// A SQLite file whose page 1 header is intact (so PRAGMA journal_mode succeeds)
+/// but whose B-tree data page is corrupted must be detected via quick_check,
+/// quarantined, and reinitialized.
+#[test]
+fn test_index_recovers_from_corrupt_btree_page_via_quick_check() {
+    let tmp = tempfile::tempdir_in(fbuild_paths::temp_subdir("disk-cache-index-corrupt"))
+        .expect("tempdir");
+    let root = tmp.path();
+    {
+        let idx = CacheIndex::open(root).unwrap();
+        for i in 0..40 {
+            idx.record_install(
+                Kind::Packages,
+                &format!("https://example.com/pkg-{i}"),
+                "1.0",
+                &format!("installed/pkg-{i}"),
+                1024,
+            )
+            .unwrap();
+        }
+    }
+
+    // Overwrite bytes in the last page (leaving page 1 header & sqlite_master intact)
+    // to simulate silent B-tree page corruption after power loss.
+    let db_path = paths::index_path(root);
+    let mut raw = std::fs::read(&db_path).unwrap();
+    let page_size = 4096usize;
+    assert!(
+        raw.len() >= page_size * 2,
+        "expected multi-page sqlite db, got {} bytes",
+        raw.len()
+    );
+    let last_page_start = raw.len() - page_size;
+    for byte in &mut raw[last_page_start..last_page_start + 64] {
+        *byte = 0xFF;
+    }
+    std::fs::write(&db_path, &raw).unwrap();
+
+    let idx =
+        CacheIndex::open(root).expect("CacheIndex::open must recover from corrupt B-tree page");
+    assert_eq!(idx.entry_count().unwrap(), 0);
+
+    let quarantined: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("index.sqlite.corrupt.")
+        })
+        .collect();
+    assert_eq!(quarantined.len(), 1);
+}
+
+/// Repeated corruptions within the same second must preserve both forensic
+/// copies under distinct `index.sqlite.corrupt.*` filenames.
+#[test]
+fn test_repeated_corruption_preserves_distinct_quarantine_files() {
+    let tmp = tempfile::tempdir_in(fbuild_paths::temp_subdir("disk-cache-index-corrupt"))
+        .expect("tempdir");
+    let root = tmp.path();
+    let db_path = paths::index_path(root);
+
+    std::fs::write(&db_path, b"first-corrupt-payload").unwrap();
+    drop(CacheIndex::open(root).expect("first recovery"));
+
+    std::fs::write(&db_path, b"second-corrupt-payload").unwrap();
+    drop(CacheIndex::open(root).expect("second recovery"));
+
+    let mut payloads: Vec<Vec<u8>> = std::fs::read_dir(root)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("index.sqlite.corrupt.")
+        })
+        .map(|e| std::fs::read(e.path()).unwrap())
+        .collect();
+    payloads.sort();
+    assert_eq!(
+        payloads,
+        vec![
+            b"first-corrupt-payload".to_vec(),
+            b"second-corrupt-payload".to_vec(),
+        ]
+    );
+}
+
+/// Non-corruption SQLite errors (busy, read-only, cantopen) must never trigger
+/// quarantine.
+#[test]
+fn test_is_corruption_error_classification() {
+    let corrupt = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        None,
+    );
+    let notadb = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+        None,
+    );
+    let busy =
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None);
+    let readonly = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+        None,
+    );
+    let cantopen = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        None,
+    );
+
+    assert!(CacheIndex::is_corruption_error(&corrupt));
+    assert!(CacheIndex::is_corruption_error(&notadb));
+    assert!(!CacheIndex::is_corruption_error(&busy));
+    assert!(!CacheIndex::is_corruption_error(&readonly));
+    assert!(!CacheIndex::is_corruption_error(&cantopen));
+}
