@@ -119,6 +119,14 @@ impl AvrLinker {
             args.push(obj.to_string_lossy().to_string());
         }
 
+        // Group for circular deps + libraries from config. Archives go INSIDE
+        // it (FastLED/fbuild#2313): GNU ld resolves archives in a single pass,
+        // so a `lib_deps` / project-as-library archive calling a core symbol
+        // the sketch never references (`pinMode`, `micros`, ...) only links if
+        // `libframework.a` is rescanned. Teensy, ESP8266 and ESP32 group theirs
+        // the same way.
+        args.push("-Wl,--start-group".to_string());
+
         // Archives (already partitioned by `link()`): the framework archive
         // synthesised from raw `.o` framework objects + any real `.a` files
         // passed in. Archive-member selection drops unreferenced members so
@@ -128,8 +136,6 @@ impl AvrLinker {
             args.push(archive.to_string_lossy().to_string());
         }
 
-        // Group for circular deps + libraries from config
-        args.push("-Wl,--start-group".to_string());
         args.extend(self.mcu_config.linker_libs.iter().cloned());
         args.extend(extra.libs.iter().cloned());
         args.push("-Wl,--end-group".to_string());
@@ -339,6 +345,75 @@ mod tests {
         let (archives, objects) = partition_link_inputs(&inputs);
         assert!(archives.is_empty());
         assert_eq!(objects.len(), 2);
+    }
+
+    /// Build a linker for behaviour tests without touching a toolchain.
+    fn test_linker() -> AvrLinker {
+        AvrLinker::new(
+            PathBuf::from("/bin/avr-gcc"),
+            PathBuf::from("/bin/avr-ar"),
+            PathBuf::from("/bin/avr-gcc-ar"),
+            PathBuf::from("/bin/avr-objcopy"),
+            PathBuf::from("/bin/avr-size"),
+            "atmega328p",
+            get_avr_config().unwrap(),
+            BuildProfile::Release,
+            Some(32256),
+            Some(2048),
+            false,
+        )
+    }
+
+    /// FastLED/fbuild#2313: `libframework.a` and every `.a` archive from
+    /// `lib_deps` / project-as-library must sit INSIDE
+    /// `-Wl,--start-group ... -Wl,--end-group`, like the Teensy, ESP8266 and
+    /// ESP32 linkers. Outside the group GNU ld resolves archives in a single
+    /// pass, so a library archive that calls a core symbol the sketch never
+    /// references (`pinMode`, `micros`, ...) re-finds `libframework.a`
+    /// already scanned and the link fails with `undefined reference`.
+    #[test]
+    fn archives_are_inside_the_linker_group() {
+        let linker = test_linker();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let output_dir = tmp.path();
+        let elf_path = output_dir.join("firmware.elf");
+        let framework = output_dir.join(FRAMEWORK_ARCHIVE);
+        let libdep = PathBuf::from("/tmp/libdep.a");
+        let sketch_obj = PathBuf::from("/tmp/sketch.cpp.o");
+
+        let args = linker.build_link_args(
+            std::slice::from_ref(&sketch_obj),
+            &[framework.clone(), libdep.clone()],
+            output_dir,
+            &elf_path,
+            &LinkExtraArgs::default(),
+        );
+
+        let group_start = args
+            .iter()
+            .position(|a| a == "-Wl,--start-group")
+            .unwrap_or_else(|| panic!("missing -Wl,--start-group: {args:?}"));
+        let group_end = args
+            .iter()
+            .position(|a| a == "-Wl,--end-group")
+            .unwrap_or_else(|| panic!("missing -Wl,--end-group: {args:?}"));
+        assert!(group_start < group_end, "{args:?}");
+
+        for archive in [&framework, &libdep] {
+            let needle = archive.to_string_lossy().to_string();
+            let idx = args
+                .iter()
+                .position(|a| *a == needle)
+                .unwrap_or_else(|| panic!("{needle} missing from link args: {args:?}"));
+            assert!(
+                idx > group_start && idx < group_end,
+                "{needle} must be between --start-group and --end-group: {args:?}"
+            );
+        }
+
+        // GNU ld convention (and every sibling linker): objects first, group second.
+        let obj_idx = args.iter().position(|a| *a == "/tmp/sketch.cpp.o").unwrap();
+        assert!(obj_idx < group_start, "{args:?}");
     }
 
     /// #305: every per-platform linker must emit a `firmware.map` next to
