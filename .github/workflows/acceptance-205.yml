@@ -66,7 +66,16 @@ jobs:
     # SKIP the gate instead of running it there.
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    timeout-minutes: 45
+    # A gate compiles the test binary and then builds the fixture TWICE (plain
+    # and farm). Warm that is ~6 min per build; on a cold, loaded pool runner
+    # it has measured 16-20 min per build, so the per-build hang guard has to
+    # be widened (it is a hang detector, not a performance assertion -- see
+    # crates/fbuild-build/tests/env_isolated/esp32_include_farm_parity.rs,
+    # which asserts this pair stays consistent) and the job has to outlive
+    # two of those budgets plus the compile.
+    timeout-minutes: 90
+    env:
+      FBUILD_ACCEPTANCE_BUILD_TIMEOUT_SECS: 1800
     strategy:
       fail-fast: false
       matrix:
