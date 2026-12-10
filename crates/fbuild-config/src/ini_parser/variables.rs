@@ -1,16 +1,48 @@
-//! `${section.key}` variable reference resolution.
+//! `${section.key}` and `${sysenv.<VAR>}` variable reference resolution.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::values::parse_list_values;
 
-/// Resolve a variable reference like "section.key" or "env:name.key".
+/// Source of environment variables for `${sysenv.<VAR>}` interpolation.
+pub(super) enum SysEnvLookup<'a> {
+    /// Check `PioEnvOverrides` first, then fall back to `std::env::var`.
+    OverridesOrProcess(&'a BTreeMap<String, String>),
+    /// Check `PioEnvOverrides` first, then an explicit env map (never reads `std::env::var`).
+    OverridesOrMap(&'a BTreeMap<String, String>, &'a HashMap<String, String>),
+}
+
+impl SysEnvLookup<'_> {
+    fn get(&self, var_name: &str) -> Option<String> {
+        if var_name.is_empty() {
+            return None;
+        }
+        match self {
+            Self::OverridesOrProcess(overrides) => overrides
+                .get(var_name)
+                .cloned()
+                .or_else(|| std::env::var(var_name).ok()),
+            Self::OverridesOrMap(overrides, map) => overrides
+                .get(var_name)
+                .or_else(|| map.get(var_name))
+                .cloned(),
+        }
+    }
+}
+
+/// Resolve a variable reference like `"sysenv.VAR"`, `"section.key"`, or `"env:name.key"`.
 pub(super) fn resolve_variable(
     sections: &HashMap<String, HashMap<String, String>>,
     current_config: &HashMap<String, String>,
     reference: &str,
+    sysenv: &SysEnvLookup<'_>,
 ) -> String {
+    // PlatformIO's reserved `${sysenv.<VAR>}` prefix resolves from the environment
+    // (or empty string when unset) before consulting INI sections.
+    if let Some(var_name) = reference.strip_prefix("sysenv.") {
+        return sysenv.get(var_name).unwrap_or_default();
+    }
+
     // Try "section.key" format
     if let Some(dot_pos) = reference.find('.') {
         let section_ref = &reference[..dot_pos];

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use regex::Regex;
 
 use super::values::{parse_list_values, strip_inline_comment};
-use super::variables::resolve_variable;
+use super::variables::{SysEnvLookup, resolve_variable};
 
 /// Parse raw INI content into sections.
 pub(super) fn parse_ini(
@@ -90,6 +90,7 @@ pub(super) fn parse_ini(
 /// Resolve all `[env:*]` sections with inheritance.
 pub(super) fn resolve_all_envs(
     sections: &HashMap<String, HashMap<String, String>>,
+    sysenv: &SysEnvLookup<'_>,
 ) -> fbuild_core::Result<HashMap<String, HashMap<String, String>>> {
     let mut resolved = HashMap::new();
 
@@ -102,7 +103,7 @@ pub(super) fn resolve_all_envs(
     for env_name in &env_names {
         let config = resolve_env(sections, env_name, &mut HashSet::new())?;
         // Apply variable substitution
-        let substituted = substitute_vars(sections, &config);
+        let substituted = substitute_vars(sections, &config, sysenv);
         resolved.insert(env_name.clone(), substituted);
     }
 
@@ -218,10 +219,11 @@ pub(super) fn resolve_section(
     result
 }
 
-/// Apply `${section.key}` variable substitution.
+/// Apply `${section.key}` and `${sysenv.<VAR>}` variable substitution.
 pub(super) fn substitute_vars(
     sections: &HashMap<String, HashMap<String, String>>,
     config: &HashMap<String, String>,
+    sysenv: &SysEnvLookup<'_>,
 ) -> HashMap<String, String> {
     let re = Regex::new(r"\$\{([^}]+)\}")
         .expect("fbuild-config: ini variable substitution regex is a valid pattern");
@@ -234,7 +236,7 @@ pub(super) fn substitute_vars(
             let next = re
                 .replace_all(&current, |caps: &regex::Captures| {
                     let reference = &caps[1];
-                    resolve_variable(sections, config, reference)
+                    resolve_variable(sections, config, reference, sysenv)
                 })
                 .to_string();
 
