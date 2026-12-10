@@ -3,7 +3,7 @@
 //! Features:
 //! - Sections: `[env:name]`, `[platformio]`, custom sections
 //! - `extends` directive for environment inheritance
-//! - Variable substitution: `${section.key}` or `${env:section.key}`
+//! - Variable substitution: `${section.key}`, `${env:section.key}`, and `${sysenv.VAR}`
 //! - Multi-line values (continuation lines starting with whitespace)
 //! - Inline comments (` ; comment` or ` # comment`)
 //! - Base `[env]` section merged into all `[env:*]` sections
@@ -26,15 +26,19 @@ mod tests_inline_comments;
 #[cfg(test)]
 #[path = "tests_library_archive.rs"]
 mod tests_library_archive;
+#[cfg(test)]
+#[path = "tests_sysenv.rs"]
+mod tests_sysenv;
 mod values;
 mod variables;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use self::parser::{parse_ini, resolve_all_envs};
+use self::parser::{parse_ini, resolve_all_envs, substitute_vars};
 pub use self::values::parse_flags;
 use self::values::{parse_lib_deps, parse_list_values, parse_path_list, strip_inline_comment};
+use self::variables::SysEnvLookup;
 use crate::pio_env::PioEnvOverrides;
 
 /// Parsed platformio.ini configuration.
@@ -66,9 +70,33 @@ impl PlatformIOConfig {
     /// The overrides are consulted by getters before falling back to INI values,
     /// allowing CLI callers to forward env vars to the daemon over HTTP without
     /// the daemon process needing to inherit them.
+    ///
+    /// `${sysenv.<VAR>}` references check `overrides` first and then fall back
+    /// to `std::env::var`, expanding unset variables to `""`.
     pub fn from_path_with_overrides(
         path: &Path,
         overrides: PioEnvOverrides,
+    ) -> fbuild_core::Result<Self> {
+        Self::load_from_path(path, overrides, None)
+    }
+
+    /// Parse a platformio.ini file with explicit `PLATFORMIO_*` overrides and an
+    /// isolated `${sysenv.<VAR>}` environment lookup map.
+    ///
+    /// `${sysenv.<VAR>}` references look up `<VAR>` in `overrides` first and then
+    /// in `sysenv`, without reading `std::env::var`. Unset variables expand to `""`.
+    pub fn from_path_with_sysenv(
+        path: &Path,
+        overrides: PioEnvOverrides,
+        sysenv: &HashMap<String, String>,
+    ) -> fbuild_core::Result<Self> {
+        Self::load_from_path(path, overrides, Some(sysenv))
+    }
+
+    fn load_from_path(
+        path: &Path,
+        overrides: PioEnvOverrides,
+        explicit_sysenv: Option<&HashMap<String, String>>,
     ) -> fbuild_core::Result<Self> {
         let content = std::fs::read_to_string(path).map_err(|e| {
             fbuild_core::FbuildError::ConfigError(format!(
@@ -80,7 +108,15 @@ impl PlatformIOConfig {
 
         let mut sections = parse_ini(&content)?;
         extra_configs::merge_extra_configs(path, &mut sections)?;
-        let resolved_envs = resolve_all_envs(&sections)?;
+        let sysenv = match explicit_sysenv {
+            Some(map) => SysEnvLookup::OverridesOrMap(overrides.as_map(), map),
+            None => SysEnvLookup::OverridesOrProcess(overrides.as_map()),
+        };
+        let resolved_envs = resolve_all_envs(&sections, &sysenv)?;
+        if let Some(pio) = sections.get("platformio").cloned() {
+            let substituted = substitute_vars(&sections, &pio, &sysenv);
+            sections.insert("platformio".to_string(), substituted);
+        }
 
         Ok(Self {
             sections,
