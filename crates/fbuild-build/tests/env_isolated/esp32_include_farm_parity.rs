@@ -19,7 +19,36 @@ use fbuild_build::{BuildOrchestrator, BuildParams, compile_backend};
 use fbuild_core::BuildProfile;
 use fbuild_core::path::NormalizedPath;
 
-const REAL_BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
+/// Hang guard for ONE real ESP32 build. The parity test performs two builds
+/// per variant (plain, then farm), so the wall clock it protects is 2x this.
+///
+/// This is a hang detector, not a performance assertion. A cold ESP32 SDK
+/// build on a loaded self-hosted runner legitimately takes >18 minutes, and
+/// reporting that as a parity failure reddens the nightly #205 acceptance
+/// gate (2026-12-10: five of nine variants hit the old hard-coded 900 s).
+/// CI widens the bound through `FBUILD_ACCEPTANCE_BUILD_TIMEOUT_SECS`; the
+/// acceptance job's `timeout-minutes` must then still cover two budgets plus
+/// the test-binary compile, which
+/// `acceptance_workflow_widens_the_budget_and_leaves_the_job_room` asserts.
+const DEFAULT_BUILD_BUDGET_SECS: u64 = 900;
+
+/// The environment variable CI sets to widen the per-build bound.
+const BUILD_BUDGET_ENV: &str = "FBUILD_ACCEPTANCE_BUILD_TIMEOUT_SECS";
+
+/// One build's bound in seconds: the override when it parses to a positive
+/// integer, otherwise [`DEFAULT_BUILD_BUDGET_SECS`]. A stray value must never
+/// disable the guard or shrink it to nothing.
+fn build_budget_secs(raw: Option<&str>) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(DEFAULT_BUILD_BUDGET_SECS)
+}
+
+fn build_budget() -> std::time::Duration {
+    std::time::Duration::from_secs(build_budget_secs(
+        std::env::var(BUILD_BUDGET_ENV).ok().as_deref(),
+    ))
+}
 
 async fn install_test_compile_backend() {
     static INSTALL: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
@@ -84,12 +113,20 @@ async fn build(project_dir: &Path, env_name: &str, farm: bool) -> NormalizedPath
     };
     // Process-wide; the caller holds crate::ENV_LOCK.
     std::env::set_var("FBUILD_INCLUDE_FARM", if farm { "1" } else { "0" });
+    let budget = build_budget();
+    let started = std::time::Instant::now();
     let result = tokio::time::timeout(
-        REAL_BUILD_TIMEOUT,
+        budget,
         fbuild_build::esp32::orchestrator::Esp32Orchestrator.build(&params),
     )
     .await
-    .unwrap_or_else(|_| panic!("{env_name} build (farm={farm}) exceeded its time budget"));
+    .unwrap_or_else(|_| {
+        panic!(
+            "{env_name} build (farm={farm}) hit the {budget:?} hang guard after {:?}; \
+             raise {BUILD_BUDGET_ENV} on a slow runner",
+            started.elapsed()
+        )
+    });
     std::env::remove_var("FBUILD_INCLUDE_FARM");
     let result = result.unwrap_or_else(|e| panic!("{env_name} build (farm={farm}) failed: {e}"));
     assert!(result.success, "{env_name} build (farm={farm}) failed");
@@ -271,4 +308,56 @@ farm_parity! {
     farm_parity_esp32c6 => ("esp32c6", "esp32c6"),
     farm_parity_esp32h2 => ("esp32h2", "esp32h2"),
     farm_parity_esp32p4 => ("esp32p4", "esp32p4"),
+}
+
+#[test]
+fn build_budget_defaults_when_the_override_is_absent() {
+    assert_eq!(DEFAULT_BUILD_BUDGET_SECS, build_budget_secs(None));
+}
+
+#[test]
+fn build_budget_accepts_a_positive_override() {
+    assert_eq!(1800, build_budget_secs(Some(" 1800 ")));
+}
+
+#[test]
+fn build_budget_ignores_unusable_overrides() {
+    for raw in ["", "   ", "0", "-5", "1800s", "soon"] {
+        assert_eq!(
+            DEFAULT_BUILD_BUDGET_SECS,
+            build_budget_secs(Some(raw)),
+            "override {raw:?} must fall back to the default bound"
+        );
+    }
+}
+
+/// The wider bound only helps if the nightly gate actually sets it, and only
+/// survives if its job can outlive two builds plus the test-binary compile.
+/// A rename in either place would silently restore the 900 s failure.
+#[test]
+fn acceptance_workflow_widens_the_budget_and_leaves_the_job_room() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/acceptance-205.yml");
+    let workflow = fs::read_to_string(&path).expect("acceptance-205 workflow is readable");
+    let assignment = workflow
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(&format!("{BUILD_BUDGET_ENV}:")))
+        .unwrap_or_else(|| panic!("acceptance-205.yml never sets {BUILD_BUDGET_ENV}"));
+    let budget = build_budget_secs(assignment.split_once(':').map(|(_, value)| value));
+    assert!(
+        budget > DEFAULT_BUILD_BUDGET_SECS,
+        "the acceptance job must WIDEN the per-build bound, not restate its default"
+    );
+    let job_minutes = workflow
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("timeout-minutes:"))
+        .filter_map(|value| value.trim().parse::<u64>().ok())
+        .max()
+        .expect("acceptance-205.yml declares a job timeout");
+    // Two builds at the budget plus the measured 16-minute test-binary compile.
+    assert!(
+        2 * budget + 16 * 60 <= job_minutes * 60,
+        "a {job_minutes}-minute job cannot outlive two {budget}s builds plus its compile"
+    );
 }
