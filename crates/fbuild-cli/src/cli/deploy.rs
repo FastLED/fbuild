@@ -553,8 +553,126 @@ fn select_monitor_port(
     fbuild_serial::port_selector::select_attached_port(requested.as_deref(), ports, "monitor")
 }
 
+struct MonitorSessionOptions {
+    timeout: Option<f64>,
+    halt_on_error: Option<String>,
+    halt_on_success: Option<String>,
+    expect: Option<String>,
+    no_timestamp: bool,
+    lease_id: Option<String>,
+}
+
+struct CompiledMonitorOptions {
+    halt_error: Option<regex::Regex>,
+    halt_success: Option<regex::Regex>,
+    expect_re: Option<regex::Regex>,
+    timeout: Option<Duration>,
+    no_timestamp: bool,
+    lease_id: Option<String>,
+}
+
+enum MonitorLineAction {
+    Continue,
+    HaltSuccess,
+    HaltError(String),
+}
+
+fn compile_monitor_regex(
+    flag: &str,
+    pattern: Option<String>,
+) -> fbuild_core::Result<Option<regex::Regex>> {
+    pattern
+        .map(|p| {
+            regex::Regex::new(&p).map_err(|e| {
+                fbuild_core::FbuildError::ConfigError(format!("invalid {flag} regex '{p}': {e}"))
+            })
+        })
+        .transpose()
+}
+
+fn parse_monitor_timeout(timeout: Option<f64>) -> fbuild_core::Result<Option<Duration>> {
+    let Some(secs) = timeout else {
+        return Ok(None);
+    };
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(fbuild_core::FbuildError::ConfigError(format!(
+            "invalid --timeout value {secs}: must be a finite non-negative number"
+        )));
+    }
+    let duration = Duration::try_from_secs_f64(secs).map_err(|e| {
+        fbuild_core::FbuildError::ConfigError(format!("invalid --timeout value {secs}: {e}"))
+    })?;
+    if Instant::now().checked_add(duration).is_none() {
+        return Err(fbuild_core::FbuildError::ConfigError(format!(
+            "invalid --timeout value {secs}: duration overflows clock"
+        )));
+    }
+    Ok(Some(duration))
+}
+
+impl MonitorSessionOptions {
+    fn compile(self) -> fbuild_core::Result<CompiledMonitorOptions> {
+        Ok(CompiledMonitorOptions {
+            halt_error: compile_monitor_regex("--halt-on-error", self.halt_on_error)?,
+            halt_success: compile_monitor_regex("--halt-on-success", self.halt_on_success)?,
+            expect_re: compile_monitor_regex("--expect", self.expect)?,
+            timeout: parse_monitor_timeout(self.timeout)?,
+            no_timestamp: self.no_timestamp,
+            lease_id: self.lease_id,
+        })
+    }
+}
+
+async fn send_monitor_detach<S>(socket: &mut S)
+where
+    S: SinkExt<Message> + Unpin,
+{
+    if let Ok(payload) = serde_json::to_string(&SerialClientMessage::Detach) {
+        let _ = socket.send(Message::Text(payload.into())).await;
+    }
+}
+
+fn handle_monitor_line(
+    line: &str,
+    started: Instant,
+    options: &CompiledMonitorOptions,
+    expect_found: &mut bool,
+) -> MonitorLineAction {
+    if !options.no_timestamp {
+        let elapsed = started.elapsed().as_secs_f64();
+        println!(
+            "{:02}:{:05.2} {}",
+            (elapsed / 60.0) as u64,
+            elapsed % 60.0,
+            line
+        );
+    } else {
+        println!("{line}");
+    }
+    if options
+        .expect_re
+        .as_ref()
+        .is_some_and(|re| re.is_match(line))
+    {
+        *expect_found = true;
+    }
+    if let Some(re) = options.halt_error.as_ref().filter(|re| re.is_match(line)) {
+        return MonitorLineAction::HaltError(format!(
+            "halt-on-error pattern '{}' matched line: {line}",
+            re.as_str()
+        ));
+    }
+    if options
+        .halt_success
+        .as_ref()
+        .is_some_and(|re| re.is_match(line))
+    {
+        return MonitorLineAction::HaltSuccess;
+    }
+    MonitorLineAction::Continue
+}
+
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub async fn run_monitor(
     project_dir: String,
     environment: Option<String>,
@@ -567,6 +685,15 @@ pub async fn run_monitor(
     no_timestamp: bool,
     lease_id: Option<String>,
 ) -> fbuild_core::Result<()> {
+    let compiled = MonitorSessionOptions {
+        timeout,
+        halt_on_error,
+        halt_on_success,
+        expect,
+        no_timestamp,
+        lease_id,
+    }
+    .compile()?;
     // Linux: make attached boards openable without root (FastLED/fbuild#1621).
     super::udev_install::ensure_device_access();
     let port = fbuild_serial::port_selector::resolve_port_arg(port)?;
@@ -580,12 +707,36 @@ pub async fn run_monitor(
     })?;
     let port = select_monitor_port(port, &ports)?;
     let baud_rate = baud_rate.unwrap_or(115200);
+    run_monitor_session_compiled(
+        &client.websocket_url("/ws/serial-monitor"),
+        port,
+        baud_rate,
+        compiled,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn run_monitor_session(
+    ws_url: &str,
+    port: String,
+    baud_rate: u32,
+    options: MonitorSessionOptions,
+) -> fbuild_core::Result<()> {
+    let compiled = options.compile()?;
+    run_monitor_session_compiled(ws_url, port, baud_rate, compiled).await
+}
+
+async fn run_monitor_session_compiled(
+    ws_url: &str,
+    port: String,
+    baud_rate: u32,
+    options: CompiledMonitorOptions,
+) -> fbuild_core::Result<()> {
     let client_id = format!("fbuild-monitor-{}", std::process::id());
-    let (mut socket, _) = connect_async(client.websocket_url("/ws/serial-monitor"))
-        .await
-        .map_err(|e| {
-            fbuild_core::FbuildError::DaemonError(format!("monitor connection failed: {e}"))
-        })?;
+    let (mut socket, _) = connect_async(ws_url).await.map_err(|e| {
+        fbuild_core::FbuildError::DaemonError(format!("monitor connection failed: {e}"))
+    })?;
     let attach = SerialClientMessage::Attach {
         client_id,
         port,
@@ -593,7 +744,7 @@ pub async fn run_monitor(
         open_if_needed: true,
         pre_acquire_writer: false,
         client_metadata: None,
-        lease_id,
+        lease_id: options.lease_id.clone(),
     };
     socket
         .send(Message::Text(
@@ -608,11 +759,17 @@ pub async fn run_monitor(
             fbuild_core::FbuildError::DaemonError(format!("monitor attach failed: {e}"))
         })?;
 
-    let halt_error = halt_on_error.and_then(|p| regex::Regex::new(&p).ok());
-    let halt_success = halt_on_success.and_then(|p| regex::Regex::new(&p).ok());
-    let expect_re = expect.and_then(|p| regex::Regex::new(&p).ok());
     let started = Instant::now();
-    let deadline = timeout.map(|secs| started + Duration::from_secs_f64(secs));
+    let deadline = options
+        .timeout
+        .map(|dur| {
+            started.checked_add(dur).ok_or_else(|| {
+                fbuild_core::FbuildError::ConfigError(format!(
+                    "invalid --timeout value: duration {dur:?} overflows clock"
+                ))
+            })
+        })
+        .transpose()?;
     let mut expect_found = false;
     loop {
         let next = async { socket.next().await };
@@ -645,31 +802,16 @@ pub async fn run_monitor(
             SerialServerMessage::Attached { success: true, .. } => {}
             SerialServerMessage::Data { lines, .. } => {
                 for line in lines {
-                    if !no_timestamp {
-                        let elapsed = started.elapsed().as_secs_f64();
-                        println!(
-                            "{:02}:{:05.2} {}",
-                            (elapsed / 60.0) as u64,
-                            elapsed % 60.0,
-                            line
-                        );
-                    } else {
-                        println!("{line}");
-                    }
-                    if expect_re.as_ref().is_some_and(|re| re.is_match(&line)) {
-                        expect_found = true;
-                    }
-                    if halt_error.as_ref().is_some_and(|re| re.is_match(&line))
-                        || halt_success.as_ref().is_some_and(|re| re.is_match(&line))
-                    {
-                        let _ = socket
-                            .send(Message::Text(
-                                serde_json::to_string(&SerialClientMessage::Detach)
-                                    .unwrap_or_default()
-                                    .into(),
-                            ))
-                            .await;
-                        return Ok(());
+                    match handle_monitor_line(&line, started, &options, &mut expect_found) {
+                        MonitorLineAction::Continue => {}
+                        MonitorLineAction::HaltSuccess => {
+                            send_monitor_detach(&mut socket).await;
+                            return Ok(());
+                        }
+                        MonitorLineAction::HaltError(reason) => {
+                            send_monitor_detach(&mut socket).await;
+                            return Err(fbuild_core::FbuildError::SerialError(reason));
+                        }
                     }
                 }
             }
@@ -680,20 +822,18 @@ pub async fn run_monitor(
             _ => {}
         }
     }
-    let _ = socket
-        .send(Message::Text(
-            serde_json::to_string(&SerialClientMessage::Detach)
-                .unwrap_or_default()
-                .into(),
-        ))
-        .await;
-    if expect_re.is_some() && !expect_found {
+    send_monitor_detach(&mut socket).await;
+    if options.expect_re.is_some() && !expect_found {
         return Err(fbuild_core::FbuildError::SerialError(
             "monitor timeout reached before --expect matched".to_string(),
         ));
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "deploy_monitor_tests.rs"]
+mod monitor_tests;
 
 #[cfg(test)]
 mod tests {
