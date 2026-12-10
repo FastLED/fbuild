@@ -17,6 +17,8 @@ mod recovery_request;
 mod reset;
 
 #[cfg(test)]
+mod deploy_preemption_tests;
+#[cfg(test)]
 mod tests;
 
 // Public HTTP handlers — these are wired up by `main.rs` and must

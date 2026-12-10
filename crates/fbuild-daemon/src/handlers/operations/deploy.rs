@@ -7,7 +7,7 @@ use super::common::{
     resolve_request_project_dir, trust_device_hash_enabled,
 };
 use super::deploy_port::{append_warning_to_stderr, choose_deploy_port};
-use super::deploy_port_wait::{PortWaitReporter, deploy_port_wait_budget};
+use super::deploy_port_wait::{deploy_port_wait_budget, run_with_deploy_preemption};
 use super::deploy_teensy::find_teensy_loader_cli;
 use super::monitor::{MonitorOutcome, run_monitor_loop};
 use crate::context::DaemonContext;
@@ -453,137 +453,119 @@ pub async fn deploy(
     // Preempt serial if port specified or auto-selected. Another client's
     // deploy/reset may hold the port for the length of its flash; queue
     // behind it (bounded) rather than discard the build that just finished.
-    if let Some(ref p) = deploy_port_str {
-        let mut reporter = PortWaitReporter::new(&ctx);
-        let acquired = ctx
-            .serial_manager
-            .preempt_for_deploy_waiting(
-                p,
-                format!("deploy (project {})", project_dir.display()),
-                request_id.clone(),
-                deploy_port_wait_budget(),
-                |conflict, waited| reporter.report(conflict, waited),
+    let deploy_and_recover_fut = async {
+        // Deploy
+        let deploy_env = env_name.clone();
+        let deploy_project = project_dir.clone();
+        let mut deploy_port = deploy_port_str.clone();
+        let deploy_fw = firmware_path.clone();
+        let baud_override = req.baud_rate;
+        let no_probe_rs = req.no_probe_rs;
+        let skip_flash_size_preflight = req.skip_flash_size_preflight;
+        let deploy_board_overrides = board_overrides.clone();
+        // Snapshot the ctx pointer so the spawn_blocking closure can
+        // consult / update the daemon's in-memory trusted-hash cache
+        // without needing a cross-thread lock handshake.
+        let ctx_for_deploy = Arc::clone(&ctx);
+        let trusted_hash_enabled = trust_device_hash_enabled();
+        // Refresh the enumeration cache so the trust-hash invalidation
+        // path (`last_disconnect_at`) sees any unplug/replug that
+        // happened between the previous deploy and now. Without this,
+        // a user who swapped boards at the same COM port without hitting
+        // a device-list endpoint could trip the trust check into a
+        // false match.
+        //
+        // Back-to-back warm deploys (the 4 s / 1 s budget target) would
+        // otherwise re-pay ~20–30 ms per deploy on Windows; cap the cost
+        // at one enumeration per 2 s. The window is short enough that a
+        // physically-sneaky board swap between two in-flight deploys
+        // still needs to happen inside that window to trip trust, and
+        // the trust-check still requires `is_connected == true` on the
+        // cached DeviceState, which the most-recent refresh supplied.
+        if trusted_hash_enabled {
+            ctx.refresh_devices_if_stale_and_broadcast_serial_moves(
+                std::time::Duration::from_secs(2),
             )
             .await;
-        drop(reporter);
-        if let Err(error) = acquired {
-            return (
-                StatusCode::CONFLICT,
-                Json(OperationResponse::fail(request_id, error.to_string())),
-            );
         }
-    }
-
-    // Deploy
-    let deploy_env = env_name.clone();
-    let deploy_project = project_dir.clone();
-    let mut deploy_port = deploy_port_str.clone();
-    let deploy_fw = firmware_path.clone();
-    let baud_override = req.baud_rate;
-    let no_probe_rs = req.no_probe_rs;
-    let skip_flash_size_preflight = req.skip_flash_size_preflight;
-    let deploy_board_overrides = board_overrides.clone();
-    // Snapshot the ctx pointer so the spawn_blocking closure can
-    // consult / update the daemon's in-memory trusted-hash cache
-    // without needing a cross-thread lock handshake.
-    let ctx_for_deploy = Arc::clone(&ctx);
-    let trusted_hash_enabled = trust_device_hash_enabled();
-    // Refresh the enumeration cache so the trust-hash invalidation
-    // path (`last_disconnect_at`) sees any unplug/replug that
-    // happened between the previous deploy and now. Without this,
-    // a user who swapped boards at the same COM port without hitting
-    // a device-list endpoint could trip the trust check into a
-    // false match.
-    //
-    // Back-to-back warm deploys (the 4 s / 1 s budget target) would
-    // otherwise re-pay ~20–30 ms per deploy on Windows; cap the cost
-    // at one enumeration per 2 s. The window is short enough that a
-    // physically-sneaky board swap between two in-flight deploys
-    // still needs to happen inside that window to trip trust, and
-    // the trust-check still requires `is_connected == true` on the
-    // cached DeviceState, which the most-recent refresh supplied.
-    if trusted_hash_enabled {
-        ctx.refresh_devices_if_stale_and_broadcast_serial_moves(std::time::Duration::from_secs(2))
-            .await;
-    }
-    // fbuild#813 / #819: the Deployer trait is async; previously this
-    // entire block ran inside `spawn_blocking` because deploy() was sync.
-    // Now we run the dispatch + deploy inline on the daemon runtime —
-    // the long-running subprocess waits (esptool / avrdude / etc.) are
-    // tokio-aware via fbuild_core::subprocess::run_command, and the
-    // remaining espflash/native paths self-offload to spawn_blocking
-    // inside the Esp32Deployer.
-    //
-    // FastLED/fbuild#808 (CRITICAL): wall-clock cap on the deploy
-    // pipeline so a wedged esptool / avrdude / picotool process (stuck
-    // on a flaky USB CDC line or an unresponsive bootloader) cannot
-    // hang the handler forever. 10 min is generous for the slowest
-    // legitimate ESP32 full-flash and well below a kernel-level stall.
-    const DEPLOY_PIPELINE_HARD_DEADLINE: std::time::Duration =
-        std::time::Duration::from_secs(10 * 60);
-    let deploy_pipeline_fut = async {
-        // Populated by the Espressif32 arm with (image_hash, port).
-        // The tail of the closure consults it after `deployer.deploy`
-        // returns to record or invalidate the daemon's trusted-hash
-        // cache. Other platforms leave it `None`.
-        let mut trusted_hash_update: Option<([u8; 32], String)> = None;
-        // Set by the Espressif32 arm when a TinyUSB bootloader touch moved
-        // flashing to a different ROM port: the app comes back on the
-        // requested runtime port, so report that one for monitoring.
-        let mut runtime_port_override: Option<String> = None;
-        let deployer: Box<dyn fbuild_deploy::Deployer> = match platform {
-            fbuild_core::Platform::Espressif32 => {
-                let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
-                    &board_id,
-                    "esp32dev",
-                    &deploy_board_overrides,
-                    Some(deploy_project.as_path()),
-                );
-                // Load MCU config to get flash offsets and esptool defaults.
-                // Fail loudly on an unknown MCU instead of silently falling
-                // back to esp32's `0x1000` bootloader offset — that offset is
-                // wrong for RISC-V variants (need `0x0`) and C5/P4 (need
-                // `0x2000`), so the device would never boot (`invalid header`
-                // reboot loop). The build path propagates this error too.
-                let mcu_config = fbuild_build::esp32::mcu_config::get_mcu_config(&board_config.mcu)
+        // fbuild#813 / #819: the Deployer trait is async; previously this
+        // entire block ran inside `spawn_blocking` because deploy() was sync.
+        // Now we run the dispatch + deploy inline on the daemon runtime —
+        // the long-running subprocess waits (esptool / avrdude / etc.) are
+        // tokio-aware via fbuild_core::subprocess::run_command, and the
+        // remaining espflash/native paths self-offload to spawn_blocking
+        // inside the Esp32Deployer.
+        //
+        // FastLED/fbuild#808 (CRITICAL): wall-clock cap on the deploy
+        // pipeline so a wedged esptool / avrdude / picotool process (stuck
+        // on a flaky USB CDC line or an unresponsive bootloader) cannot
+        // hang the handler forever. 10 min is generous for the slowest
+        // legitimate ESP32 full-flash and well below a kernel-level stall.
+        const DEPLOY_PIPELINE_HARD_DEADLINE: std::time::Duration =
+            std::time::Duration::from_secs(10 * 60);
+        let deploy_pipeline_fut = async {
+            // Populated by the Espressif32 arm with (image_hash, port).
+            // The tail of the closure consults it after `deployer.deploy`
+            // returns to record or invalidate the daemon's trusted-hash
+            // cache. Other platforms leave it `None`.
+            let mut trusted_hash_update: Option<([u8; 32], String)> = None;
+            // Set by the Espressif32 arm when a TinyUSB bootloader touch moved
+            // flashing to a different ROM port: the app comes back on the
+            // requested runtime port, so report that one for monitoring.
+            let mut runtime_port_override: Option<String> = None;
+            let deployer: Box<dyn fbuild_deploy::Deployer> = match platform {
+                fbuild_core::Platform::Espressif32 => {
+                    let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                        &board_id,
+                        "esp32dev",
+                        &deploy_board_overrides,
+                        Some(deploy_project.as_path()),
+                    );
+                    // Load MCU config to get flash offsets and esptool defaults.
+                    // Fail loudly on an unknown MCU instead of silently falling
+                    // back to esp32's `0x1000` bootloader offset — that offset is
+                    // wrong for RISC-V variants (need `0x0`) and C5/P4 (need
+                    // `0x2000`), so the device would never boot (`invalid header`
+                    // reboot loop). The build path propagates this error too.
+                    let mcu_config = fbuild_build::esp32::mcu_config::get_mcu_config(&board_config.mcu)
                     .map_err(|e| {
                         fbuild_core::FbuildError::DeployFailed(format!(
                             "unsupported ESP32 MCU '{}' for board '{}': {} — cannot determine flash offsets",
                             board_config.mcu, board_id, e
                         ))
                     })?;
-                // Flash mode: `board_config.flash_mode` is `None` for ESP32
-                // chips unless the user explicitly set `board_build.flash_mode`
-                // in their `[env:X]` section (see `BoardConfig::from_board_id`
-                // — the JSON-shipped value is intentionally dropped for ESP32
-                // because ESP32-S3's QIE-bit init is unreliable). The unwrap
-                // therefore falls back to the per-MCU default "dio".
-                let esptool_params = fbuild_deploy::esp32::EsptoolParams {
-                    flash_mode: board_config
-                        .flash_mode
-                        .as_deref()
-                        .unwrap_or(mcu_config.default_flash_mode())
-                        .to_string(),
-                    flash_freq: {
-                        let f_for_image = board_config
-                            .f_image
+                    // Flash mode: `board_config.flash_mode` is `None` for ESP32
+                    // chips unless the user explicitly set `board_build.flash_mode`
+                    // in their `[env:X]` section (see `BoardConfig::from_board_id`
+                    // — the JSON-shipped value is intentionally dropped for ESP32
+                    // because ESP32-S3's QIE-bit init is unreliable). The unwrap
+                    // therefore falls back to the per-MCU default "dio".
+                    let esptool_params = fbuild_deploy::esp32::EsptoolParams {
+                        flash_mode: board_config
+                            .flash_mode
                             .as_deref()
-                            .or(board_config.f_flash.as_deref());
-                        fbuild_build::esp32::esp32_linker::f_flash_to_esptool_freq(
-                            f_for_image,
-                            mcu_config.default_flash_freq(),
+                            .unwrap_or(mcu_config.default_flash_mode())
+                            .to_string(),
+                        flash_freq: {
+                            let f_for_image = board_config
+                                .f_image
+                                .as_deref()
+                                .or(board_config.f_flash.as_deref());
+                            fbuild_build::esp32::esp32_linker::f_flash_to_esptool_freq(
+                                f_for_image,
+                                mcu_config.default_flash_freq(),
+                            )
+                        },
+                        flash_size: fbuild_build::esp32::mcu_config::bytes_to_flash_size(
+                            board_config.max_flash,
+                            mcu_config.default_flash_size(),
                         )
-                    },
-                    flash_size: fbuild_build::esp32::mcu_config::bytes_to_flash_size(
-                        board_config.max_flash,
-                        mcu_config.default_flash_size(),
-                    )
-                    .to_string(),
-                    default_baud: mcu_config.default_baud().to_string(),
-                    before_reset: mcu_config.before_reset().to_string(),
-                    after_reset: mcu_config.after_reset().to_string(),
-                };
-                let deployer = fbuild_deploy::esp32::Esp32Deployer::from_board_config(
+                        .to_string(),
+                        default_baud: mcu_config.default_baud().to_string(),
+                        before_reset: mcu_config.before_reset().to_string(),
+                        after_reset: mcu_config.after_reset().to_string(),
+                    };
+                    let deployer = fbuild_deploy::esp32::Esp32Deployer::from_board_config(
                     &board_config,
                     mcu_config.bootloader_offset(),
                     mcu_config.partitions_offset(),
@@ -602,64 +584,121 @@ pub async fn deploy(
                 // The documented env hatch is inert here: a live daemon does
                 // not inherit the calling shell's environment (#2279).
                 .with_skip_flash_size_preflight(skip_flash_size_preflight);
-                let deployer = if let Some(baud) = baud_override {
-                    deployer.with_baud_rate(&baud.to_string())
-                } else {
-                    deployer
-                };
-                // Issue #66: native `verify-flash` + `write-flash` via
-                // the `espflash` crate. This is compiled in by default;
-                // `FBUILD_USE_ESPFLASH_*` are opt-out switches, and the
-                // deployer falls back to esptool automatically when a
-                // native operation fails.
-                #[cfg(feature = "espflash-native")]
-                let deployer = deployer
-                    .with_native_verify(native_verify_enabled())
-                    .with_native_write(native_write_enabled());
+                    let deployer = if let Some(baud) = baud_override {
+                        deployer.with_baud_rate(&baud.to_string())
+                    } else {
+                        deployer
+                    };
+                    // Issue #66: native `verify-flash` + `write-flash` via
+                    // the `espflash` crate. This is compiled in by default;
+                    // `FBUILD_USE_ESPFLASH_*` are opt-out switches, and the
+                    // deployer falls back to esptool automatically when a
+                    // native operation fails.
+                    #[cfg(feature = "espflash-native")]
+                    let deployer = deployer
+                        .with_native_verify(native_verify_enabled())
+                        .with_native_write(native_write_enabled());
 
-                // Compute a deterministic SHA-256 over the three
-                // regions we'd otherwise verify-flash. Used twice
-                // below: once to consult the daemon's trusted-hash
-                // cache (opt-in via `FBUILD_TRUST_DEVICE_HASH=1`),
-                // and once to *record* the hash after a successful
-                // deploy so the next warm redeploy can skip the MD5
-                // round-trip entirely. A `None` return means one of
-                // the three files isn't on disk yet — treat it as
-                // "can't trust-skip" rather than erroring, so the
-                // fallback path is free to rebuild missing artefacts.
-                let image_hash = compute_esp32_image_hash(
-                    &ctx_for_deploy,
-                    &deploy_fw,
-                    u32::from_str_radix(
-                        mcu_config.bootloader_offset().trim_start_matches("0x"),
-                        16,
-                    )
-                    .unwrap_or(0),
-                    u32::from_str_radix(
-                        mcu_config.partitions_offset().trim_start_matches("0x"),
-                        16,
-                    )
-                    .unwrap_or(0),
-                    u32::from_str_radix(mcu_config.firmware_offset().trim_start_matches("0x"), 16)
+                    // Compute a deterministic SHA-256 over the three
+                    // regions we'd otherwise verify-flash. Used twice
+                    // below: once to consult the daemon's trusted-hash
+                    // cache (opt-in via `FBUILD_TRUST_DEVICE_HASH=1`),
+                    // and once to *record* the hash after a successful
+                    // deploy so the next warm redeploy can skip the MD5
+                    // round-trip entirely. A `None` return means one of
+                    // the three files isn't on disk yet — treat it as
+                    // "can't trust-skip" rather than erroring, so the
+                    // fallback path is free to rebuild missing artefacts.
+                    let image_hash = compute_esp32_image_hash(
+                        &ctx_for_deploy,
+                        &deploy_fw,
+                        u32::from_str_radix(
+                            mcu_config.bootloader_offset().trim_start_matches("0x"),
+                            16,
+                        )
                         .unwrap_or(0),
-                );
+                        u32::from_str_radix(
+                            mcu_config.partitions_offset().trim_start_matches("0x"),
+                            16,
+                        )
+                        .unwrap_or(0),
+                        u32::from_str_radix(
+                            mcu_config.firmware_offset().trim_start_matches("0x"),
+                            16,
+                        )
+                        .unwrap_or(0),
+                    );
 
-                // Session-trusted verify-skip: if the daemon last
-                // flashed *this exact image* onto *this port* and the
-                // port has been continuously enumerated since then,
-                // no external agent could have re-flashed the chip
-                // without breaking our enumeration (`last_disconnect_at`
-                // is how we detect it). Skip the entire serial open +
-                // espflash connect + MD5 round-trip.
-                if let (Some(port), Some(hash)) = (deploy_port.as_deref(), image_hash) {
-                    if trusted_hash_enabled {
-                        if let Some(trusted) =
-                            ctx_for_deploy.device_manager.trusted_firmware_hash(port)
-                        {
-                            if trusted == hash {
+                    // Session-trusted verify-skip: if the daemon last
+                    // flashed *this exact image* onto *this port* and the
+                    // port has been continuously enumerated since then,
+                    // no external agent could have re-flashed the chip
+                    // without breaking our enumeration (`last_disconnect_at`
+                    // is how we detect it). Skip the entire serial open +
+                    // espflash connect + MD5 round-trip.
+                    if let (Some(port), Some(hash)) = (deploy_port.as_deref(), image_hash) {
+                        if trusted_hash_enabled {
+                            if let Some(trusted) =
+                                ctx_for_deploy.device_manager.trusted_firmware_hash(port)
+                            {
+                                if trusted == hash {
+                                    tracing::info!(
+                                        port,
+                                        "trusted-hash: session-trusted match; skipping verify-flash entirely"
+                                    );
+                                    // VerifySkip → recovery skipped (#605).
+                                    return Ok((
+                                        None,
+                                        fbuild_deploy::DeploymentResult {
+                                            success: true,
+                                            message: format!(
+                                                "firmware already current on {} (skipped via session trust)",
+                                                port
+                                            ),
+                                            port: Some(port.to_string()),
+                                            stdout: String::new(),
+                                            stderr: String::new(),
+                                            outcome: fbuild_deploy::DeployOutcome::VerifySkip,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
+                    // Fast deploy: ask the device whether it already holds
+                    // the exact firmware/bootloader/partitions we'd be about
+                    // to write. Uses esptool's `verify-flash` which dispatches
+                    // to the stub flasher's `FLASH_MD5SUM` command — no full
+                    // read-back, just one MD5 round-trip per region.
+                    //
+                    // Measured on a 2.4 MB FastLED esp32s3 image:
+                    //   * fresh write-flash: ~25 s
+                    //   * verify-flash skip: ~6 s   (-19 s, ~76% faster)
+                    //
+                    // Falls through to the normal flash path silently on
+                    // mismatch or transport error so we never break a deploy
+                    // that the verify call didn't understand.
+                    // ESP32-S2/S3 TinyUSB CDC apps need a 1200-bps touch to
+                    // reach ROM download mode, and may re-enumerate at a new
+                    // path; verify and write use the result. The trusted-hash
+                    // cache stays keyed to the requested (runtime) port.
+                    let trust_port = deploy_port.clone();
+                    if let Some(port) = deploy_port.as_deref() {
+                        let resolved = deployer.enter_download_mode(port).await?;
+                        if resolved != port {
+                            runtime_port_override = Some(port.to_string());
+                        }
+                        deploy_port = Some(resolved);
+                    }
+                    let mut selective_regions: Option<Vec<fbuild_deploy::esp32::FlashRegion>> =
+                        None;
+                    if let Some(port) = deploy_port.as_deref() {
+                        match deployer.try_verify_deployment(&deploy_fw, port).await {
+                            Ok(fbuild_deploy::esp32::VerifyOutcome::Match { stdout, stderr }) => {
                                 tracing::info!(
                                     port,
-                                    "trusted-hash: session-trusted match; skipping verify-flash entirely"
+                                    "verify-flash: device already running this exact image; skipping write"
                                 );
                                 // VerifySkip → recovery skipped (#605).
                                 return Ok((
@@ -667,229 +706,181 @@ pub async fn deploy(
                                     fbuild_deploy::DeploymentResult {
                                         success: true,
                                         message: format!(
-                                            "firmware already current on {} (skipped via session trust)",
+                                            "firmware already current on {} (skipped via verify-flash)",
                                             port
                                         ),
                                         port: Some(port.to_string()),
-                                        stdout: String::new(),
-                                        stderr: String::new(),
+                                        stdout,
+                                        stderr,
                                         outcome: fbuild_deploy::DeployOutcome::VerifySkip,
                                     },
                                 ));
                             }
-                        }
-                    }
-                }
-
-                // Fast deploy: ask the device whether it already holds
-                // the exact firmware/bootloader/partitions we'd be about
-                // to write. Uses esptool's `verify-flash` which dispatches
-                // to the stub flasher's `FLASH_MD5SUM` command — no full
-                // read-back, just one MD5 round-trip per region.
-                //
-                // Measured on a 2.4 MB FastLED esp32s3 image:
-                //   * fresh write-flash: ~25 s
-                //   * verify-flash skip: ~6 s   (-19 s, ~76% faster)
-                //
-                // Falls through to the normal flash path silently on
-                // mismatch or transport error so we never break a deploy
-                // that the verify call didn't understand.
-                // ESP32-S2/S3 TinyUSB CDC apps need a 1200-bps touch to
-                // reach ROM download mode, and may re-enumerate at a new
-                // path; verify and write use the result. The trusted-hash
-                // cache stays keyed to the requested (runtime) port.
-                let trust_port = deploy_port.clone();
-                if let Some(port) = deploy_port.as_deref() {
-                    let resolved = deployer.enter_download_mode(port).await?;
-                    if resolved != port {
-                        runtime_port_override = Some(port.to_string());
-                    }
-                    deploy_port = Some(resolved);
-                }
-                let mut selective_regions: Option<Vec<fbuild_deploy::esp32::FlashRegion>> = None;
-                if let Some(port) = deploy_port.as_deref() {
-                    match deployer.try_verify_deployment(&deploy_fw, port).await {
-                        Ok(fbuild_deploy::esp32::VerifyOutcome::Match { stdout, stderr }) => {
-                            tracing::info!(
-                                port,
-                                "verify-flash: device already running this exact image; skipping write"
-                            );
-                            // VerifySkip → recovery skipped (#605).
-                            return Ok((
-                                None,
-                                fbuild_deploy::DeploymentResult {
-                                    success: true,
-                                    message: format!(
-                                        "firmware already current on {} (skipped via verify-flash)",
-                                        port
-                                    ),
-                                    port: Some(port.to_string()),
-                                    stdout,
-                                    stderr,
-                                    outcome: fbuild_deploy::DeployOutcome::VerifySkip,
-                                },
-                            ));
-                        }
-                        Ok(fbuild_deploy::esp32::VerifyOutcome::Mismatch { regions, .. }) => {
-                            // Pick only the regions that actually differ
-                            // so we avoid the ~1s bootloader/partitions
-                            // rewrite when only firmware changed. Empty
-                            // `regions` means parsing failed — fall back
-                            // to full flash.
-                            let to_write: Vec<_> = regions
-                                .iter()
-                                .filter(|r| !r.matched)
-                                .map(|r| r.region)
-                                .collect();
-                            if !regions.is_empty() && !to_write.is_empty() && to_write.len() < 3 {
-                                tracing::info!(
+                            Ok(fbuild_deploy::esp32::VerifyOutcome::Mismatch {
+                                regions, ..
+                            }) => {
+                                // Pick only the regions that actually differ
+                                // so we avoid the ~1s bootloader/partitions
+                                // rewrite when only firmware changed. Empty
+                                // `regions` means parsing failed — fall back
+                                // to full flash.
+                                let to_write: Vec<_> = regions
+                                    .iter()
+                                    .filter(|r| !r.matched)
+                                    .map(|r| r.region)
+                                    .collect();
+                                if !regions.is_empty() && !to_write.is_empty() && to_write.len() < 3
+                                {
+                                    tracing::info!(
+                                        port,
+                                        "verify-flash: only {} region(s) differ; flashing selectively",
+                                        to_write.len()
+                                    );
+                                    selective_regions = Some(to_write);
+                                } else {
+                                    tracing::info!(
+                                        port,
+                                        "verify-flash: device image differs; proceeding with full flash"
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
                                     port,
-                                    "verify-flash: only {} region(s) differ; flashing selectively",
-                                    to_write.len()
-                                );
-                                selective_regions = Some(to_write);
-                            } else {
-                                tracing::info!(
-                                    port,
-                                    "verify-flash: device image differs; proceeding with full flash"
+                                    "verify-flash pre-check failed ({}); proceeding with full flash",
+                                    e
                                 );
                             }
                         }
-                        Err(e) => {
-                            tracing::warn!(
-                                port,
-                                "verify-flash pre-check failed ({}); proceeding with full flash",
-                                e
-                            );
-                        }
                     }
-                }
-                if let (Some(regions), Some(port)) = (selective_regions, deploy_port.as_deref()) {
-                    let result = deployer.deploy_regions(&deploy_fw, port, &regions).await;
-                    // Record/invalidate the trusted hash based on
-                    // the selective-flash outcome so the next warm
-                    // redeploy can short-circuit via trust-skip.
-                    if let (Some(hash), Some(trust_port)) = (image_hash, trust_port.as_deref()) {
-                        match &result {
-                            Ok(r) if r.success => {
-                                ctx_for_deploy
-                                    .device_manager
-                                    .set_trusted_firmware_hash(trust_port, hash);
-                            }
-                            _ => {
-                                ctx_for_deploy
-                                    .device_manager
-                                    .clear_trusted_firmware_hash(trust_port);
+                    if let (Some(regions), Some(port)) = (selective_regions, deploy_port.as_deref())
+                    {
+                        let result = deployer.deploy_regions(&deploy_fw, port, &regions).await;
+                        // Record/invalidate the trusted hash based on
+                        // the selective-flash outcome so the next warm
+                        // redeploy can short-circuit via trust-skip.
+                        if let (Some(hash), Some(trust_port)) = (image_hash, trust_port.as_deref())
+                        {
+                            match &result {
+                                Ok(r) if r.success => {
+                                    ctx_for_deploy
+                                        .device_manager
+                                        .set_trusted_firmware_hash(trust_port, hash);
+                                }
+                                _ => {
+                                    ctx_for_deploy
+                                        .device_manager
+                                        .clear_trusted_firmware_hash(trust_port);
+                                }
                             }
                         }
+                        // Selective flash did write to flash — return the
+                        // deployer so post-deploy recovery runs.
+                        return result.map(|mut r| {
+                            if let Some(runtime) = runtime_port_override {
+                                r.port = Some(runtime);
+                            }
+                            let boxed: Box<dyn fbuild_deploy::Deployer> = Box::new(deployer);
+                            (Some(boxed), r)
+                        });
                     }
-                    // Selective flash did write to flash — return the
-                    // deployer so post-deploy recovery runs.
-                    return result.map(|mut r| {
-                        if let Some(runtime) = runtime_port_override {
-                            r.port = Some(runtime);
-                        }
-                        let boxed: Box<dyn fbuild_deploy::Deployer> = Box::new(deployer);
-                        (Some(boxed), r)
-                    });
+
+                    // Capture the hash into the boxed deployer closure
+                    // below — the full-flash path (`deployer.deploy(...)`)
+                    // at the end of this `spawn_blocking` applies the
+                    // same record/invalidate rule. We stash the hash +
+                    // port via a small impl-only wrapper because the
+                    // `Deployer` trait doesn't expose the cache hook.
+                    // Stored here so the common tail after the `match`
+                    // can reach it without re-threading every arm.
+                    // (AVR / other arms leave it `None` → no-op.)
+                    trusted_hash_update = image_hash.zip(trust_port);
+
+                    Box::new(deployer)
                 }
-
-                // Capture the hash into the boxed deployer closure
-                // below — the full-flash path (`deployer.deploy(...)`)
-                // at the end of this `spawn_blocking` applies the
-                // same record/invalidate rule. We stash the hash +
-                // port via a small impl-only wrapper because the
-                // `Deployer` trait doesn't expose the cache hook.
-                // Stored here so the common tail after the `match`
-                // can reach it without re-threading every arm.
-                // (AVR / other arms leave it `None` → no-op.)
-                trusted_hash_update = image_hash.zip(trust_port);
-
-                Box::new(deployer)
-            }
-            fbuild_core::Platform::Espressif8266 => {
-                // FastLED/fbuild#1657: the ESP8266 build emits one image
-                // (`esptool --chip esp8266 elf2image`, no bootloader or
-                // partition table) that is written at 0x0. esptool and the
-                // NodeMCU/D1 auto-reset are the same as ESP32's, so this is
-                // the ESP32 deployer with a single region. The native espflash
-                // writer is not enabled: espflash does not support ESP8266.
-                let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
-                    &board_id,
-                    "nodemcuv2",
-                    &deploy_board_overrides,
-                    Some(deploy_project.as_path()),
-                );
-                let esptool = fbuild_build::esp8266::mcu_config::get_esp8266_config()?.esptool;
-                let esptool_params = fbuild_deploy::esp32::EsptoolParams {
-                    flash_mode: board_config
-                        .flash_mode
-                        .clone()
-                        .unwrap_or_else(|| esptool.default_flash_mode.clone()),
-                    flash_freq: fbuild_build::esp32::esp32_linker::f_flash_to_esptool_freq(
-                        board_config.f_flash.as_deref(),
-                        &esptool.default_flash_freq,
-                    ),
-                    flash_size: fbuild_build::esp32::mcu_config::bytes_to_flash_size(
-                        board_config.max_flash,
-                        &esptool.default_flash_size,
-                    )
-                    .to_string(),
-                    default_baud: esptool.default_baud.to_string(),
-                    before_reset: "default-reset".to_string(),
-                    after_reset: "hard-reset".to_string(),
-                };
-                let baud = baud_override.map(|b| b.to_string()).unwrap_or_else(|| {
-                    board_config
-                        .upload_speed
-                        .clone()
-                        .unwrap_or_else(|| esptool_params.default_baud.clone())
-                });
-                // The standalone `tool-esptoolpy` that ESP32 deploys use also
-                // flashes ESP8266. It comes from the default pioarduino platform,
-                // not the project's `espressif8266` one, hence no env config.
-                // `FBUILD_ESPTOOL_PATH` still wins; with neither, esptool is
-                // spawned by name on the requesting CLI's PATH (#1234).
-                let esptool_path = fbuild_build::esp32::orchestrator::resolve_deploy_esptool(
-                    &deploy_project,
-                    None,
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(
-                        "could not provision esptool for ESP8266 ({e}); using `esptool` on PATH"
+                fbuild_core::Platform::Espressif8266 => {
+                    // FastLED/fbuild#1657: the ESP8266 build emits one image
+                    // (`esptool --chip esp8266 elf2image`, no bootloader or
+                    // partition table) that is written at 0x0. esptool and the
+                    // NodeMCU/D1 auto-reset are the same as ESP32's, so this is
+                    // the ESP32 deployer with a single region. The native espflash
+                    // writer is not enabled: espflash does not support ESP8266.
+                    let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                        &board_id,
+                        "nodemcuv2",
+                        &deploy_board_overrides,
+                        Some(deploy_project.as_path()),
                     );
-                    None
-                });
-                Box::new(
-                    fbuild_deploy::esp32::Esp32Deployer::new(
-                        &esptool.chip,
-                        &baud,
-                        "0x0",
-                        "0x0",
-                        "0x0",
-                        &esptool_params,
-                        false,
+                    let esptool = fbuild_build::esp8266::mcu_config::get_esp8266_config()?.esptool;
+                    let esptool_params = fbuild_deploy::esp32::EsptoolParams {
+                        flash_mode: board_config
+                            .flash_mode
+                            .clone()
+                            .unwrap_or_else(|| esptool.default_flash_mode.clone()),
+                        flash_freq: fbuild_build::esp32::esp32_linker::f_flash_to_esptool_freq(
+                            board_config.f_flash.as_deref(),
+                            &esptool.default_flash_freq,
+                        ),
+                        flash_size: fbuild_build::esp32::mcu_config::bytes_to_flash_size(
+                            board_config.max_flash,
+                            &esptool.default_flash_size,
+                        )
+                        .to_string(),
+                        default_baud: esptool.default_baud.to_string(),
+                        before_reset: "default-reset".to_string(),
+                        after_reset: "hard-reset".to_string(),
+                    };
+                    let baud = baud_override.map(|b| b.to_string()).unwrap_or_else(|| {
+                        board_config
+                            .upload_speed
+                            .clone()
+                            .unwrap_or_else(|| esptool_params.default_baud.clone())
+                    });
+                    // The standalone `tool-esptoolpy` that ESP32 deploys use also
+                    // flashes ESP8266. It comes from the default pioarduino platform,
+                    // not the project's `espressif8266` one, hence no env config.
+                    // `FBUILD_ESPTOOL_PATH` still wins; with neither, esptool is
+                    // spawned by name on the requesting CLI's PATH (#1234).
+                    let esptool_path = fbuild_build::esp32::orchestrator::resolve_deploy_esptool(
+                        &deploy_project,
+                        None,
                     )
-                    .with_esptool_path(esptool_path)
-                    .with_caller_path(deploy_caller_path.clone())
-                    .with_skip_flash_size_preflight(skip_flash_size_preflight),
-                )
-            }
-            fbuild_core::Platform::AtmelAvr | fbuild_core::Platform::AtmelMegaAvr => {
-                let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
-                    &board_id,
-                    "uno",
-                    &deploy_board_overrides,
-                    Some(deploy_project.as_path()),
-                );
-                let avr_config = fbuild_build::avr::mcu_config::get_avr_config()?;
-                let avrdude_params = fbuild_deploy::avr::AvrdudeParams {
-                    default_programmer: avr_config.avrdude.default_programmer.clone(),
-                    default_baud: avr_config.avrdude.default_baud.to_string(),
-                    timeout_secs: avr_config.avrdude.timeout_secs,
-                };
-                let deployer = fbuild_deploy::avr::AvrDeployer::from_board_config(
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            "could not provision esptool for ESP8266 ({e}); using `esptool` on PATH"
+                        );
+                        None
+                    });
+                    Box::new(
+                        fbuild_deploy::esp32::Esp32Deployer::new(
+                            &esptool.chip,
+                            &baud,
+                            "0x0",
+                            "0x0",
+                            "0x0",
+                            &esptool_params,
+                            false,
+                        )
+                        .with_esptool_path(esptool_path)
+                        .with_caller_path(deploy_caller_path.clone())
+                        .with_skip_flash_size_preflight(skip_flash_size_preflight),
+                    )
+                }
+                fbuild_core::Platform::AtmelAvr | fbuild_core::Platform::AtmelMegaAvr => {
+                    let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                        &board_id,
+                        "uno",
+                        &deploy_board_overrides,
+                        Some(deploy_project.as_path()),
+                    );
+                    let avr_config = fbuild_build::avr::mcu_config::get_avr_config()?;
+                    let avrdude_params = fbuild_deploy::avr::AvrdudeParams {
+                        default_programmer: avr_config.avrdude.default_programmer.clone(),
+                        default_baud: avr_config.avrdude.default_baud.to_string(),
+                        timeout_secs: avr_config.avrdude.timeout_secs,
+                    };
+                    let deployer = fbuild_deploy::avr::AvrDeployer::from_board_config(
                     &board_config,
                     &avrdude_params,
                     false,
@@ -897,28 +888,28 @@ pub async fn deploy(
                 // avrdude falls back to a bare name; resolve it against
                 // the requesting CLI's PATH, not the daemon's (#1234).
                 .with_caller_path(deploy_caller_path.clone());
-                let deployer = if let Some(baud) = baud_override {
-                    deployer.with_baud_rate(&baud.to_string())
-                } else {
-                    deployer
-                };
-                Box::new(deployer)
-            }
-            fbuild_core::Platform::Teensy => {
-                // TeensyDeployer state machine (#433) is dispatched here.
-                // Initial wire-up was #430/#431; the deployer itself now owns
-                // baud-134 soft reboot, bounded retry, post-flash port
-                // discovery, and the optional first-byte advisory probe.
-                let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
-                    &board_id,
-                    "teensy41",
-                    &deploy_board_overrides,
-                    Some(deploy_project.as_path()),
-                );
-                let loader_params = fbuild_deploy::teensy::TeensyLoaderParams::default();
-                let loader_path = find_teensy_loader_cli(deploy_caller_path.as_deref())
-                    .map(fbuild_core::path::NormalizedPath::into_path_buf);
-                let deployer = fbuild_deploy::teensy::TeensyDeployer::new(
+                    let deployer = if let Some(baud) = baud_override {
+                        deployer.with_baud_rate(&baud.to_string())
+                    } else {
+                        deployer
+                    };
+                    Box::new(deployer)
+                }
+                fbuild_core::Platform::Teensy => {
+                    // TeensyDeployer state machine (#433) is dispatched here.
+                    // Initial wire-up was #430/#431; the deployer itself now owns
+                    // baud-134 soft reboot, bounded retry, post-flash port
+                    // discovery, and the optional first-byte advisory probe.
+                    let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                        &board_id,
+                        "teensy41",
+                        &deploy_board_overrides,
+                        Some(deploy_project.as_path()),
+                    );
+                    let loader_params = fbuild_deploy::teensy::TeensyLoaderParams::default();
+                    let loader_path = find_teensy_loader_cli(deploy_caller_path.as_deref())
+                        .map(fbuild_core::path::NormalizedPath::into_path_buf);
+                    let deployer = fbuild_deploy::teensy::TeensyDeployer::new(
                     &board_config.board.to_uppercase(),
                     &loader_params,
                     loader_path,
@@ -927,184 +918,193 @@ pub async fn deploy(
                 // teensy_loader_cli falls back to a bare name; resolve it
                 // against the requesting CLI's PATH, not the daemon's (#1234).
                 .with_caller_path(deploy_caller_path.clone());
-                Box::new(deployer)
-            }
-            fbuild_core::Platform::RaspberryPi => {
-                let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                    Box::new(deployer)
+                }
+                fbuild_core::Platform::RaspberryPi => {
+                    let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                        &board_id,
+                        "rpipico",
+                        &deploy_board_overrides,
+                        Some(deploy_project.as_path()),
+                    );
+                    let rp2040_transport =
+                        fbuild_deploy::rp2040::parse_rp2040_transport(req.transport.as_deref())?;
+                    Box::new(
+                        fbuild_deploy::rp2040::Rp2040Deployer::for_mcu(&board_config.mcu)?
+                            .with_transport(rp2040_transport),
+                    )
+                }
+                fbuild_core::Platform::NxpLpc => fbuild_deploy::lpc::dispatch_box(
                     &board_id,
-                    "rpipico",
                     &deploy_board_overrides,
-                    Some(deploy_project.as_path()),
-                );
-                let rp2040_transport =
-                    fbuild_deploy::rp2040::parse_rp2040_transport(req.transport.as_deref())?;
-                Box::new(
-                    fbuild_deploy::rp2040::Rp2040Deployer::for_mcu(&board_config.mcu)?
-                        .with_transport(rp2040_transport),
-                )
-            }
-            fbuild_core::Platform::NxpLpc => fbuild_deploy::lpc::dispatch_box(
-                &board_id,
-                &deploy_board_overrides,
-                deploy_project.as_path(),
-                baud_override,
-                no_probe_rs,
-                deploy_caller_path.clone(),
-            ),
-            fbuild_core::Platform::Ch32v => match req.protocol.as_deref() {
-                Some("isp") => {
-                    let mcu = board.as_ref().map(|b| b.mcu.as_str()).unwrap_or_default();
-                    if !fbuild_deploy::wchisp::supports_mcu(mcu) {
+                    deploy_project.as_path(),
+                    baud_override,
+                    no_probe_rs,
+                    deploy_caller_path.clone(),
+                ),
+                fbuild_core::Platform::Ch32v => match req.protocol.as_deref() {
+                    Some("isp") => {
+                        let mcu = board.as_ref().map(|b| b.mcu.as_str()).unwrap_or_default();
+                        if !fbuild_deploy::wchisp::supports_mcu(mcu) {
+                            return Err(fbuild_core::FbuildError::DeployFailed(format!(
+                                "no ISP bootloader on {mcu}; use a WCH-LinkE probe"
+                            )));
+                        }
+                        Box::new(fbuild_deploy::wchisp::WchispDeployer::new())
+                    }
+                    Some("wlink") | None => Box::new(fbuild_deploy::wlink::WlinkDeployer::new()),
+                    Some(protocol) => {
                         return Err(fbuild_core::FbuildError::DeployFailed(format!(
-                            "no ISP bootloader on {mcu}; use a WCH-LinkE probe"
+                            "unsupported CH32V deploy protocol: {protocol}"
                         )));
                     }
-                    Box::new(fbuild_deploy::wchisp::WchispDeployer::new())
-                }
-                Some("wlink") | None => Box::new(fbuild_deploy::wlink::WlinkDeployer::new()),
-                Some(protocol) => {
+                },
+                _ => {
                     return Err(fbuild_core::FbuildError::DeployFailed(format!(
-                        "unsupported CH32V deploy protocol: {protocol}"
+                        "deployer for {:?} not yet implemented",
+                        platform
                     )));
                 }
-            },
-            _ => {
-                return Err(fbuild_core::FbuildError::DeployFailed(format!(
-                    "deployer for {:?} not yet implemented",
-                    platform
-                )));
-            }
-        };
-        let result = deployer
-            .deploy(
-                &deploy_project,
-                &deploy_env,
-                &deploy_fw,
-                deploy_port.as_deref(),
-            )
-            .await;
-        // Session-trusted verify-skip: record (or invalidate) the
-        // image hash the daemon associates with this port. Scoped
-        // to the Espressif32 arm above — other platforms leave
-        // `trusted_hash_update` as `None` and this block no-ops.
-        // Failed or partial deploys clear the cache so the next
-        // warm run falls back to the verify-flash path.
-        if let Some((hash, port)) = trusted_hash_update {
-            match &result {
-                Ok(r) if r.success => {
-                    ctx_for_deploy
-                        .device_manager
-                        .set_trusted_firmware_hash(&port, hash);
-                }
-                _ => {
-                    ctx_for_deploy
-                        .device_manager
-                        .clear_trusted_firmware_hash(&port);
-                }
-            }
-        }
-        // Return the deployer so the async caller can invoke
-        // `post_deploy_recovery` after `clear_preemption().await` (#605).
-        result.map(|mut r| {
-            if let Some(runtime) = runtime_port_override {
-                r.port = Some(runtime);
-            }
-            (Some(deployer), r)
-        })
-    };
-    let deploy_result: fbuild_core::Result<(
-        Option<Box<dyn fbuild_deploy::Deployer>>,
-        fbuild_deploy::DeploymentResult,
-    )> = match tokio::time::timeout(DEPLOY_PIPELINE_HARD_DEADLINE, deploy_pipeline_fut).await {
-        Ok(r) => r,
-        Err(_) => Err(fbuild_core::FbuildError::DeployFailed(format!(
-            "deploy pipeline exceeded hard deadline ({}s); flasher may be wedged on USB",
-            DEPLOY_PIPELINE_HARD_DEADLINE.as_secs()
-        ))),
-    };
-
-    // Split the deployer out so it can drive recovery while `deploy_result`
-    // retains its original shape for the downstream match. The async-block
-    // refactor (fbuild#813 / #819) replaces the join-error arm — no
-    // spawn_blocking, so the only failure mode is the deploy error itself.
-    let (deployer_for_recovery, deploy_result) = match deploy_result {
-        Ok((d, r)) => (d, Ok(r)),
-        Err(e) => (None, Err(e)),
-    };
-
-    // Skip recovery when the deploy didn't touch flash (VerifySkip): no
-    // reset, no USB re-enumeration, and the poll's `open()` probe would
-    // conflict with any already-attached monitor — load-bearing for the
-    // <4 s warm-trust-skip budget.
-    let deploy_skipped_bus_work = matches!(
-        &deploy_result,
-        Ok(r) if r.success && matches!(r.outcome, fbuild_deploy::DeployOutcome::VerifySkip)
-    );
-    // FastLED/fbuild#1147: when the deployer owns post-flash port discovery
-    // (RP2040), `DeploymentResult.port` is the only health-gated,
-    // open-verified endpoint. The historical `requested.or(result.port)`
-    // order re-blessed a stale pre-flash COM name (e.g. a retained
-    // CM_PROB_PHANTOM devnode whose serial still matches the board) whenever
-    // the runtime CDC failed to recover.
-    let port_discovery_owned = deployer_for_recovery
-        .as_ref()
-        .is_some_and(|deployer| deployer.owns_post_flash_port_discovery());
-    let recovery_port = resolve_recovery_port(
-        port_discovery_owned,
-        deploy_port_str.clone(),
-        deploy_result
-            .as_ref()
-            .ok()
-            .and_then(|result| result.port.clone()),
-    );
-    if let Some(ref p) = recovery_port {
-        // Keep the per-port lease held through recovery. The deployer's probe
-        // talks to the OS directly, while WebSocket attach must remain paused
-        // until recovery and alias updates are complete (#1461).
-        if !deploy_skipped_bus_work {
-            if let Some(deployer) = deployer_for_recovery {
-                let port_name = p.clone();
-                // post_deploy_recovery is now async (the default impl
-                // polls via tokio sleeps + spawn_blocking serialport
-                // probes); call it directly on the runtime.
-                // FastLED/fbuild#808: cap recovery on a wall-clock so a
-                // wedged USB stack cannot stall the handler past the
-                // legitimate ~3-30 s recovery window.
-                const POST_DEPLOY_RECOVERY_DEADLINE: std::time::Duration =
-                    std::time::Duration::from_secs(60);
-                match tokio::time::timeout(
-                    POST_DEPLOY_RECOVERY_DEADLINE,
-                    deployer.post_deploy_recovery(&port_name),
+            };
+            let result = deployer
+                .deploy(
+                    &deploy_project,
+                    &deploy_env,
+                    &deploy_fw,
+                    deploy_port.as_deref(),
                 )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        tracing::warn!("post_deploy_recovery failed for {}: {}", port_name, e);
+                .await;
+            // Session-trusted verify-skip: record (or invalidate) the
+            // image hash the daemon associates with this port. Scoped
+            // to the Espressif32 arm above — other platforms leave
+            // `trusted_hash_update` as `None` and this block no-ops.
+            // Failed or partial deploys clear the cache so the next
+            // warm run falls back to the verify-flash path.
+            if let Some((hash, port)) = trusted_hash_update {
+                match &result {
+                    Ok(r) if r.success => {
+                        ctx_for_deploy
+                            .device_manager
+                            .set_trusted_firmware_hash(&port, hash);
                     }
-                    Err(_) => {
-                        tracing::warn!(
-                            "post_deploy_recovery on {} exceeded {}s; continuing",
-                            port_name,
-                            POST_DEPLOY_RECOVERY_DEADLINE.as_secs()
-                        );
+                    _ => {
+                        ctx_for_deploy
+                            .device_manager
+                            .clear_trusted_firmware_hash(&port);
+                    }
+                }
+            }
+            // Return the deployer so the async caller can invoke
+            // `post_deploy_recovery` after `clear_preemption().await` (#605).
+            result.map(|mut r| {
+                if let Some(runtime) = runtime_port_override {
+                    r.port = Some(runtime);
+                }
+                (Some(deployer), r)
+            })
+        };
+        let deploy_result: fbuild_core::Result<(
+            Option<Box<dyn fbuild_deploy::Deployer>>,
+            fbuild_deploy::DeploymentResult,
+        )> = match tokio::time::timeout(DEPLOY_PIPELINE_HARD_DEADLINE, deploy_pipeline_fut).await {
+            Ok(r) => r,
+            Err(_) => Err(fbuild_core::FbuildError::DeployFailed(format!(
+                "deploy pipeline exceeded hard deadline ({}s); flasher may be wedged on USB",
+                DEPLOY_PIPELINE_HARD_DEADLINE.as_secs()
+            ))),
+        };
+
+        // Split the deployer out so it can drive recovery while `deploy_result`
+        // retains its original shape for the downstream match. The async-block
+        // refactor (fbuild#813 / #819) replaces the join-error arm — no
+        // spawn_blocking, so the only failure mode is the deploy error itself.
+        let (deployer_for_recovery, deploy_result) = match deploy_result {
+            Ok((d, r)) => (d, Ok(r)),
+            Err(e) => (None, Err(e)),
+        };
+
+        // Skip recovery when the deploy didn't touch flash (VerifySkip): no
+        // reset, no USB re-enumeration, and the poll's `open()` probe would
+        // conflict with any already-attached monitor — load-bearing for the
+        // <4 s warm-trust-skip budget.
+        let deploy_skipped_bus_work = matches!(
+            &deploy_result,
+            Ok(r) if r.success && matches!(r.outcome, fbuild_deploy::DeployOutcome::VerifySkip)
+        );
+        // FastLED/fbuild#1147: when the deployer owns post-flash port discovery
+        // (RP2040), `DeploymentResult.port` is the only health-gated,
+        // open-verified endpoint. The historical `requested.or(result.port)`
+        // order re-blessed a stale pre-flash COM name (e.g. a retained
+        // CM_PROB_PHANTOM devnode whose serial still matches the board) whenever
+        // the runtime CDC failed to recover.
+        let port_discovery_owned = deployer_for_recovery
+            .as_ref()
+            .is_some_and(|deployer| deployer.owns_post_flash_port_discovery());
+        let recovery_port = resolve_recovery_port(
+            port_discovery_owned,
+            deploy_port_str.clone(),
+            deploy_result
+                .as_ref()
+                .ok()
+                .and_then(|result| result.port.clone()),
+        );
+        if let Some(ref p) = recovery_port {
+            // Keep the per-port lease held through recovery. The deployer's probe
+            // talks to the OS directly, while WebSocket attach must remain paused
+            // until recovery and alias updates are complete (#1461).
+            if !deploy_skipped_bus_work {
+                if let Some(deployer) = deployer_for_recovery {
+                    let port_name = p.clone();
+                    // post_deploy_recovery is now async (the default impl
+                    // polls via tokio sleeps + spawn_blocking serialport
+                    // probes); call it directly on the runtime.
+                    // FastLED/fbuild#808: cap recovery on a wall-clock so a
+                    // wedged USB stack cannot stall the handler past the
+                    // legitimate ~3-30 s recovery window.
+                    const POST_DEPLOY_RECOVERY_DEADLINE: std::time::Duration =
+                        std::time::Duration::from_secs(60);
+                    match tokio::time::timeout(
+                        POST_DEPLOY_RECOVERY_DEADLINE,
+                        deployer.post_deploy_recovery(&port_name),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            tracing::warn!("post_deploy_recovery failed for {}: {}", port_name, e);
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                "post_deploy_recovery on {} exceeded {}s; continuing",
+                                port_name,
+                                POST_DEPLOY_RECOVERY_DEADLINE.as_secs()
+                            );
+                        }
                     }
                 }
             }
         }
-        if let Some(ref original) = deploy_port_str {
-            ctx.serial_manager
-                .complete_deploy_preemption(original, p)
-                .await;
+
+        (recovery_port, (port_discovery_owned, deploy_result))
+    };
+    let (port_discovery_owned, deploy_result) = match run_with_deploy_preemption(
+        &ctx,
+        deploy_port_str.as_deref(),
+        format!("deploy (project {})", project_dir.display()),
+        request_id.clone(),
+        deploy_port_wait_budget(),
+        deploy_and_recover_fut,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(OperationResponse::fail(request_id, error.to_string())),
+            );
         }
-    } else if let Some(ref original) = deploy_port_str {
-        ctx.serial_manager
-            .fail_deploy_preemption(
-                original,
-                "no healthy runtime serial port recovered after deploy",
-            )
-            .await;
-    }
+    };
 
     // FastLED/fbuild#1152: when an RP2040 deploy failed outright, or flashed
     // but recovered no runtime CDC endpoint, compose a typed exact-device
