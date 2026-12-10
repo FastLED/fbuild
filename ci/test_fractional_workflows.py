@@ -241,6 +241,37 @@ class FractionalWorkflowTests(unittest.TestCase):
         )
         self.assertEqual("check-ubuntu-py312-v1", setup["with"]["cache-key-suffix"])
 
+    def test_ubuntu_debug_test_jobs_cook_dev_profile_while_glibc_floor_uses_release(
+        self,
+    ):
+        """setup-soldr defaults prebuild-deps-flags to --release (#2395).
+
+        check and python-facade-tests run `soldr cargo test` in the dev
+        profile, so they must explicitly clear prebuild-deps-flags (`""`) for
+        soldr-cook to match; glibc-floor runs `soldr build --release` and
+        keeps the default.
+        """
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        for job_id in ("check", "python-facade-tests"):
+            steps = [
+                step
+                for step in jobs[job_id]["steps"]
+                if "forge-ci/setup-soldr@" in step.get("uses", "")
+            ]
+            self.assertEqual(1, len(steps))
+            self.assertEqual(
+                "",
+                steps[0]["with"].get("prebuild-deps-flags"),
+                f'check-ubuntu.yml:{job_id} must set prebuild-deps-flags: ""',
+            )
+        glibc_steps = [
+            step
+            for step in jobs["glibc-floor"]["steps"]
+            if "forge-ci/setup-soldr@" in step.get("uses", "")
+        ]
+        self.assertEqual(1, len(glibc_steps))
+        self.assertNotIn("prebuild-deps-flags", glibc_steps[0]["with"])
+
     def test_every_ubuntu_cargo_test_step_runs_through_the_daemon_retry_wrapper(self):
         """A targeted `--ignored` step compiles too, so it needs the retry (#2178).
 
