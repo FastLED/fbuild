@@ -82,6 +82,119 @@ impl Drop for PortWaitReporter {
     }
 }
 
+/// Failure diagnostic recorded when a deploy finishes without recovering a
+/// healthy runtime serial port.
+pub(super) const NO_HEALTHY_RECOVERY_PORT_MSG: &str =
+    "no healthy runtime serial port recovered after deploy";
+
+/// RAII guard that releases deploy preemption on drop unless explicitly
+/// disarmed on completion or terminal failure (FastLED/fbuild#2375).
+///
+/// Mirrors `ResetPreemptionGuard` (FastLED/fbuild#2319) for `POST /api/deploy`:
+/// if an HTTP client disconnects and Axum cancels the `deploy()` future
+/// mid-flight (or on panic/early return), `Drop` synchronously calls
+/// `clear_preemption_sync` so `PreemptionTracker`, `deploy_pending_ports`, and
+/// `deploy_preempted_keys` do not remain wedged until daemon restart.
+pub(super) struct DeployPreemptionGuard {
+    serial_manager: Arc<fbuild_serial::SharedSerialManager>,
+    port: String,
+    armed: bool,
+}
+
+impl DeployPreemptionGuard {
+    pub(super) fn new(
+        serial_manager: Arc<fbuild_serial::SharedSerialManager>,
+        port: String,
+    ) -> Self {
+        Self {
+            serial_manager,
+            port,
+            armed: true,
+        }
+    }
+
+    /// Disarm the guard so `Drop` will not invoke `clear_preemption_sync`.
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    /// Release deploy preemption with the recovered physical port and disarm
+    /// the guard so `Drop` does not run a redundant clear.
+    pub(super) async fn complete(mut self, recovered: &str) {
+        self.serial_manager
+            .complete_deploy_preemption(&self.port, recovered)
+            .await;
+        self.disarm();
+    }
+
+    /// Record a terminal recovery failure, release deploy preemption, and
+    /// disarm the guard so `Drop` does not wipe `deploy_failed_ports` via
+    /// `clear_preemption_sync`.
+    pub(super) async fn fail(mut self, message: &str) {
+        self.serial_manager
+            .fail_deploy_preemption(&self.port, message)
+            .await;
+        self.disarm();
+    }
+}
+
+impl Drop for DeployPreemptionGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.serial_manager.clear_preemption_sync(&self.port);
+        }
+    }
+}
+
+/// Acquire deploy preemption for `port` (if any), execute `work`, and release
+/// preemption via `complete_deploy_preemption` (when `work` yields a recovered
+/// port) or `fail_deploy_preemption` (when `work` yields `None`).
+///
+/// The acquired preemption is guarded by an RAII [`DeployPreemptionGuard`]
+/// across `work`, so cancelling/dropping the future or panicking mid-flight
+/// synchronously clears `PreemptionTracker`, `deploy_pending_ports`, and
+/// `deploy_preempted_keys` via `clear_preemption_sync` (FastLED/fbuild#2375).
+pub(crate) async fn run_with_deploy_preemption<Fut, T>(
+    ctx: &Arc<DaemonContext>,
+    port: Option<&str>,
+    reason: String,
+    request_id: String,
+    wait_budget: Duration,
+    work: Fut,
+) -> Result<T, fbuild_core::FbuildError>
+where
+    Fut: std::future::Future<Output = (Option<String>, T)>,
+{
+    let guard = if let Some(p) = port {
+        let mut reporter = PortWaitReporter::new(ctx);
+        let acquired = ctx
+            .serial_manager
+            .preempt_for_deploy_waiting(p, reason, request_id, wait_budget, |conflict, waited| {
+                reporter.report(conflict, waited);
+            })
+            .await;
+        drop(reporter);
+        acquired?;
+        Some(DeployPreemptionGuard::new(
+            Arc::clone(&ctx.serial_manager),
+            p.to_string(),
+        ))
+    } else {
+        None
+    };
+
+    let (recovery_port, output) = work.await;
+
+    if let Some(guard) = guard {
+        match recovery_port.as_deref() {
+            Some(recovered) => guard.complete(recovered).await,
+            None => guard.fail(NO_HEALTHY_RECOVERY_PORT_MSG).await,
+        }
+    }
+
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
