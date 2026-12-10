@@ -83,19 +83,28 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.10"
+      # Always address the interpreter setup-python selected, never a bare
+      # `pip`/`pio` from PATH: on the Dell pool the venv-less runner resolves
+      # `pip` to one Python and leaves its console scripts off PATH, so
+      # `pip install platformio` succeeded while `pio` was "command not found"
+      # (every Validate Boards run on main red from 2026-12-09T12:52Z).
+      # `python -m pip` + `python -m platformio` keep install and run on the
+      # same interpreter.
       - name: Install PlatformIO
         timeout-minutes: 5
-        run: pip install --timeout 60 "platformio==${PLATFORMIO_CORE_VERSION}"
+        run: |
+          python -m pip install --timeout 60 "platformio==${PLATFORMIO_CORE_VERSION}"
+          python -m platformio --version
       - name: Install PlatformIO platforms
         timeout-minutes: 15
         run: |
-          pio pkg install -g -p "platformio/atmelavr@${PLATFORMIO_ATMELAVR_VERSION}"
-          pio pkg install -g -p "platformio/espressif32@${PLATFORMIO_ESPRESSIF32_VERSION}"
-          pio pkg install -g -p "platformio/espressif8266@${PLATFORMIO_ESPRESSIF8266_VERSION}"
-          pio pkg install -g -p "platformio/teensy@${PLATFORMIO_TEENSY_VERSION}"
-          pio pkg install -g -p "platformio/ststm32@${PLATFORMIO_STSTM32_VERSION}"
-          pio pkg install -g -p "platformio/raspberrypi@${PLATFORMIO_RASPBERRYPI_VERSION}"
-          pio pkg install -g -p "platformio/atmelmegaavr@${PLATFORMIO_ATMELMEGAAVR_VERSION}"
+          python -m platformio pkg install -g -p "platformio/atmelavr@${PLATFORMIO_ATMELAVR_VERSION}"
+          python -m platformio pkg install -g -p "platformio/espressif32@${PLATFORMIO_ESPRESSIF32_VERSION}"
+          python -m platformio pkg install -g -p "platformio/espressif8266@${PLATFORMIO_ESPRESSIF8266_VERSION}"
+          python -m platformio pkg install -g -p "platformio/teensy@${PLATFORMIO_TEENSY_VERSION}"
+          python -m platformio pkg install -g -p "platformio/ststm32@${PLATFORMIO_STSTM32_VERSION}"
+          python -m platformio pkg install -g -p "platformio/raspberrypi@${PLATFORMIO_RASPBERRYPI_VERSION}"
+          python -m platformio pkg install -g -p "platformio/atmelmegaavr@${PLATFORMIO_ATMELMEGAAVR_VERSION}"
       - name: Validate board JSONs match PlatformIO
         run: python ci/validate_boards.py
       - name: Validate ESP32 flash offsets match authoritative source
