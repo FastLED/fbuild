@@ -169,15 +169,14 @@ jobs:
     # it succeeded: act hands a skipped job's outputs on unevaluated.
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    # 45 min, not 30: the suite now runs 27-31 min wall on the Dell pool
-    # (2026-11-22 merge-group runs 45023302280 wall=1823s and 45028183293
-    # wall=1862s were killed at the old 30-min cap mid-test, which reads as
-    # `cancelled` -> `CI summary` red -> the merge queue ejects the PR; the
-    # one green run of the day was wall=1650s, only 2.5 min of headroom).
-    # A queue ref never restores a warm build cache (`save-cache` skips a
-    # non-default ref), so every merge group compiles from cold; 45 still
-    # bounds a wedged job.
-    timeout-minutes: 45
+    # 60 min (matching glibc-floor and dylint), not 45: on cold cache /
+    # Cargo.lock repins (e.g. zccache 1.15.29), `Setup soldr` (`soldr-cook`)
+    # plus the full workspace test suite and targeted native-GCC tests now
+    # approach 45-50 min on the Dell pool (2026-12-11 run 48722809319 was
+    # killed twice at 45 min mid-test). A queue ref never restores a warm build
+    # cache (`save-cache` skips a non-default ref), so every merge group
+    # compiles from cold; 60 still bounds a wedged job.
+    timeout-minutes: 60
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
       SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
@@ -387,7 +386,13 @@ jobs:
     # PYO3_PYTHON libdir into the test binaries' RUNPATH (#1487).
     name: Python facade tests (ubuntu-latest)
     runs-on: ${{ needs.pool-python-facade.result == 'success' && fromJSON(needs.pool-python-facade.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    # 35 min, not 20: cold merge-group refs never restore a warm build cache
+    # (`save-cache` skips non-default refs), so `Setup soldr` (`soldr-cook` in
+    # dev profile) runs ~18-20 min on the Dell pool before the test step starts
+    # (2026-12-11 merge-group runs 48704522642, 48712567825, 48712945732, and
+    # 48719148944 were all killed at the old 20-min cap, ejecting otherwise
+    # green PRs from the merge queue). 35 still bounds a wedged job.
+    timeout-minutes: 35
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
       SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}

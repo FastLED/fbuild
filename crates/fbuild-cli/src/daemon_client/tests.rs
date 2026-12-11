@@ -4,8 +4,8 @@
 use super::{
     DaemonAcquisition, DaemonClient, DaemonInfoResponse, HealthResponseFull,
     broker_refusal_is_fatal, daemon_cache_identity_error, foreign_root_owner_message,
-    launcher_path, restart_diag::SiblingDaemon, same_running_image, should_restart_daemon,
-    wedged_daemon_note,
+    forwarded_daemon_env, launcher_path, restart_diag::SiblingDaemon, same_running_image,
+    should_restart_daemon, wedged_daemon_note,
 };
 use running_process::broker::client::RefusalKind::{VersionBlocked, VersionUnsupported};
 
@@ -18,6 +18,32 @@ fn launcher_path_accepts_windows_spelling() {
     .expect("PATH is present");
 
     assert_eq!(path, "C:\\tools");
+}
+
+#[test]
+fn forwarded_daemon_env_preserves_fbuild_and_zccache_durability_only() {
+    let forwarded = forwarded_daemon_env([
+        ("FBUILD_DEV_MODE".into(), "1".into()),
+        ("fbuild_cache_dir".into(), "/tmp/cache".into()),
+        ("ZCCACHE_DURABILITY".into(), "none".into()),
+        ("zccache_durability".into(), "none".into()),
+        ("CLUD_SESSION".into(), "drop-me".into()),
+        ("RUNNING_PROCESS_BROKER".into(), "drop-me".into()),
+        ("UNRELATED".into(), "drop-me".into()),
+    ]);
+    let keys: Vec<String> = forwarded
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "FBUILD_DEV_MODE=1",
+            "fbuild_cache_dir=/tmp/cache",
+            "ZCCACHE_DURABILITY=none",
+            "zccache_durability=none",
+        ]
+    );
 }
 
 #[test]
