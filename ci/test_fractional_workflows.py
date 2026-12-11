@@ -610,6 +610,34 @@ class FractionalWorkflowTests(unittest.TestCase):
                     with_["toolchain-cache"],
                 )
 
+    def test_esptool_install_budget_absorbs_a_cold_pip_build(self):
+        """A 3-minute cap redded board builds that never had a problem.
+
+        esptool 5.x ships no wheel for the runner's interpreter, so the step
+        resolves ~9 deps and builds one (~22 s on an idle node). On a loaded
+        pooled node the whole step measured 2m57s and the cap fired on the line
+        right after `esptool version` had already printed, so the board job
+        read as a broken install (Build ESP32 Dev dispatch, load 63.56/64).
+        Keep a guard -- a bounded step still fails a real hang -- but never
+        re-tighten it below a cold source install.
+        """
+
+        wf = self.load("template_build.yml")
+        steps = [
+            step
+            for step in wf["jobs"]["build"]["steps"]
+            if step.get("name") == "Install esptool (ESP32 firmware conversion)"
+        ]
+        self.assertEqual(1, len(steps), steps)
+        self.assertGreaterEqual(
+            steps[0]["timeout-minutes"],
+            8,
+            "a cold esptool source install does not fit a 3-minute budget",
+        )
+        self.assertIn("pip install --timeout 60 esptool", steps[0]["run"])
+        # The install is only proven by running it, not by pip's exit code.
+        self.assertIn("esptool version", steps[0]["run"])
+
     def test_toolchain_cache_is_opt_in_with_a_recorded_measurement(self):
         for name, family in render_workflows.load_sot()["families"].items():
             with self.subTest(family=name):
