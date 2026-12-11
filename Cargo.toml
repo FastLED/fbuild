@@ -99,7 +99,7 @@ targets = [
 steps = ["fmt", "clippy", "dylint"]
 
 [workspace.package]
-version = "2.5.57"
+version = "2.5.58"
 edition = "2021"
 rust-version = "1.95.0"
 license = "AGPL-3.0-only"
@@ -223,14 +223,16 @@ running-process = { version = "=4.10.21", default-features = false, features = [
 #
 # The pin includes the destination-write retries needed for #1757.
 # 1.15.22 carried the artifact-checkpoint flush fix for #1866 (failure 1).
-# 1.15.23 carries the second half: the lock-holder watchdog now REPORTS an
+# 1.15.23 carried the second half: the lock-holder watchdog now REPORTS an
 # overdue spawn/materialization hold instead of aborting the daemon process
 # (upstream forge-ci/zccache 645b00ac, with the ZCCACHE_LOCK_WATCHDOG /
-# SOLDR_LOCK_WATCHDOG=off operator kill switch). 1.15.24/1.15.25 are
-# deliberately NOT taken here: they change cache-key semantics
-# (ZCCACHE_SCOPE per-scope stores, ZCCACHE_SHARED_DIR) and belong in their
-# own audited change.
-zccache = { version = "=1.15.23", git = "https://github.com/forge-ci/zccache", rev = "9d3dcb0e059143d2e3775ee5a87970ceb38b79d7" }
+# SOLDR_LOCK_WATCHDOG=off operator kill switch).
+# 1.15.29 (FastLED/fbuild#2391) adds the zero-fsync hot path (#2341),
+# ZCCACHE_DURABILITY=none / ZccacheService::set_checkpoint_sync (#2362), the
+# kernal-api 0.1.48 posix_spawn helper (#2374), and target-dir independent
+# C/C++ keys (4152ba40), while keeping running-process = "=4.10.21" in
+# single-identity lockstep.
+zccache = { version = "=1.15.29", git = "https://github.com/forge-ci/zccache", rev = "22b12cdebf63d3339879749eb9eab4aa841f1fe2" }
 
 [profile.dev]
 debug = "line-tables-only"

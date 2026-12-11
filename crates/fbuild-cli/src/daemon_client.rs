@@ -1496,6 +1496,29 @@ where
     })
 }
 
+/// Env var controlling embedded zccache checkpoint fsync durability
+/// (`"none"` skips fsync barriers on disposable CI caches; FastLED/fbuild#2391).
+pub(crate) const ZCCACHE_DURABILITY_ENV: &str = "ZCCACHE_DURABILITY";
+
+/// Collect the explicit caller environment controls to forward into the
+/// scrubbed daemon environment.
+///
+/// Preserves every `FBUILD_*` variable plus `ZCCACHE_DURABILITY` (matching
+/// case-insensitively for Windows parity) while excluding unrelated lineage
+/// markers inherited by the CLI (for example `CLUD_*` and `RUNNING_PROCESS_*`).
+fn forwarded_daemon_env<I>(environment: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    environment
+        .into_iter()
+        .filter(|(key, _)| {
+            let upper = key.to_string_lossy().to_ascii_uppercase();
+            upper.starts_with("FBUILD_") || upper == ZCCACHE_DURABILITY_ENV
+        })
+        .collect()
+}
+
 /// Spawn a single daemon process instance.
 /// FastLED/fbuild#1476: after a restart, confirm the daemon now answering is
 /// one this CLI would keep; otherwise say loudly that another launcher owns
@@ -1558,14 +1581,11 @@ async fn spawn_daemon_process() -> fbuild_core::Result<u32> {
     if let Some(path) = launcher_path(std::env::vars_os()) {
         cmd.env("PATH", path);
     }
-    // Preserve fbuild's documented process-level controls as explicit daemon
-    // configuration while excluding unrelated lineage markers inherited by
-    // the CLI (for example CLUD_* and RUNNING_PROCESS_*).
-    cmd.envs(std::env::vars_os().filter(|(key, _)| {
-        key.to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("FBUILD_")
-    }));
+    // Preserve fbuild's documented process-level controls (plus
+    // ZCCACHE_DURABILITY for disposable CI caches, FastLED/fbuild#2391) as
+    // explicit daemon configuration while excluding unrelated lineage markers
+    // inherited by the CLI (for example CLUD_* and RUNNING_PROCESS_*).
+    cmd.envs(forwarded_daemon_env(std::env::vars_os()));
     tracing::debug!(
         "running-process broker adoption status: {}",
         fbuild_paths::running_process::running_process_adoption_summary()
