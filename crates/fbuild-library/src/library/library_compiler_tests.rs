@@ -50,7 +50,8 @@ async fn large_archive_handles_windows_command_limit_and_quoted_paths() {
             > 70_000
     );
     let output = root.join("archive fixture's library.a");
-    if let Err(error) = archive_objects(Path::new(&ar), &objects, &output).await {
+    if let Err(error) = archive_objects(Path::new(&ar), &objects, &output, archive_timeout()).await
+    {
         let text = error.to_string();
         let start = text.floor_char_boundary(text.len().saturating_sub(400));
         panic!("archive failed: {}", &text[start..]);
@@ -70,7 +71,7 @@ async fn large_archive_handles_windows_command_limit_and_quoted_paths() {
         assert!(names.contains(format!("member_{index:04}.o").as_str()));
     }
     objects.pop();
-    archive_objects(Path::new(&ar), &objects, &output)
+    archive_objects(Path::new(&ar), &objects, &output, archive_timeout())
         .await
         .unwrap();
     let list = run_command(
