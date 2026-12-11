@@ -29,6 +29,80 @@ pub(crate) enum MonitorOutcome {
     },
 }
 
+/// A caller-supplied monitor field that failed validation. HTTP handlers map
+/// this to `400 Bad Request` naming the offending field, instead of silently
+/// disabling the halt condition or panicking inside the Axum task the way the
+/// old infallible constructor did (FastLED/fbuild#2379).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MonitorValidationError {
+    /// `timeout_secs` was negative, `NaN`, infinite or too large to be a
+    /// `std::time::Duration` (the old code called `from_secs_f64`, which
+    /// panics on all of those).
+    Timeout { value: String, reason: String },
+    /// `halt_on_error` / `halt_on_success` / `expect` did not compile (the old
+    /// code called `.ok()` and ran with the condition silently disabled).
+    Regex {
+        field: &'static str,
+        pattern: String,
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for MonitorValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout { value, reason } => write!(
+                formatter,
+                "invalid monitor timeout_secs {value}: {reason} (expected a finite, \
+                 non-negative number of seconds)"
+            ),
+            Self::Regex {
+                field,
+                pattern,
+                reason,
+            } => write!(
+                formatter,
+                "invalid monitor {field} regex {pattern:?}: {reason}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MonitorValidationError {}
+
+fn monitor_timeout_duration(
+    timeout_secs: Option<f64>,
+) -> Result<Option<std::time::Duration>, MonitorValidationError> {
+    timeout_secs
+        .map(|secs| {
+            std::time::Duration::try_from_secs_f64(secs).map_err(|error| {
+                MonitorValidationError::Timeout {
+                    value: secs.to_string(),
+                    reason: error.to_string(),
+                }
+            })
+        })
+        .transpose()
+}
+
+fn compile_monitor_regex(
+    field: &'static str,
+    pattern: Option<&str>,
+) -> Result<Option<regex::Regex>, MonitorValidationError> {
+    pattern
+        .map(|pattern| {
+            regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .map_err(|error| MonitorValidationError::Regex {
+                    field,
+                    pattern: pattern.to_string(),
+                    reason: error.to_string(),
+                })
+        })
+        .transpose()
+}
+
 pub(crate) struct MonitorState {
     halt_error_re: Option<regex::Regex>,
     halt_success_re: Option<regex::Regex>,
@@ -41,42 +115,45 @@ pub(crate) struct MonitorState {
 }
 
 impl MonitorState {
-    pub(crate) fn new(
+    /// Fallible constructor (#2379): every caller-supplied field is validated
+    /// up front so a malformed request produces a typed error instead of a
+    /// silently disabled halt condition or a panic in `from_secs_f64`.
+    pub(crate) fn try_new(
         timeout_secs: Option<f64>,
         halt_on_error: Option<&str>,
         halt_on_success: Option<&str>,
         expect: Option<&str>,
         show_timestamp: bool,
         auto_recover_from_download_mode: bool,
-    ) -> Self {
-        let halt_error_re = halt_on_error.and_then(|p| {
-            regex::RegexBuilder::new(p)
-                .case_insensitive(true)
-                .build()
-                .ok()
-        });
-        let halt_success_re = halt_on_success.and_then(|p| {
-            regex::RegexBuilder::new(p)
-                .case_insensitive(true)
-                .build()
-                .ok()
-        });
-        let expect_re = expect.and_then(|p| {
-            regex::RegexBuilder::new(p)
-                .case_insensitive(true)
-                .build()
-                .ok()
-        });
-        Self {
-            halt_error_re,
-            halt_success_re,
-            expect_re,
+    ) -> Result<Self, MonitorValidationError> {
+        Self::validate_conditions(timeout_secs, halt_on_error, halt_on_success, expect)?;
+        Ok(Self {
+            halt_error_re: compile_monitor_regex("halt_on_error", halt_on_error)?,
+            halt_success_re: compile_monitor_regex("halt_on_success", halt_on_success)?,
+            expect_re: compile_monitor_regex("expect", expect)?,
             start: std::time::Instant::now(),
-            timeout_dur: timeout_secs.map(std::time::Duration::from_secs_f64),
+            timeout_dur: monitor_timeout_duration(timeout_secs)?,
             expect_found: false,
             show_timestamp,
             auto_recover_from_download_mode,
-        }
+        })
+    }
+
+    /// Validate the caller-supplied monitor fields WITHOUT starting the
+    /// timeout clock or attaching to a port. `/api/deploy` runs this before it
+    /// flashes anything so a malformed post-deploy monitor is rejected up
+    /// front, not after the board is already written (#2379).
+    pub(crate) fn validate_conditions(
+        timeout_secs: Option<f64>,
+        halt_on_error: Option<&str>,
+        halt_on_success: Option<&str>,
+        expect: Option<&str>,
+    ) -> Result<(), MonitorValidationError> {
+        monitor_timeout_duration(timeout_secs)?;
+        compile_monitor_regex("halt_on_error", halt_on_error)?;
+        compile_monitor_regex("halt_on_success", halt_on_success)?;
+        compile_monitor_regex("expect", expect)?;
+        Ok(())
     }
 
     pub(crate) fn timed_out(&self) -> bool {
@@ -163,21 +240,8 @@ impl MonitorState {
 /// using case-insensitive regex (matching Python's re.search behavior).
 pub(crate) async fn run_monitor_loop(
     rx: &mut tokio::sync::broadcast::Receiver<SerialStreamEvent>,
-    timeout_secs: Option<f64>,
-    halt_on_error: Option<&str>,
-    halt_on_success: Option<&str>,
-    expect: Option<&str>,
-    show_timestamp: bool,
-    auto_recover_from_download_mode: bool,
+    mut state: MonitorState,
 ) -> MonitorOutcome {
-    let mut state = MonitorState::new(
-        timeout_secs,
-        halt_on_error,
-        halt_on_success,
-        expect,
-        show_timestamp,
-        auto_recover_from_download_mode,
-    );
     loop {
         if state.timed_out() {
             return state.timeout_outcome();
@@ -258,6 +322,22 @@ pub async fn monitor(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let port = req.port.unwrap_or_else(|| "/dev/ttyUSB0".to_string());
     let baud_rate = req.baud_rate.unwrap_or(115200);
+
+    // Validate the caller-supplied halt conditions and timeout BEFORE we
+    // touch the port: a malformed regex or a negative/NaN/Infinity timeout
+    // must come back as `400 Bad Request` naming the field, not as a silently
+    // disabled halt condition or a panicked Axum task (FastLED/fbuild#2379).
+    if let Err(error) = MonitorState::validate_conditions(
+        req.timeout,
+        req.halt_on_error.as_deref(),
+        req.halt_on_success.as_deref(),
+        req.expect.as_deref(),
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(OperationResponse::fail(request_id, error.to_string())),
+        );
+    }
 
     // FastLED/fbuild#808 (CRITICAL): wrap `open_port` in a wall-clock
     // timeout. USB re-enumeration / a wedged kernel serial driver can
@@ -341,16 +421,27 @@ pub async fn monitor(
         // honoured as-is (the user opted in to whatever ceiling they
         // wrote).
         let effective_timeout = req.timeout.or(Some(MONITOR_DEFAULT_HARD_DEADLINE_SECS));
-        let raw_result = run_monitor_loop(
-            &mut rx,
+        let state = match MonitorState::try_new(
             effective_timeout,
             req.halt_on_error.as_deref(),
             req.halt_on_success.as_deref(),
             req.expect.as_deref(),
             req.show_timestamp,
             req.auto_recover_from_download_mode,
-        )
-        .await;
+        ) {
+            Ok(state) => state,
+            // Unreachable: `validate_conditions` at the top of this handler
+            // already rejected every value `try_new` rejects. Release the
+            // reader and answer 400 instead of `expect()`-panicking (#2379).
+            Err(error) => {
+                ctx.serial_manager.detach_reader(&port, &request_id);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(OperationResponse::fail(request_id, error.to_string())),
+                );
+            }
+        };
+        let raw_result = run_monitor_loop(&mut rx, state).await;
 
         // Fold the ESP auto-recovery branch into Success/Error BEFORE we
         // detach the reader and close the port — `esp_hard_reset` borrows
@@ -449,7 +540,7 @@ mod tests {
     use super::*;
 
     fn state() -> MonitorState {
-        MonitorState::new(
+        MonitorState::try_new(
             Some(5.0),
             None,
             Some("READY"),
@@ -457,10 +548,12 @@ mod tests {
             false,
             false,
         )
+        .expect("valid monitor state")
     }
 
     fn state_with_auto_recover() -> MonitorState {
-        MonitorState::new(Some(5.0), None, Some("READY"), Some("BOOT_OK"), false, true)
+        MonitorState::try_new(Some(5.0), None, Some("READY"), Some("BOOT_OK"), false, true)
+            .expect("valid monitor state")
     }
 
     #[test]
@@ -556,8 +649,9 @@ mod tests {
         })
         .unwrap();
 
-        let outcome =
-            run_monitor_loop(&mut rx, Some(5.0), None, Some("READY"), None, false, false).await;
+        let state = MonitorState::try_new(Some(5.0), None, Some("READY"), None, false, false)
+            .expect("valid monitor state");
+        let outcome = run_monitor_loop(&mut rx, state).await;
 
         match outcome {
             MonitorOutcome::Error(msg) => {
@@ -567,5 +661,179 @@ mod tests {
             }
             other => panic!("expected Error outcome, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn legacy_constructor_panicked_on_bad_timeouts_and_dropped_bad_regexes() {
+        // RED proof for #2379: these are the two calls the pre-fix
+        // `MonitorState::new` made for every request.
+        let panicked =
+            std::panic::catch_unwind(|| std::time::Duration::from_secs_f64(-1.0)).is_err();
+        assert!(
+            panicked,
+            "old code called Duration::from_secs_f64, so a negative timeout panicked"
+        );
+        // Concatenated at run time so `clippy::invalid_regex` does not flag
+        // this deliberate pre-fix reproduction at compile time.
+        let unclosed = ["[", "unclosed"].concat();
+        let dropped = regex::RegexBuilder::new(&unclosed)
+            .case_insensitive(true)
+            .build()
+            .ok();
+        assert!(
+            dropped.is_none(),
+            "old code called .ok(), so an invalid regex became a silently disabled condition"
+        );
+    }
+
+    fn monitor_request(value: serde_json::Value) -> MonitorRequest {
+        serde_json::from_value(value).expect("valid MonitorRequest")
+    }
+
+    #[test]
+    fn try_new_rejects_non_finite_and_negative_timeouts() {
+        for bad in [
+            -1.0_f64,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1.0e300,
+        ] {
+            let error = MonitorState::try_new(Some(bad), None, None, None, false, false)
+                .err()
+                .unwrap_or_else(|| panic!("timeout {bad} must be rejected"));
+            assert!(
+                matches!(error, MonitorValidationError::Timeout { .. }),
+                "expected a Timeout error for {bad}, got {error:?}"
+            );
+            assert!(
+                error.to_string().contains("timeout_secs"),
+                "error should name the field: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn try_new_accepts_finite_non_negative_timeouts() {
+        for good in [0.0_f64, 0.001, 5.0, 300.0] {
+            assert!(
+                MonitorState::try_new(Some(good), None, None, None, false, false).is_ok(),
+                "timeout {good} should be accepted"
+            );
+        }
+        assert!(MonitorState::try_new(None, None, None, None, false, false).is_ok());
+    }
+
+    #[test]
+    fn try_new_rejects_an_unclosed_regex_and_names_the_field() {
+        let error = MonitorState::try_new(Some(5.0), Some("[unclosed"), None, None, false, false)
+            .err()
+            .expect("an invalid halt_on_error regex must be rejected");
+        match &error {
+            MonitorValidationError::Regex { field, pattern, .. } => {
+                assert_eq!(*field, "halt_on_error");
+                assert_eq!(pattern, "[unclosed");
+            }
+            other => panic!("expected a Regex error, got {other:?}"),
+        }
+        assert!(error.to_string().contains("halt_on_error"));
+
+        let error = MonitorState::try_new(Some(5.0), None, Some("[unclosed"), None, false, false)
+            .err()
+            .expect("an invalid halt_on_success regex must be rejected");
+        assert!(
+            matches!(
+                error,
+                MonitorValidationError::Regex {
+                    field: "halt_on_success",
+                    ..
+                }
+            ),
+            "got {error:?}"
+        );
+
+        let error = MonitorState::try_new(Some(5.0), None, None, Some("(unclosed"), false, false)
+            .err()
+            .expect("an invalid expect regex must be rejected");
+        assert!(
+            matches!(
+                error,
+                MonitorValidationError::Regex {
+                    field: "expect",
+                    ..
+                }
+            ),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn try_new_keeps_case_insensitive_regexes_working() {
+        let mut state = MonitorState::try_new(Some(5.0), None, Some("ready"), None, false, false)
+            .expect("a valid regex must be accepted");
+        match state.process_line("system READY now") {
+            Some(MonitorOutcome::Success(message)) => assert!(message.contains("READY")),
+            other => panic!("expected Success, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_conditions_rejects_bad_fields_without_a_state() {
+        assert!(
+            MonitorState::validate_conditions(Some(0.0), Some("BOOT"), None, Some("ok")).is_ok()
+        );
+        assert!(MonitorState::validate_conditions(Some(-1.0), None, None, None).is_err());
+        assert!(MonitorState::validate_conditions(None, Some("[unclosed"), None, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn post_monitor_rejects_a_negative_timeout_with_400() {
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = std::sync::Arc::new(DaemonContext::new(
+            0,
+            shutdown_tx,
+            "monitor-validation-test".to_string(),
+        ));
+        let request = monitor_request(serde_json::json!({
+            "project_dir": ".",
+            "port": "COM2379",
+            "timeout": -1.0,
+        }));
+
+        let (status, Json(response)) = monitor(State(ctx), Json(request)).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!response.success);
+        assert!(
+            response.message.contains("timeout_secs"),
+            "400 should name the offending field: {}",
+            response.message
+        );
+    }
+
+    #[tokio::test]
+    async fn post_monitor_rejects_an_invalid_halt_regex_with_400() {
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = std::sync::Arc::new(DaemonContext::new(
+            0,
+            shutdown_tx,
+            "monitor-validation-test".to_string(),
+        ));
+        let request = monitor_request(serde_json::json!({
+            "project_dir": ".",
+            "port": "COM2379",
+            "timeout": 5.0,
+            "halt_on_error": "[unclosed",
+        }));
+
+        let (status, Json(response)) = monitor(State(ctx), Json(request)).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!response.success);
+        assert!(
+            response.message.contains("halt_on_error"),
+            "400 should name the offending field: {}",
+            response.message
+        );
     }
 }
