@@ -167,10 +167,8 @@ mod tests {
         let producer = Arc::clone(&slot);
         let handle = std::thread::spawn(move || {
             // allow-direct-spawn: inert Command placeholder used only to verify ReplySlot handoff.
-            producer.fill((
-                tokio::process::Command::new("echo"),
-                Err(std::io::Error::other("synthetic")),
-            ));
+            let cmd = tokio::process::Command::new("echo");
+            producer.fill((cmd, Err(std::io::Error::other("synthetic"))));
         });
         let (_cmd, res) = slot
             .take_timeout(Duration::from_secs(2))

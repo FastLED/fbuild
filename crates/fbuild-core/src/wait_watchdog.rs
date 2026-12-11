@@ -133,6 +133,32 @@ impl Drop for WaitTicket {
     }
 }
 
+/// Run an async I/O future from a synchronous bridge with a hard timeout and watchdog registration.
+#[track_caller]
+pub fn block_on_bounded_io<F, T>(
+    handle: &tokio::runtime::Handle,
+    kind: &'static str,
+    timeout: Duration,
+    fut: F,
+) -> std::io::Result<T>
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    let _ticket = WaitTicket::enter(kind, timeout);
+    handle.block_on(async {
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(res) => res,
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "{kind} exceeded {}s (FastLED/fbuild#2422)",
+                    timeout.as_secs()
+                ),
+            )),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

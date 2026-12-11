@@ -40,8 +40,8 @@ crates/fbuild-core/src/platform/linux/pty.rs	74	native_path	libc::	process	host_
 crates/fbuild-core/src/platform/linux/pty.rs	84	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/pty.rs	113	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper.rs	22	native_path	std::os::unix::process	process	host_mechanic
-crates/fbuild-core/src/platform/linux/spawn_helper.rs	396	native_path	libc::	process	host_mechanic
-crates/fbuild-core/src/platform/linux/spawn_helper.rs	396	native_path	libc::	process	host_mechanic
+crates/fbuild-core/src/platform/linux/spawn_helper.rs	433	native_path	libc::	process	host_mechanic
+crates/fbuild-core/src/platform/linux/spawn_helper.rs	433	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper_server.rs	12	native_path	std::os::unix::process	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper_server.rs	41	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper_server.rs	41	native_path	libc::	process	host_mechanic
