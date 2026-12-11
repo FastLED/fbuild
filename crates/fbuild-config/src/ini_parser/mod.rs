@@ -27,6 +27,9 @@ mod tests_inline_comments;
 #[path = "tests_library_archive.rs"]
 mod tests_library_archive;
 #[cfg(test)]
+#[path = "tests_multiline_lists.rs"]
+mod tests_multiline_lists;
+#[cfg(test)]
 #[path = "tests_sysenv.rs"]
 mod tests_sysenv;
 mod values;
