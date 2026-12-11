@@ -301,9 +301,15 @@ class FractionalWorkflowTests(unittest.TestCase):
         )
 
     def test_python_facade_tests_timeout_allows_cold_cache_build(self):
-        """20m cancels cold-cache runs before build-cache saves (#2397)."""
-        job = self.load("check-ubuntu.yml")["jobs"]["python-facade-tests"]
-        self.assertGreaterEqual(job["timeout-minutes"], 45)
+        """Cold soldr-cook builds need headroom so build-cache can save (#2397).
+
+        python-facade-tests previously hit 20m during cold cook and cancelled
+        before saving cache; check previously hit 45m on cold cook (20-28m
+        cook + 14-16m workspace tests + ~10m native-GCC steps = 45-54m).
+        """
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        self.assertGreaterEqual(jobs["python-facade-tests"]["timeout-minutes"], 45)
+        self.assertGreaterEqual(jobs["check"]["timeout-minutes"], 60)
 
     def test_ubuntu_setup_uv_steps_do_not_pass_unsupported_python_version(self):
         """astral-sh/setup-uv@v3 rejects python-version with schema warnings (#2397)."""
