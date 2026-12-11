@@ -2,8 +2,12 @@
 
 extern crate rustc_errors;
 extern crate rustc_hir;
+extern crate rustc_lint;
 extern crate rustc_middle;
+extern crate rustc_session;
 extern crate rustc_span;
+
+dylint_linting::dylint_library!();
 
 use rustc_errors::DiagDecorator;
 use rustc_hir::{AmbigArg, Expr, ExprKind, HirId, Ty, TyKind, def::Res};
@@ -13,70 +17,69 @@ use rustc_span::{
     symbol::{Symbol, sym},
 };
 
-dylint_linting::declare_late_lint! {
-    /// ### What it does
-    ///
-    /// Bans `std::sync::Mutex<T>` and `std::sync::RwLock<T>` type
-    /// uses inside files under `crates/fbuild-daemon/src/**` and
-    /// `crates/fbuild-serial/src/**`. Test files (`*tests*.rs`) and
-    /// files explicitly listed in `src/allowlist.txt` are exempt.
-    ///
-    /// ### Why is this bad?
-    ///
-    /// Holding an `std::sync::Mutex` guard across an `.await` point
-    /// is two bugs at once:
-    ///
-    /// 1. **Scheduler starvation.** The mutex doesn't know about
-    ///    Tokio's futures; while the guard is held the executor
-    ///    can't park the task. Other tasks on the same worker
-    ///    thread stall.
-    /// 2. **Poison panic.** A panic inside an async section that's
-    ///    holding the guard poisons the mutex; every subsequent
-    ///    `.lock()` call panics. One panic per type makes the whole
-    ///    subsystem unusable in a long-running daemon.
-    ///
-    /// The fix is `tokio::sync::Mutex` / `tokio::sync::RwLock` (or
-    /// `parking_lot::Mutex` for hot non-async paths that never cross
-    /// an await), or restructuring so the std lock is released
-    /// *before* any await.
-    ///
-    /// ### Known problems
-    ///
-    /// - The lint matches the *type position*, not the actual
-    ///   `.lock()` / `.read()` / `.write()` call. A file that
-    ///   declares a struct field of type `std::sync::Mutex<T>` will
-    ///   trip the lint even if the struct is never accessed from an
-    ///   async context. That's the right *direction* though — if a
-    ///   type lives in the daemon's tree it can flow into async code
-    ///   later, and the lint is loud at type-introduction time so
-    ///   the conversation happens early.
-    /// - Path aliases / re-exports that resolve back to
-    ///   `std::sync::Mutex` are caught by `qpath_res` /
-    ///   `get_def_path`.
-    ///
-    /// ### Example
-    ///
-    /// ```rust,ignore
-    /// // crates/fbuild-daemon/src/some_async_path.rs
-    /// use std::sync::Mutex;       // ← caught
-    /// struct State { inner: std::sync::Mutex<Inner> } // ← caught
-    /// ```
-    ///
-    /// Use instead:
-    ///
-    /// ```rust,ignore
-    /// use tokio::sync::Mutex;
-    /// struct State { inner: tokio::sync::Mutex<Inner> }
-    /// ```
+rustc_session::declare_lint! {
+    /// Bans `std::sync::Mutex<T>` and `std::sync::RwLock<T>` type uses inside
+    /// `crates/fbuild-daemon/src/**` and `crates/fbuild-serial/src/**`.
     pub BAN_STD_SYNC_MUTEX_IN_ASYNC,
     Deny,
     "ban std::sync::Mutex / std::sync::RwLock in daemon / serial code"
 }
 
-/// Banned canonical def-paths. Matched exactly against the resolved
-/// `DefId`'s def-path. Listed both with and without the rustc-internal
-/// `poison` submodule because both shapes can appear in the
-/// `get_def_path` output across rustc nightlies.
+rustc_session::declare_lint! {
+    /// Bans production rendezvous `Barrier` (`std::sync::Barrier`, `tokio::sync::Barrier`).
+    /// Prefer monotonic join/latch completion primitives (FastLED/fbuild#2422, RUST-037).
+    pub BAN_PRODUCTION_BARRIER,
+    Deny,
+    "ban production rendezvous Barrier; use monotonic join/channel completion"
+}
+
+rustc_session::declare_lint! {
+    /// Bans unbounded `std::sync::Condvar::{wait, wait_while}` in production code.
+    /// Use `Condvar::wait_timeout` with an explicit deadline (FastLED/fbuild#2422).
+    pub BAN_UNBOUNDED_CONDVAR_WAIT,
+    Deny,
+    "ban unbounded Condvar::wait/wait_while in production code; use wait_timeout with an explicit budget"
+}
+
+rustc_session::declare_lint! {
+    /// Bans unstructured `rayon::ThreadPool::spawn` / `rayon::spawn` in production code.
+    /// Use dedicated OS threads or pure `pool.install(|| par_iter())` (FastLED/fbuild#2422, RUST-037).
+    pub BAN_BLOCKING_IN_RAYON,
+    Deny,
+    "ban rayon::ThreadPool::spawn and rayon::spawn in production code"
+}
+
+rustc_session::declare_lint! {
+    /// Bans blocking exclusive file locks (`fs2::FileExt::lock_exclusive`, `std::fs::File::lock`)
+    /// in production code (forge-ci/ci.yml#563, RUST-038).
+    pub BAN_BLOCKING_EXCLUSIVE_FILE_LOCK,
+    Deny,
+    "ban blocking exclusive file locks in production code; use try_lock_exclusive or bounded retry"
+}
+
+struct BanStdSyncMutexInAsync;
+
+rustc_session::impl_lint_pass!(BanStdSyncMutexInAsync => [
+    BAN_STD_SYNC_MUTEX_IN_ASYNC,
+    BAN_PRODUCTION_BARRIER,
+    BAN_UNBOUNDED_CONDVAR_WAIT,
+    BAN_BLOCKING_IN_RAYON,
+    BAN_BLOCKING_EXCLUSIVE_FILE_LOCK,
+]);
+
+#[unsafe(no_mangle)]
+pub fn register_lints(_: &rustc_session::Session, store: &mut rustc_lint::LintStore) {
+    store.register_lints(&[
+        BAN_STD_SYNC_MUTEX_IN_ASYNC,
+        BAN_PRODUCTION_BARRIER,
+        BAN_UNBOUNDED_CONDVAR_WAIT,
+        BAN_BLOCKING_IN_RAYON,
+        BAN_BLOCKING_EXCLUSIVE_FILE_LOCK,
+    ]);
+    store.register_late_lint_pass(Box::new(|_| Box::new(BanStdSyncMutexInAsync)));
+}
+
+/// Banned canonical def-paths for async-reachable crates (daemon / serial).
 const BANNED_PATHS: &[&[&str]] = &[
     &["std", "sync", "Mutex"],
     &["std", "sync", "RwLock"],
@@ -86,39 +89,56 @@ const BANNED_PATHS: &[&[&str]] = &[
 
 const ALLOWLIST: &str = include_str!("allowlist.txt");
 
-/// Scope: any file path matching one of these directory prefixes.
+/// Scope for `BAN_STD_SYNC_MUTEX_IN_ASYNC`: daemon and serial production sources.
 const SCOPES: &[&str] = &["crates/fbuild-daemon/src/", "crates/fbuild-serial/src/"];
 
 impl<'tcx> LateLintPass<'tcx> for BanStdSyncMutexInAsync {
     fn check_ty(&mut self, cx: &LateContext<'tcx>, ty: &'tcx Ty<'tcx, AmbigArg>) {
+        if cx.sess().is_test_crate() {
+            return;
+        }
         let filename = source_filename(cx, ty.span);
         let normalized = normalize_slashes(&filename);
-        if !in_scope(&normalized) || is_test_file(&normalized) || is_allowlisted(&normalized) {
+        if is_test_file(&normalized) || owned_by_cfg_test_module(cx, ty.hir_id) {
             return;
         }
-        if owned_by_cfg_test_module(cx, ty.hir_id) {
+        let TyKind::Path(qpath) = ty.kind else {
+            return;
+        };
+        let res = cx.qpath_res(&qpath, ty.hir_id);
+        if in_production_crate(&normalized) && is_barrier_type(cx, res) {
+            emit_simple(
+                cx,
+                ty.span,
+                BAN_PRODUCTION_BARRIER,
+                "production rendezvous `Barrier` is forbidden; use monotonic join or channel completion (FastLED/fbuild#2422, RUST-037)",
+            );
+        }
+        if !in_scope(&normalized) || is_allowlisted(&normalized) {
             return;
         }
-        if let TyKind::Path(qpath) = ty.kind {
-            let res = cx.qpath_res(&qpath, ty.hir_id);
-            if let Some(banned) = res_banned(cx, res) {
-                emit_lint(cx, ty.span, banned);
-            }
+        if let Some(banned) = res_banned(cx, res) {
+            emit_lint(cx, ty.span, banned);
         }
     }
 
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+        if cx.sess().is_test_crate() {
+            return;
+        }
         let filename = source_filename(cx, expr.span);
         let normalized = normalize_slashes(&filename);
-        if !in_scope(&normalized) || is_test_file(&normalized) || is_allowlisted(&normalized) {
+        if is_test_file(&normalized) || owned_by_cfg_test_module(cx, expr.hir_id) {
             return;
         }
-        if owned_by_cfg_test_module(cx, expr.hir_id) {
+
+        if in_production_crate(&normalized) {
+            check_workspace_concurrency_expr(cx, expr);
+        }
+
+        if !in_scope(&normalized) || is_allowlisted(&normalized) {
             return;
         }
-        // Catches `std::sync::Mutex::new(...)` constructor calls — the
-        // type-position match handles field/variable declarations, this
-        // arm catches the path-as-callee form.
         if let ExprKind::Path(ref qpath) = expr.kind {
             let res = cx.qpath_res(qpath, expr.hir_id);
             if let Some(banned) = res_banned(cx, res) {
@@ -126,6 +146,98 @@ impl<'tcx> LateLintPass<'tcx> for BanStdSyncMutexInAsync {
             }
         }
     }
+}
+
+fn check_workspace_concurrency_expr<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+    let def_id = match expr.kind {
+        ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id),
+        ExprKind::Path(ref qpath) => match cx.qpath_res(qpath, expr.hir_id) {
+            Res::Def(_, def_id) => Some(def_id),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(def_id) = def_id else {
+        return;
+    };
+    let path = cx.get_def_path(def_id);
+    let first = path.first().map(Symbol::as_str);
+    let last = path.last().map(Symbol::as_str);
+
+    if matches!(first, Some("std" | "tokio"))
+        && (path_ends_with(&path, &["Barrier", "new"])
+            || path_ends_with(&path, &["Barrier", "wait"]))
+    {
+        emit_simple(
+            cx,
+            expr.span,
+            BAN_PRODUCTION_BARRIER,
+            "production rendezvous `Barrier` is forbidden; use monotonic join or channel completion (FastLED/fbuild#2422, RUST-037)",
+        );
+        return;
+    }
+
+    if first == Some("std")
+        && (path_ends_with(&path, &["Condvar", "wait"])
+            || path_ends_with(&path, &["Condvar", "wait_while"]))
+    {
+        emit_simple(
+            cx,
+            expr.span,
+            BAN_UNBOUNDED_CONDVAR_WAIT,
+            "unbounded `Condvar::wait`/`wait_while` is forbidden in production code; use `Condvar::wait_timeout` with an explicit deadline (FastLED/fbuild#2422)",
+        );
+        return;
+    }
+
+    if first == Some("rayon")
+        && (path_ends_with(&path, &["ThreadPool", "spawn"])
+            || path_ends_with(&path, &["ThreadPool", "spawn_fifo"])
+            || matches!(last, Some("spawn" | "spawn_fifo")))
+    {
+        emit_simple(
+            cx,
+            expr.span,
+            BAN_BLOCKING_IN_RAYON,
+            "`rayon::ThreadPool::spawn` / `rayon::spawn` is forbidden in production code; use dedicated OS threads or pure `pool.install(|| par_iter())` (FastLED/fbuild#2422, RUST-037)",
+        );
+        return;
+    }
+
+    if (first == Some("fs2") && path_ends_with(&path, &["FileExt", "lock_exclusive"]))
+        || (first == Some("std") && path_ends_with(&path, &["File", "lock"]))
+    {
+        emit_simple(
+            cx,
+            expr.span,
+            BAN_BLOCKING_EXCLUSIVE_FILE_LOCK,
+            "blocking exclusive file lock is forbidden in production code; use non-blocking `try_lock_exclusive` or bounded retry (RUST-038, forge-ci/ci.yml#563)",
+        );
+    }
+}
+
+fn is_barrier_type(cx: &LateContext<'_>, res: Res) -> bool {
+    let Res::Def(_, def_id) = res else {
+        return false;
+    };
+    let path = cx.get_def_path(def_id);
+    matches!(path.first().map(Symbol::as_str), Some("std" | "tokio"))
+        && path.last().map(Symbol::as_str) == Some("Barrier")
+}
+
+fn path_ends_with(path: &[Symbol], expected: &[&str]) -> bool {
+    path.len() >= expected.len()
+        && path[path.len() - expected.len()..]
+            .iter()
+            .zip(expected)
+            .all(|(actual, seg)| *actual == Symbol::intern(seg))
+}
+
+fn in_production_crate(normalized: &str) -> bool {
+    let Some(idx) = normalized.find("crates/") else {
+        return false;
+    };
+    normalized[idx + "crates/".len()..].contains("/src/")
 }
 
 /// Walk up the HIR parent chain looking for `#[cfg(test)]`.
@@ -159,6 +271,21 @@ fn attr_is_cfg_test(attr: &rustc_hir::Attribute) -> bool {
             .map(|id| id.as_str() == "test")
             .unwrap_or(false)
     })
+}
+
+fn emit_simple(
+    cx: &LateContext<'_>,
+    span: rustc_span::Span,
+    lint: &'static rustc_lint::Lint,
+    message: &'static str,
+) {
+    cx.opt_span_lint(
+        lint,
+        Some(span),
+        DiagDecorator(move |diag| {
+            diag.primary_message(message);
+        }),
+    );
 }
 
 fn emit_lint(cx: &LateContext<'_>, span: rustc_span::Span, banned: &[&str]) {
@@ -264,6 +391,13 @@ mod tests {
         assert!(!in_scope("crates/fbuild-cli/src/cli/build.rs"));
         assert!(!in_scope("crates/fbuild-core/src/lib.rs"));
         assert!(!in_scope("crates/fbuild-daemon/tests/foo.rs"));
+    }
+
+    #[test]
+    fn production_crate_scope_matches_all_src_crates() {
+        assert!(in_production_crate("crates/fbuild-core/src/lib.rs"));
+        assert!(in_production_crate("crates/fbuild-daemon/src/context.rs"));
+        assert!(!in_production_crate("crates/fbuild-daemon/tests/foo.rs"));
     }
 
     #[test]

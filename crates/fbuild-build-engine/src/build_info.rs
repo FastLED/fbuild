@@ -340,7 +340,29 @@ pub fn emit_build_info(project_dir: &Path, env_name: &str, info: &BuildInfo) -> 
         // pattern as `fbuild_packages::toolchain::esp32_metadata`.
         let write_res = if let Ok(handle) = tokio::runtime::Handle::try_current() {
             tokio::task::block_in_place(|| {
-                handle.block_on(fbuild_core::fs::write_atomic(path, json.as_bytes()))
+                const WRITE_BRIDGE_TIMEOUT: std::time::Duration =
+                    std::time::Duration::from_secs(30);
+                let _ticket = fbuild_core::wait_watchdog::WaitTicket::enter(
+                    "build_info::write_atomic",
+                    WRITE_BRIDGE_TIMEOUT,
+                );
+                handle.block_on(async {
+                    match tokio::time::timeout(
+                        WRITE_BRIDGE_TIMEOUT,
+                        fbuild_core::fs::write_atomic(path, json.as_bytes()),
+                    )
+                    .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!(
+                                "build_info atomic write exceeded {}s (FastLED/fbuild#2422)",
+                                WRITE_BRIDGE_TIMEOUT.as_secs()
+                            ),
+                        )),
+                    }
+                })
             })
         } else {
             // No runtime — happens in unit tests of this module.
