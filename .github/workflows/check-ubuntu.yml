@@ -380,7 +380,13 @@ jobs:
     # PYO3_PYTHON libdir into the test binaries' RUNPATH (#1487).
     name: Python facade tests (ubuntu-latest)
     runs-on: ${{ needs.pool-python-facade.result == 'success' && fromJSON(needs.pool-python-facade.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    # 35 min, not 20: cold merge-group refs never restore a warm build cache
+    # (`save-cache` skips non-default refs), so `Setup soldr` (`soldr-cook` in
+    # dev profile) runs ~18-20 min on the Dell pool before the test step starts
+    # (2026-12-11 merge-group runs 48704522642, 48712567825, 48712945732, and
+    # 48719148944 were all killed at the old 20-min cap, ejecting otherwise
+    # green PRs from the merge queue). 35 still bounds a wedged job.
+    timeout-minutes: 35
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
       SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
