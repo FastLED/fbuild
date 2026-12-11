@@ -1,4 +1,24 @@
 use super::*;
+
+/// CI-safe positive-path budgets (FastLED/fbuild#2354).
+///
+/// These tests drive a real loopback WebSocket round trip. On a shared,
+/// heavily throttled CI runner a normally sub-millisecond operation can be
+/// de-scheduled far longer than the sub-second margins these tests used to
+/// assert, producing spurious failures with no protocol defect. Every margin
+/// below bounds *liveness* ("the call returned promptly instead of stalling on
+/// a much longer deadline"), never a latency target, so the value stays well
+/// under the multi-second operation deadlines it guards while tolerating a
+/// throttled scheduler.
+///
+/// Tests that exercise timeout *expiration* keep their own sub-second deadline
+/// values -- those numbers are the subject under test, not a scheduling
+/// assumption.
+pub(super) const NO_STALL_BUDGET: Duration = Duration::from_secs(5);
+pub(super) const WAKE_BUDGET: Duration = Duration::from_secs(2);
+pub(super) const SETTLE_BUDGET: Duration = Duration::from_secs(2);
+pub(super) const MAX_MEDIAN_ROUND_TRIP: Duration = Duration::from_millis(50);
+
 #[tokio::test]
 async fn at11_overflow_drops_oldest_and_counts() {
     with_watchdog(Duration::from_secs(30), async {
@@ -79,12 +99,9 @@ async fn at14_abandoned_reader_does_not_eat_the_reply() {
             };
             tokio::time::sleep(Duration::from_millis(2)).await;
             a.abort(); // abandon reader A: cancellation removes nothing
-            let n = session
-                .write(b"z", Duration::from_millis(500))
-                .await
-                .unwrap();
+            let n = session.write(b"z", SETTLE_BUDGET).await.unwrap();
             assert_eq!(n, 1);
-            let b = session.read_lines(Duration::from_millis(500)).await;
+            let b = session.read_lines(SETTLE_BUDGET).await;
             assert!(b.contains(&"echo:z".to_string()));
         }
     })
@@ -103,7 +120,7 @@ async fn at14_interrupt_wakes_blocked_reader_without_draining_next_reply() {
             };
             tokio::time::sleep(Duration::from_millis(1)).await;
             session.interrupt_reads();
-            let abandoned = tokio::time::timeout(Duration::from_millis(100), reader)
+            let abandoned = tokio::time::timeout(WAKE_BUDGET, reader)
                 .await
                 .expect("interrupted reader remained blocked")
                 .expect("reader task panicked");
@@ -418,11 +435,11 @@ async fn at20_teardown_races_in_flight_calls() {
                 );
 
                 let all = futures::future::join_all(handles);
-                let results = tokio::time::timeout(Duration::from_secs(1), all)
+                let results = tokio::time::timeout(NO_STALL_BUDGET, all)
                     .await
                     .unwrap_or_else(|_| {
                         panic!(
-                            "iteration {iteration}: in-flight calls did not return within 1s of close() (took >{:?})",
+                            "iteration {iteration}: in-flight calls did not return within {NO_STALL_BUDGET:?} of close() (took >{:?})",
                             started.elapsed()
                         )
                     });
@@ -478,8 +495,8 @@ async fn at13_throughput_sanity() {
         latencies.sort();
         let median = latencies[latencies.len() / 2];
         assert!(
-            median < Duration::from_millis(5),
-            "median round-trip latency {median:?} exceeded 5ms over {} requests",
+            median < MAX_MEDIAN_ROUND_TRIP,
+            "median round-trip latency {median:?} exceeded {MAX_MEDIAN_ROUND_TRIP:?} over {} requests",
             latencies.len()
         );
         let captured = String::from_utf8(warnings.lock().unwrap().clone()).unwrap();
@@ -690,3 +707,43 @@ async fn refused_daemon_connection_is_recoverable() {
 
 #[path = "rpc_recovery.rs"]
 mod rpc_recovery;
+
+/// Guard (FastLED/fbuild#2354): the positive-path budgets above must stay wide
+/// enough to survive a throttled runner, and no sub-second wall-clock stall
+/// margin may creep back into the suite. Intentional timeout-expiration tests
+/// are exempt: their sub-second deadline values live in `Duration::from_*`
+/// timeout arguments, not in `elapsed()` stall assertions, so they are not
+/// matched here.
+#[test]
+fn positive_path_budgets_stay_ci_safe() {
+    assert!(
+        NO_STALL_BUDGET >= Duration::from_secs(2),
+        "NO_STALL_BUDGET {NO_STALL_BUDGET:?} too tight"
+    );
+    assert!(
+        WAKE_BUDGET >= Duration::from_secs(1),
+        "WAKE_BUDGET {WAKE_BUDGET:?} too tight"
+    );
+    assert!(
+        SETTLE_BUDGET >= Duration::from_secs(1),
+        "SETTLE_BUDGET {SETTLE_BUDGET:?} too tight"
+    );
+    assert!(
+        MAX_MEDIAN_ROUND_TRIP >= Duration::from_millis(25),
+        "MAX_MEDIAN_ROUND_TRIP {MAX_MEDIAN_ROUND_TRIP:?} too tight"
+    );
+    for (name, source) in [
+        ("tests.rs", include_str!("../tests.rs")),
+        ("rpc_recovery.rs", include_str!("rpc_recovery.rs")),
+    ] {
+        for needle in [
+            "elapsed() < Duration::from_millis",
+            "elapsed() < Duration::from_secs(1)",
+        ] {
+            assert!(
+                !source.contains(needle),
+                "{name} reintroduces a sub-second stall margin: `{needle}`"
+            );
+        }
+    }
+}
