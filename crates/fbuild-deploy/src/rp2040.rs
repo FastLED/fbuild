@@ -1415,9 +1415,21 @@ fn ram_load_result(
 }
 
 fn wait_for_volume_disappearance(volume: &Path, timeout: Duration) -> Result<()> {
+    wait_for_volume_disappearance_with(volume, timeout, has_uf2_marker)
+}
+
+/// Polls until `marker_present` reports the volume gone or the wall-clock
+/// `timeout` elapses. The predicate is injected so tests can drive the poll
+/// loop deterministically instead of racing a real remover thread against the
+/// deadline, which starved under CPU contention (#2342).
+fn wait_for_volume_disappearance_with(
+    volume: &Path,
+    timeout: Duration,
+    mut marker_present: impl FnMut(&Path) -> bool,
+) -> Result<()> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if !has_uf2_marker(volume) {
+        if !marker_present(volume) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -3366,9 +3378,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
             fs::remove_file(marker_for_thread).unwrap();
         });
-        wait_for_volume_disappearance(volume.path(), Duration::from_secs(1)).unwrap();
+        // Generous CI-safe bound: a starved remover thread must not be read as
+        // "the volume never ejected" (#2342).
+        wait_for_volume_disappearance(volume.path(), POSITIVE_PATH_BUDGET).unwrap();
         remover.join().unwrap();
     }
+
+    /// The pre-#2342 test enforced a 1 s wall-clock bound against a real
+    /// thread, so a descheduled remover produced a false Timeout. The poll loop
+    /// must keep polling while the marker is still present and only succeed
+    /// once the injected predicate reports it gone.
+    #[test]
+    fn poll_loop_survives_a_starved_remover() {
+        let volume = tempdir().unwrap();
+        fs::write(
+            volume.path().join("INFO_UF2.TXT"),
+            "Model: Raspberry Pi RP2",
+        )
+        .unwrap();
+        let mut polls = 0;
+        let mut present_for = |_: &Path| {
+            polls += 1;
+            polls <= STARVED_REMOVER_POLLS
+        };
+        // 11 polls * 100 ms of loop sleep = 1.1 s, i.e. past the old 1 s bound.
+        wait_for_volume_disappearance_with(volume.path(), POSITIVE_PATH_BUDGET, &mut present_for)
+            .unwrap();
+        assert_eq!(polls, STARVED_REMOVER_POLLS + 1);
+
+        let mut starved = 0;
+        let mut still_present = |_: &Path| {
+            starved += 1;
+            starved <= STARVED_REMOVER_POLLS
+        };
+        // RED half: the same starved remover against the pre-#2342 1 s bound
+        // reports a false Timeout instead of waiting for the eject.
+        let error = wait_for_volume_disappearance_with(
+            volume.path(),
+            LEGACY_MARKER_BOUND,
+            &mut still_present,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("did not eject after NEW.UF2"));
+    }
+
+    /// A starved remover needs more polls than the legacy 1 s deadline allowed
+    /// (11 * 100 ms), yet must still fit inside the positive-path budget.
+    const STARVED_REMOVER_POLLS: usize = 11;
+    const POSITIVE_PATH_BUDGET: Duration = Duration::from_secs(10);
+    /// The bound the flaky test used before #2342.
+    const LEGACY_MARKER_BOUND: Duration = Duration::from_secs(1);
 
     #[test]
     fn volume_disappearance_timeout_is_actionable_without_diagnosing_qspi() {
