@@ -613,23 +613,7 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
 
                 if last_lock_cleanup.elapsed() >= STALE_LOCK_CHECK_INTERVAL {
                     last_lock_cleanup = std::time::Instant::now();
-                    let mut cleared = 0usize;
-                    let keys: Vec<_> = ctx.project_locks.iter().map(|e| e.key().clone()).collect();
-                    for key in keys {
-                        if let Some(entry) = ctx.project_locks.get(&key) {
-                            if entry.value().try_lock().is_ok() {
-                                drop(entry);
-                                ctx.project_locks.remove(&key);
-                                cleared += 1;
-                            }
-                        }
-                    }
-                    if cleared > 0 {
-                        tracing::info!(
-                            "Periodic cleanup: cleared {} stale project lock(s)",
-                            cleared
-                        );
-                    }
+                    cleanup_stale_project_locks(&ctx);
                 }
             }
         });
@@ -928,6 +912,18 @@ async fn bind_listener_with_retry(addr: &str) -> tokio::net::TcpListener {
             .unwrap_or_else(|| "unknown".to_string())
     );
     std::process::exit(1);
+}
+
+/// Run one periodic stale project-lock cleanup sweep.
+fn cleanup_stale_project_locks(ctx: &crate::context::DaemonContext) -> usize {
+    let cleared = crate::handlers::locks::clear_idle_project_locks(ctx);
+    if cleared > 0 {
+        tracing::info!(
+            "Periodic cleanup: cleared {} stale project lock(s)",
+            cleared
+        );
+    }
+    cleared
 }
 
 /// Compact byte formatter for log messages.

@@ -269,15 +269,16 @@ pub async fn lock_status(State(ctx): State<Arc<DaemonContext>>) -> Json<LockStat
     })
 }
 
-/// POST /api/locks/clear
-pub async fn clear_locks(
-    State(ctx): State<Arc<DaemonContext>>,
-    request: Option<Json<ClearLocksRequest>>,
-) -> Json<ClearLocksResponse> {
-    let request = request.map(|Json(req)| req).unwrap_or_default();
-    let mut cleared_project_count = 0usize;
+/// Atomically evict idle project-lock entries from [`DaemonContext::project_locks`].
+///
+/// An entry is only removed when `DashMap::remove_if` observes—under the shard
+/// write lock—that the map holds the sole `Arc` reference
+/// (`Arc::strong_count(lock) == 1`) and the mutex is unlocked. This prevents
+/// evicting a lock out from under a concurrent build that already cloned the
+/// `Arc` from `DaemonContext::project_lock` before awaiting `.lock()`.
+pub fn clear_idle_project_locks(ctx: &DaemonContext) -> usize {
+    let mut cleared = 0usize;
     let keys: Vec<_> = ctx.project_locks.iter().map(|e| e.key().clone()).collect();
-
     for key in keys {
         if ctx
             .project_locks
@@ -286,9 +287,19 @@ pub async fn clear_locks(
             })
             .is_some()
         {
-            cleared_project_count += 1;
+            cleared += 1;
         }
     }
+    cleared
+}
+
+/// POST /api/locks/clear
+pub async fn clear_locks(
+    State(ctx): State<Arc<DaemonContext>>,
+    request: Option<Json<ClearLocksRequest>>,
+) -> Json<ClearLocksResponse> {
+    let request = request.map(|Json(req)| req).unwrap_or_default();
+    let cleared_project_count = clear_idle_project_locks(&ctx);
 
     let mut cleared_serial_sessions = Vec::new();
     let mut refused = Vec::new();
@@ -811,5 +822,43 @@ mod tests {
         );
         assert!(response.refused.is_empty());
         assert!(ctx.serial_manager.get_port_sessions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn clear_idle_project_locks_preserves_external_arc_and_locked_entries() {
+        let ctx = test_context();
+        let external_project = Path::new("/tmp/fbuild-idle-helper-external");
+        let unreferenced_project = Path::new("/tmp/fbuild-idle-helper-unreferenced");
+        let held_project = Path::new("/tmp/fbuild-idle-helper-held");
+
+        let external = ctx.project_lock(external_project);
+        drop(ctx.project_lock(unreferenced_project));
+        let held = ctx.project_lock(held_project);
+        let guard = held.lock().await;
+
+        assert_eq!(clear_idle_project_locks(&ctx), 1);
+        assert!(
+            !ctx.project_locks
+                .contains_key(&NormalizedPath::from(unreferenced_project))
+        );
+        assert!(
+            ctx.project_locks
+                .contains_key(&NormalizedPath::from(held_project))
+        );
+        let reacquired = ctx.project_lock(external_project);
+        assert!(Arc::ptr_eq(&external, &reacquired));
+
+        drop(reacquired);
+        drop(external);
+        assert_eq!(clear_idle_project_locks(&ctx), 1);
+        assert!(
+            !ctx.project_locks
+                .contains_key(&NormalizedPath::from(external_project))
+        );
+
+        drop(guard);
+        drop(held);
+        assert_eq!(clear_idle_project_locks(&ctx), 1);
+        assert!(ctx.project_locks.is_empty());
     }
 }
