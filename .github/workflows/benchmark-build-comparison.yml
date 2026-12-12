@@ -61,7 +61,7 @@ jobs:
       - uses: astral-sh/setup-uv@v3
 
       - name: Setup soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@dc2bfe7679c0e4fcd7f28a2bfa6565d73695bdab
         with:
           cache-key-suffix: benchmark-build-comparison-benchmark
           cache: true
