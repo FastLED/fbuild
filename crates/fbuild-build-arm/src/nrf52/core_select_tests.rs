@@ -198,3 +198,76 @@ fn nrf52833_retains_system_nrf52833_c_only() {
     retain_mcu_system_source(&mut sources, "nrf52833");
     assert_eq!(sources, vec![mdk("system_nrf52833.c"), other]);
 }
+
+/// The `--wrap` flags the shipped nRF52840 config links with.
+fn shipped_heap_wraps() -> Vec<String> {
+    crate::nrf52::mcu_config::get_nrf52_config_for_mcu("nrf52840")
+        .unwrap()
+        .linker_flags
+        .into_iter()
+        .filter(|flag| flag.starts_with("-Wl,--wrap="))
+        .collect()
+}
+
+/// Adafruit's heap_3.c defines all four wrappers, so every flag the JSON
+/// carries survives (FastLED/fbuild#2425).
+#[test]
+fn adafruit_core_keeps_every_heap_wrap() {
+    assert_eq!(
+        shipped_heap_wraps(),
+        vec![
+            "-Wl,--wrap=malloc",
+            "-Wl,--wrap=free",
+            "-Wl,--wrap=realloc",
+            "-Wl,--wrap=calloc",
+        ]
+    );
+    let mut flags = shipped_heap_wraps();
+    retain_core_heap_wraps(&mut flags, Nrf52Framework::Adafruit);
+    assert_eq!(flags, shipped_heap_wraps());
+}
+
+/// Seeed's fork defines only `__wrap_malloc`/`__wrap_free`; wrapping
+/// `realloc`/`calloc` leaves an undefined `__wrap_realloc` at link time, so
+/// those two flags must go (FastLED/fbuild#2425).
+#[test]
+fn seeed_core_drops_wraps_its_heap_does_not_define() {
+    let mut flags = shipped_heap_wraps();
+    retain_core_heap_wraps(&mut flags, Nrf52Framework::Seeed);
+    assert_eq!(
+        flags,
+        vec!["-Wl,--wrap=malloc", "-Wl,--wrap=free"],
+        "realloc/calloc must not be wrapped on Seeed's core"
+    );
+}
+
+/// Everything that is not a heap wrap -- CPU flags, specs, gc-sections -- is
+/// none of this function's business.
+#[test]
+fn retain_core_heap_wraps_leaves_other_flags_alone() {
+    let mut flags: Vec<String> = [
+        "-mcpu=cortex-m4",
+        "-Wl,--gc-sections",
+        "--specs=nano.specs",
+        "-Wl,--wrap=malloc",
+        "-Wl,--wrap=realloc",
+        "-Wl,--wrap=printf",
+        "-Wl,--wrap,main",
+    ]
+    .iter()
+    .map(|flag| flag.to_string())
+    .collect();
+    retain_core_heap_wraps(&mut flags, Nrf52Framework::Seeed);
+    assert_eq!(
+        flags,
+        vec![
+            "-mcpu=cortex-m4",
+            "-Wl,--gc-sections",
+            "--specs=nano.specs",
+            "-Wl,--wrap=malloc",
+            "-Wl,--wrap=printf",
+            "-Wl,--wrap,main",
+        ],
+        "only the wrap= form of a symbol the core lacks may be dropped"
+    );
+}

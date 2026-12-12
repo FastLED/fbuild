@@ -97,6 +97,25 @@ fn newest_api_dir(softdevice_dir: &Path, sd_name: &str, major: u32) -> Option<No
         .map(|(_, path)| NormalizedPath::new(path))
 }
 
+/// Drop `-Wl,--wrap=<symbol>` heap wraps the selected core does not define.
+///
+/// `configs/nrf52840.json` links every nRF52840 board with Adafruit's four
+/// heap wraps, but the wrap list belongs to the core: Seeed's fork defines
+/// only `__wrap_malloc`/`__wrap_free`, so `--wrap=realloc` and
+/// `--wrap=calloc` turn each call into an undefined `__wrap_realloc` /
+/// `__wrap_calloc` at link time (FastLED/fbuild#2425). Every other flag,
+/// including the wraps the core does define, is left untouched.
+pub(crate) fn retain_core_heap_wraps(flags: &mut Vec<String>, framework: Nrf52Framework) {
+    /// The allocator entry points a core's `heap_3.c` may wrap. Wraps of any
+    /// other symbol (`printf`, `main`, ...) are another feature's business.
+    const HEAP_SYMBOLS: [&str; 4] = ["malloc", "free", "realloc", "calloc"];
+    let defined = framework.heap_wraps();
+    flags.retain(|flag| match flag.strip_prefix("-Wl,--wrap=") {
+        Some(symbol) if HEAP_SYMBOLS.contains(&symbol) => defined.contains(&symbol),
+        _ => true,
+    });
+}
+
 /// Drop the core's Nordic MDK system files (`nrfx/mdk/system_nrf52*.c`) other
 /// than the one for `mcu` (`system_nrf52.c` for nRF52832, `system_<mcu>.c`
 /// otherwise), the one Adafruit's chip guards would leave non-empty. A no-op
