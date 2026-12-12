@@ -322,7 +322,7 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         "        with:\n"
         f"          ref: {ref}\n"
         "          persist-credentials: false\n"
-        "      - uses: forge-ci/setup-soldr@v0\n"
+        "      - uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144\n"
         "        with:\n"
         "          s3-bucket: forge-ci-cache\n"
         "          s3-endpoint: sfo3.digitaloceanspaces.com\n"

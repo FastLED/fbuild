@@ -73,7 +73,7 @@ jobs:
           ref: ${{ inputs.ref }}
       - uses: astral-sh/setup-uv@v3
       - name: Setup soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           cache-key-suffix: bench-205-${{ matrix.bench }}
           cache: true
@@ -118,7 +118,7 @@ jobs:
           ref: ${{ inputs.ref }}
       - uses: astral-sh/setup-uv@v3
       - name: Setup soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           cache-key-suffix: bench-205-fastled-examples
           cache: true
