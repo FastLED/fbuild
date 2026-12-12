@@ -417,7 +417,10 @@ pub fn run_command_blocking(
     env: Option<&[(&str, &str)]>,
     timeout: Option<Duration>,
 ) -> Result<ToolOutput> {
-    block_on(run_command(args, cwd, env, timeout))
+    block_on_bounded(
+        run_command(args, cwd, env, timeout),
+        outer_block_on_bound(timeout),
+    )
 }
 
 /// How many times [`run_command_blocking_retrying_exec_busy`] will try to
@@ -459,7 +462,10 @@ pub fn run_command_blocking_retrying_exec_busy(
     env: Option<&[(&str, &str)]>,
     timeout: Option<Duration>,
 ) -> Result<ToolOutput> {
-    block_on(run_command_retrying_exec_busy(args, cwd, env, timeout))
+    block_on_bounded(
+        run_command_retrying_exec_busy(args, cwd, env, timeout),
+        outer_block_on_bound(timeout),
+    )
 }
 
 /// Async form of [`run_command_blocking_retrying_exec_busy`].
@@ -516,7 +522,10 @@ pub fn run_command_with_stdin_blocking(
     env: Option<&[(&str, &str)]>,
     timeout: Option<Duration>,
 ) -> Result<ToolOutput> {
-    block_on(run_command_with_stdin(args, stdin_bytes, cwd, env, timeout))
+    block_on_bounded(
+        run_command_with_stdin(args, stdin_bytes, cwd, env, timeout),
+        outer_block_on_bound(timeout),
+    )
 }
 
 /// Blocking variant of [`run_command_passthrough`].
@@ -526,14 +535,27 @@ pub fn run_command_passthrough_blocking(
     env: Option<&[(&str, &str)]>,
     timeout: Option<Duration>,
 ) -> Result<i32> {
-    block_on(run_command_passthrough(args, cwd, env, timeout))
+    block_on_bounded(
+        run_command_passthrough(args, cwd, env, timeout),
+        outer_block_on_bound(timeout),
+    )
 }
 
-fn block_on<F>(fut: F) -> F::Output
+/// Hard outer ceiling for `block_on_bounded` so a future that misses its own
+/// inner deadline can never wedge the scoped helper thread indefinitely
+/// (FastLED/fbuild#2422).
+fn outer_block_on_bound(timeout: Option<Duration>) -> Duration {
+    resolve_default_timeout(timeout)
+        .unwrap_or(Duration::from_secs(30 * 60))
+        .saturating_add(Duration::from_secs(30))
+}
+
+fn block_on_bounded<F, T>(fut: F, bound: Duration) -> Result<T>
 where
-    F: std::future::Future + Send,
-    F::Output: Send,
+    F: std::future::Future<Output = Result<T>> + Send,
+    T: Send,
 {
+    let _ticket = crate::wait_watchdog::WaitTicket::enter("subprocess::block_on", bound);
     std::thread::scope(|scope| {
         scope
             .spawn(move || {
@@ -543,7 +565,15 @@ where
                     .expect(
                         "failed to build single-threaded tokio runtime for blocking subprocess call",
                     );
-                rt.block_on(fut)
+                rt.block_on(async move {
+                    match tokio::time::timeout(bound, fut).await {
+                        Ok(result) => result,
+                        Err(_) => Err(FbuildError::Timeout(format!(
+                            "blocking subprocess bridge exceeded outer {}s bound (FastLED/fbuild#2422)",
+                            bound.as_secs()
+                        ))),
+                    }
+                })
             })
             .join()
             .expect("blocking subprocess runtime thread panicked")

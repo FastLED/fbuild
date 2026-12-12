@@ -23,10 +23,18 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::spawn_helper_server::HELPER_ARG;
 use super::spawn_helper_wire::{self as wire, Reply, Request, SpawnRequest};
 use crate::platform::process::{ChildStdio, ContainedStdioPlan, HelperOutcome};
+use crate::wait_watchdog::WaitTicket;
+
+/// Maximum time `start()` waits for the spawn-helper process to report Ready.
+const HELPER_START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum time `try_spawn()` waits for the spawn-helper to fork one child
+/// before falling back to in-process spawn (FastLED/fbuild#2422).
+const HELPER_SPAWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Set once the running image is known to serve [`HELPER_ARG`].
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -67,16 +75,26 @@ impl<T> Slot<T> {
         *self.value.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
         self.ready.notify_all();
     }
-    fn take(&self) -> T {
+    fn take_timeout(&self, timeout: Duration) -> Option<T> {
+        let _ticket = WaitTicket::enter("spawn_helper::Slot", timeout);
+        let deadline = Instant::now() + timeout;
         let mut value = self.value.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(value) = value.take() {
-                return value;
+                return Some(value);
             }
-            value = self
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (guard, wait_res) = self
                 .ready
-                .wait(value)
+                .wait_timeout(value, remaining)
                 .unwrap_or_else(PoisonError::into_inner);
+            value = guard;
+            if wait_res.timed_out() {
+                return value.take();
+            }
         }
     }
 }
@@ -179,7 +197,15 @@ fn start() -> std::io::Result<Arc<Helper>> {
             }
             Err(error) => reply.fill(Err(error)),
         })?;
-    started.take()
+    started.take_timeout(HELPER_START_TIMEOUT).unwrap_or_else(|| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "spawn helper did not become ready within {}s (FastLED/fbuild#2422)",
+                HELPER_START_TIMEOUT.as_secs()
+            ),
+        ))
+    })
 }
 
 fn launch() -> std::io::Result<(Arc<Helper>, std::process::Child)> {
@@ -335,8 +361,8 @@ pub(crate) fn try_spawn(
         return HelperOutcome::Unavailable;
     }
     drop(child_ends);
-    match started.take() {
-        Started::Pid(pid) => HelperOutcome::Spawned((
+    match started.take_timeout(HELPER_SPAWN_TIMEOUT) {
+        Some(Started::Pid(pid)) => HelperOutcome::Spawned((
             HelperChild {
                 helper,
                 id,
@@ -346,8 +372,19 @@ pub(crate) fn try_spawn(
             },
             pipes,
         )),
-        Started::Errno(errno) => HelperOutcome::Failed(std::io::Error::from_raw_os_error(errno)),
-        Started::HelperGone => HelperOutcome::Unavailable,
+        Some(Started::Errno(errno)) => {
+            HelperOutcome::Failed(std::io::Error::from_raw_os_error(errno))
+        }
+        Some(Started::HelperGone) => HelperOutcome::Unavailable,
+        None => {
+            helper.pending().remove(&id);
+            tracing::warn!(
+                request_id = id,
+                timeout_secs = HELPER_SPAWN_TIMEOUT.as_secs(),
+                "spawn helper timed out waiting for fork reply; falling back to in-process spawn"
+            );
+            HelperOutcome::Unavailable
+        }
     }
 }
 
@@ -450,5 +487,25 @@ mod tests {
 
         let cleared = build_request(10, &command, true);
         assert_eq!(cleared.env, vec![("FBUILD_2209_PROBE".into(), "1".into())]);
+    }
+
+    #[test]
+    fn slot_times_out_when_unfilled() {
+        let slot: Slot<u32> = Slot::new();
+        let started = Instant::now();
+        assert!(slot.take_timeout(Duration::from_millis(40)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(35));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn slot_returns_value_when_filled() {
+        let slot = Arc::new(Slot::<u32>::new());
+        let producer = Arc::clone(&slot);
+        let handle = std::thread::spawn(move || {
+            producer.fill(77);
+        });
+        assert_eq!(slot.take_timeout(Duration::from_secs(2)), Some(77));
+        handle.join().unwrap();
     }
 }

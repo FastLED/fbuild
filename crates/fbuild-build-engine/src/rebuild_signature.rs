@@ -334,9 +334,30 @@ fn compiler_version(path: &Path) -> String {
     // tokio runtime and `block_in_place` permits this exact pattern.
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => tokio::task::block_in_place(|| {
-            handle.block_on(slot.get_or_init(|| probe_compiler_version(path)))
-        })
-        .clone(),
+            const PROBE_BRIDGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+            let _ticket = fbuild_core::wait_watchdog::WaitTicket::enter(
+                "rebuild_signature::compiler_version",
+                PROBE_BRIDGE_TIMEOUT,
+            );
+            handle.block_on(async {
+                match tokio::time::timeout(
+                    PROBE_BRIDGE_TIMEOUT,
+                    slot.get_or_init(|| probe_compiler_version(path)),
+                )
+                .await
+                {
+                    Ok(version) => version.clone(),
+                    Err(_) => {
+                        tracing::warn!(
+                            compiler = %path.display(),
+                            timeout_secs = PROBE_BRIDGE_TIMEOUT.as_secs(),
+                            "compiler version probe bridge timed out (FastLED/fbuild#2422)"
+                        );
+                        String::new()
+                    }
+                }
+            })
+        }),
         // No ambient runtime — happens in unit-test contexts that don't spin
         // up a tokio runtime. Returning an empty version (uncached) is a
         // graceful degradation: rebuild-signature loses the compiler-version

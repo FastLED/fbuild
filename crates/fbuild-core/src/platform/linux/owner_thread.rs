@@ -15,8 +15,15 @@
 //! images without the helper and for spawns the helper cannot take.
 
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::channel::{UnboundedSender, unbounded};
+use crate::wait_watchdog::WaitTicket;
+
+/// Maximum time a caller waits for `fbuild-child-owner` to fork one child
+/// (FastLED/fbuild#2422). A fork takes microseconds; 30 s prevents a wedged
+/// owner thread from stalling every Tokio runtime worker indefinitely.
+const SPAWN_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 type SpawnFn = fn(&mut tokio::process::Command) -> std::io::Result<tokio::process::Child>;
 type Reply = (
@@ -41,16 +48,26 @@ impl ReplySlot {
         self.ready.notify_one();
     }
 
-    fn take(&self) -> Reply {
+    fn take_timeout(&self, timeout: Duration) -> Option<Reply> {
+        let _ticket = WaitTicket::enter("owner_thread::ReplySlot", timeout);
+        let deadline = Instant::now() + timeout;
         let mut value = self.value.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(reply) = value.take() {
-                return reply;
+                return Some(reply);
             }
-            value = self
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (guard, wait_res) = self
                 .ready
-                .wait(value)
+                .wait_timeout(value, remaining)
                 .unwrap_or_else(PoisonError::into_inner);
+            value = guard;
+            if wait_res.timed_out() {
+                return value.take();
+            }
         }
     }
 }
@@ -117,7 +134,46 @@ pub(crate) fn spawn_tokio_on_owner_thread(
         *command = unsent.0.command;
         return Err(std::io::Error::other("child owner thread is gone"));
     }
-    let (returned, result) = reply.take();
+    let Some((returned, result)) = reply.take_timeout(SPAWN_REPLY_TIMEOUT) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "child owner thread did not reply within {}s (FastLED/fbuild#2422)",
+                SPAWN_REPLY_TIMEOUT.as_secs()
+            ),
+        ));
+    };
     *command = returned;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_slot_times_out_when_unfilled() {
+        let slot = ReplySlot::default();
+        let started = Instant::now();
+        let res = slot.take_timeout(Duration::from_millis(40));
+        assert!(res.is_none(), "unfilled ReplySlot must time out");
+        assert!(started.elapsed() >= Duration::from_millis(35));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn reply_slot_returns_value_when_filled() {
+        let slot = Arc::new(ReplySlot::default());
+        let producer = Arc::clone(&slot);
+        let handle = std::thread::spawn(move || {
+            // allow-direct-spawn: inert Command placeholder used only to verify ReplySlot handoff.
+            let cmd = tokio::process::Command::new("echo");
+            producer.fill((cmd, Err(std::io::Error::other("synthetic"))));
+        });
+        let (_cmd, res) = slot
+            .take_timeout(Duration::from_secs(2))
+            .expect("filled ReplySlot must return value");
+        assert!(res.is_err());
+        handle.join().unwrap();
+    }
 }

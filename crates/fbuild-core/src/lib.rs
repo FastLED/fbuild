@@ -43,6 +43,7 @@ pub mod symbol_analysis;
 pub mod termination;
 pub mod time;
 pub mod usb;
+pub mod wait_watchdog;
 
 pub use build_log::BuildLog;
 pub use elf_size::{ElfSectionSize, PLATFORMIO_RAM_SECTIONS, ram_sections_missing};
