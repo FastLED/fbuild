@@ -298,3 +298,30 @@ fn native_release_workflow_uses_current_cross_toolchains() {
         );
     }
 }
+
+/// FastLED/fbuild#2385: the embedded-CPython facade cases must not arm their
+/// own `faulthandler` watchdog. One shared ceiling in `run_snippet`
+/// (`WATCHDOG_SECS`) keeps a CPU-throttled runner from killing a *passing*
+/// case, and a per-case watchdog drifting back to a tighter budget is exactly
+/// the flake this closes.
+#[test]
+fn facade_cases_share_one_watchdog_instead_of_arming_their_own() {
+    let dir = repo_root().join("crates/fbuild-python/tests/python_facades");
+    for case in ["cases.rs", "extended.rs"] {
+        let source = fs::read_to_string(dir.join(case)).unwrap();
+        assert!(
+            !source.contains("faulthandler"),
+            "{case} must not reference faulthandler: run_snippet arms the shared \
+             WATCHDOG_SECS watchdog for every case"
+        );
+    }
+    let helper = fs::read_to_string(dir.join("main.rs")).unwrap();
+    assert!(
+        helper.contains("const WATCHDOG_SECS: u64 = 60;"),
+        "the facade watchdog ceiling must stay at 60 s (FastLED/fbuild#2385)"
+    );
+    assert!(
+        helper.contains("faulthandler.dump_traceback_later({WATCHDOG_SECS}, exit=True)"),
+        "run_snippet must arm faulthandler with the shared WATCHDOG_SECS"
+    );
+}
