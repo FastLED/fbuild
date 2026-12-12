@@ -48,6 +48,9 @@ struct Nrf52FingerprintMetadata {
     board_f_cpu: String,
     board_extra_flags: Option<String>,
     linker_script: String,
+    /// The nRF52 core package the board selects (FastLED/fbuild#2425): the
+    /// core decides the heap wraps, so flipping it must re-link.
+    framework_package: String,
     platform: String,
     max_flash: Option<u64>,
     max_ram: Option<u64>,
@@ -235,6 +238,9 @@ impl BuildOrchestrator for Nrf52Orchestrator {
                 board_f_cpu: ctx.board.f_cpu.clone(),
                 board_extra_flags: ctx.board.extra_flags.clone(),
                 linker_script: resolved_linker_script,
+                framework_package: super::core_select::selected_framework(&ctx.board)?
+                    .package_name()
+                    .to_string(),
                 platform: "nordicnrf52".to_string(),
                 max_flash: ctx.board.max_flash,
                 max_ram: ctx.board.max_ram,
@@ -352,7 +358,13 @@ impl BuildOrchestrator for Nrf52Orchestrator {
 
         // 6. Build include dirs + compiler
         let mcu_lower = ctx.board.mcu.to_lowercase();
-        let mcu_config = super::mcu_config::get_nrf52_config_for_mcu(&mcu_lower)?;
+        let mut mcu_config = super::mcu_config::get_nrf52_config_for_mcu(&mcu_lower)?;
+        // The embedded JSON carries Adafruit's heap wraps; Seeed's fork of the
+        // core defines only half of them (FastLED/fbuild#2425).
+        super::core_select::retain_core_heap_wraps(
+            &mut mcu_config.linker_flags,
+            super::core_select::selected_framework(&ctx.board)?,
+        );
         let mut defines = ctx.board.get_defines();
         defines.extend(mcu_config.defines_map());
         // Reuse the alias-resolved core_dir/variant_dir computed at step 5.
