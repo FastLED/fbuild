@@ -261,6 +261,11 @@ pub(crate) fn is_executable(_metadata: &std::fs::Metadata) -> bool {
     true
 }
 
+pub(crate) fn clear_executable(_path: &Path) -> std::io::Result<()> {
+    // Windows has no execute bit; clearing it is a no-op.
+    Ok(())
+}
+
 pub(crate) fn ensure_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }

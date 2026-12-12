@@ -618,3 +618,41 @@ fn restore_honors_tar_header_executable_modes() {
         );
     }
 }
+
+#[test]
+fn restore_clears_stale_executable_bits_when_entry_is_not_executable() {
+    let work = tempfile::tempdir().unwrap();
+    let archive = work.path().join("stale-exec.tar.zst");
+    write_archive_with_modes(
+        &archive,
+        &[
+            ("toolchains/bin/plain", b"PLAIN644", 0o644),
+            ("toolchains/bin/runner", b"RUNNER755", 0o755),
+        ],
+    );
+
+    let dst = tempfile::tempdir().unwrap();
+    let plain = dst.path().join("toolchains/bin/plain");
+    let runner = dst.path().join("toolchains/bin/runner");
+    for path in [&plain, &runner] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"STALE").unwrap();
+        fbuild_core::platform::fs::set_executable(path).unwrap();
+    }
+
+    restore(&archive, dst.path()).unwrap();
+
+    assert_eq!(std::fs::read(&plain).unwrap(), b"PLAIN644");
+    assert_eq!(std::fs::read(&runner).unwrap(), b"RUNNER755");
+
+    if fbuild_core::platform::host::is_unix() {
+        assert!(
+            !fbuild_core::platform::fs::is_executable(&std::fs::metadata(&plain).unwrap()),
+            "a 0o644 entry must clear stale +x inherited from the destination inode"
+        );
+        assert!(
+            fbuild_core::platform::fs::is_executable(&std::fs::metadata(&runner).unwrap()),
+            "a 0o755 entry must stay executable"
+        );
+    }
+}
