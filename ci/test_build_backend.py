@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -52,6 +53,18 @@ def _touch(path: Path, *, age: float, size: int = 8) -> Path:
     stamp = os.stat(path.parent).st_mtime - age
     os.utime(path, (stamp, stamp))
     return path
+
+
+def _backdate_tree(root: Path, age: float) -> None:
+    """Set `root` and every entry under it to `age` seconds before now.
+
+    `_touch` ages one file; a target's age is its NEWEST entry including
+    directories (the rule `fbuild_paths::wheel_targets::scan_tree` uses), so a
+    fixture that only ages files leaves the directories stamped "now".
+    """
+    stamp = time.time() - age
+    for entry in [*root.rglob("*"), root]:
+        os.utime(entry, (stamp, stamp))
 
 
 class FakeRepo(unittest.TestCase):
@@ -689,13 +702,73 @@ class WheelBuildStoreTests(unittest.TestCase):
         self.assertTrue(moved.exists())
 
     def test_legacy_target_without_a_stamp_uses_the_idle_gate(self):
-        stale = self.target("fbuild-wt-old-333333333333", age=20 * 86400)
-        fresh = self.target("fbuild-wt-new-444444444444", age=3600)
+        stale = self.target("fbuild-wt-old-legacy", age=20 * 86400)
+        _backdate_tree(stale, 20 * 86400)
+        fresh = self.target("fbuild-wt-new-legacy", age=3600)
+        _backdate_tree(fresh, 3600)
         reclaimed = bb.reclaim_stale_wheel_build_targets(
             self.store, self.current, idle_days=14
         )
         self.assertEqual(self.names(reclaimed), {stale.name})
         self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+
+    # -- #2344: the scan must fail closed --------------------------------
+
+    def test_fresh_empty_target_without_a_stamp_is_kept(self):
+        """No files inside is not the same as "no evidence of life".
+
+        `newest = 0.0` dated an empty target at the epoch, so a target the
+        store had just created was reclaimed out from under its own build.
+        The target's own directory mtime is the floor now.
+        """
+        empty = self.store / "fbuild-wt-empty"
+        empty.mkdir()
+        doomed = bb.plan_wheel_build_reclaim(self.store, self.current, idle_days=14)
+        self.assertEqual(self.names(doomed), set())
+        self.assertTrue(empty.exists())
+
+    def test_subdir_only_target_without_a_stamp_is_kept(self):
+        """A target holding only directories (a cargo layout mid-build) is
+        dated by those subdirectory mtimes, not by its zero files."""
+        partial = self.store / "fbuild-wt-subdirs"
+        (partial / "release" / "deps").mkdir(parents=True)
+        doomed = bb.plan_wheel_build_reclaim(self.store, self.current, idle_days=14)
+        self.assertEqual(self.names(doomed), set())
+        self.assertTrue(partial.exists())
+
+    @unittest.skipUnless(os.name == "posix", "symlink semantics are POSIX-only")
+    def test_old_target_holding_a_symlink_is_kept(self):
+        """A link inside the tree means the walk cannot establish the tree's
+        true extent, so the target is kept instead of dated and reclaimed."""
+        outside = self.tmp / "outside"
+        _touch(outside / "precious.bin", age=90 * 86400)
+        linked = self.store / "fbuild-wt-linked"
+        _touch(linked / "release" / "fbuild", age=90 * 86400)
+        (linked / "release" / "escape").symlink_to(outside, target_is_directory=True)
+        self.assertIsNone(bb._scan_target(linked))
+        doomed = bb.plan_wheel_build_reclaim(self.store, self.current, idle_days=14)
+        self.assertEqual(self.names(doomed), set())
+        self.assertTrue((outside / "precious.bin").exists())
+
+    def test_non_finite_idle_gate_falls_back_to_the_default(self):
+        for raw in ("inf", "Infinity", "nan", "-inf"):
+            with mock.patch.dict(os.environ, {bb.WHEEL_BUILD_IDLE_DAYS_ENV: raw}):
+                self.assertEqual(
+                    bb._wheel_build_idle_days(),
+                    bb.DEFAULT_WHEEL_BUILD_IDLE_DAYS,
+                    raw,
+                )
+
+    def test_non_finite_plan_gate_cannot_reclaim_a_live_target(self):
+        """`nan` passes `days < 0` and turns every comparison false, so it
+        reclaimed the whole store; it must behave like the default gate."""
+        fresh = self.target("fbuild-wt-hot-nonfinite", age=-3600)
+        for gate in (math.inf, math.nan):
+            doomed = bb.plan_wheel_build_reclaim(
+                self.store, self.current, idle_days=gate
+            )
+            self.assertEqual(self.names(doomed), set(), repr(gate))
         self.assertTrue(fresh.exists())
 
     def test_idle_gate_of_zero_keeps_a_target_touched_after_the_cutoff(self):
