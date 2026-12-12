@@ -9,6 +9,18 @@ use fbuild_core::subprocess::run_command;
 
 use crate::{DeployOutcome, Deployer, DeploymentResult};
 
+/// Serial-bootloader programmer names (`upload.protocol` in the board JSON).
+///
+/// avrdude's `-c arduino` is STK500v1 and `-c wiring` is STK500v2; both are
+/// in-chip bootloaders that erase as they program, so the `-D` flag in
+/// [`AvrDeployer::avrdude_args`] applies to exactly this set.
+const SERIAL_BOOTLOADER_PROGRAMMERS: [&str; 4] = ["arduino", "wiring", "stk500v1", "stk500v2"];
+
+fn is_serial_bootloader(programmer: &str) -> bool {
+    let programmer = programmer.trim().to_ascii_lowercase();
+    SERIAL_BOOTLOADER_PROGRAMMERS.contains(&programmer.as_str())
+}
+
 /// Avrdude deploy parameters sourced from MCU config JSON.
 pub struct AvrdudeParams {
     pub default_programmer: String,
@@ -87,6 +99,34 @@ impl AvrDeployer {
         self
     }
 
+    /// The complete `avrdude` argument vector for one flash write.
+    ///
+    /// Extracted from [`Deployer::deploy`] so the generated command can be
+    /// asserted in a test: the `-D` placement below is the whole point of
+    /// FastLED/fbuild#2335 and it is invisible to every compile-only gate.
+    pub(crate) fn avrdude_args(&self, port: &str, firmware_path: &Path) -> Vec<String> {
+        let flash_arg = format!("flash:w:{}:i", firmware_path.display());
+        let mut args = vec![
+            self.avrdude_path.to_string_lossy().to_string(),
+            "-v".to_string(),
+            format!("-p{}", self.mcu),
+            format!("-c{}", self.programmer),
+            format!("-P{}", port),
+            format!("-b{}", self.baud_rate),
+        ];
+        // A serial bootloader erases the pages it programs itself, and answers
+        // avrdude's automatic chip erase with "specify the -D option to disable
+        // this feature" then "chip erase failed" before any byte is written
+        // (FastLED/fbuild#2335, `-c wiring` on a Mega 2560). Arduino IDE and
+        // PlatformIO both pass `-D` for these protocols. ISP programmers keep
+        // their erase: they have no bootloader to hand the job to.
+        if is_serial_bootloader(&self.programmer) {
+            args.push("-D".to_string());
+        }
+        args.push(format!("-U{}", flash_arg));
+        args
+    }
+
     /// Forward the requesting CLI's PATH so a bare-name `avrdude` spawn
     /// resolves against the caller's environment instead of the daemon's
     /// boot-time PATH (FastLED/fbuild#1234). No-op when `avrdude_path`
@@ -113,18 +153,7 @@ impl Deployer for AvrDeployer {
             )
         })?;
 
-        let flash_arg = format!("flash:w:{}:i", firmware_path.display());
-
-        let args = [
-            self.avrdude_path.to_string_lossy().to_string(),
-            "-v".to_string(),
-            format!("-p{}", self.mcu),
-            format!("-c{}", self.programmer),
-            format!("-P{}", port),
-            format!("-b{}", self.baud_rate),
-            format!("-U{}", flash_arg),
-        ];
-
+        let args = self.avrdude_args(port, firmware_path);
         let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
 
         if self.verbose {
@@ -217,6 +246,66 @@ mod tests {
         let deployer = AvrDeployer::new("atmega328p", "arduino", "115200", 60, None, false)
             .with_baud_rate("57600");
         assert_eq!(deployer.baud_rate, "57600");
+    }
+
+    /// FastLED/fbuild#2335: a Mega 2560 upload through the Wiring (STK500v2)
+    /// bootloader must disable avrdude's automatic chip erase. avrdude answers
+    /// it with "specify the -D option to disable this feature" and then
+    /// "chip erase failed", before a single byte is written. This is the
+    /// generated command from the issue report, with `-D` added.
+    #[test]
+    fn generated_command_disables_chip_erase_for_a_wiring_bootloader() {
+        let deployer = AvrDeployer::new("atmega2560", "wiring", "115200", 60, None, false);
+        let args = deployer.avrdude_args("COM10", Path::new("firmware.hex"));
+        assert_eq!(
+            args,
+            vec![
+                "avrdude",
+                "-v",
+                "-patmega2560",
+                "-cwiring",
+                "-PCOM10",
+                "-b115200",
+                "-D",
+                "-Uflash:w:firmware.hex:i",
+            ]
+        );
+    }
+
+    /// `-c arduino` is STK500v1 — the same in-chip bootloader, same rule.
+    #[test]
+    fn generated_command_disables_chip_erase_for_the_arduino_bootloader() {
+        let deployer = AvrDeployer::new("atmega328p", "arduino", "115200", 60, None, false);
+        let args = deployer.avrdude_args("/dev/ttyUSB0", Path::new("f.hex"));
+        assert!(
+            args.iter().any(|a| a == "-D"),
+            "the arduino bootloader needs -D: {args:?}"
+        );
+    }
+
+    /// An ISP programmer has no bootloader to hand the erase to, so the
+    /// automatic chip erase stays: the fix must not change that path.
+    #[test]
+    fn generated_command_keeps_chip_erase_for_an_isp_programmer() {
+        let deployer = AvrDeployer::new("atmega328p", "usbasp", "115200", 60, None, false);
+        let args = deployer.avrdude_args("/dev/ttyUSB0", Path::new("f.hex"));
+        assert!(
+            !args.iter().any(|a| a == "-D"),
+            "usbasp keeps the automatic chip erase: {args:?}"
+        );
+    }
+
+    /// The board JSON spells the protocol in lower case, but a project or a
+    /// `--programmer` override can arrive in any case.
+    #[test]
+    fn bootloader_detection_is_case_insensitive() {
+        let deployer = AvrDeployer::new("atmega2560", "Wiring", "115200", 60, None, false);
+        let args = deployer.avrdude_args("COM10", Path::new("f.hex"));
+        assert!(args.iter().any(|a| a == "-D"), "{args:?}");
+        assert!(is_serial_bootloader(" stk500v2 "));
+        assert!(is_serial_bootloader("STK500V1"));
+        assert!(!is_serial_bootloader("atmelice_isp"));
+        assert!(!is_serial_bootloader(""));
     }
 
     #[tokio::test]
