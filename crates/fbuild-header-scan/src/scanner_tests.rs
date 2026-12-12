@@ -909,3 +909,78 @@ fn defined_macro_names_ignores_block_comments_and_raw_strings() {
     let names = defined_macro_names(src);
     assert_eq!(names, vec!["REAL_MACRO"]);
 }
+
+#[test]
+fn scan_handles_block_comment_before_the_hash() {
+    // FastLED/fbuild#2350: a `/* ... */` comment that only follows line-leading
+    // whitespace must not clear "at line start in code", so the `#` still opens
+    // a directive (the comment collapses to a space in translation phase 3).
+    let refs = scan("/* note */ #include <SPI.h>\n");
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(first(&refs).span, Span { line: 1, col: 12 });
+}
+
+#[test]
+fn scan_handles_block_comments_inside_the_directive() {
+    for src in [
+        "# /* note */ include <SPI.h>\n",
+        "#include /* note */ <SPI.h>\n",
+        "# /* a */ include /* b */ <SPI.h>\n",
+        "  #  /* a */  include  /* b */  \"local.h\"\n",
+    ] {
+        let refs = scan(src);
+        assert_eq!(refs.len(), 1, "source {src:?} got {refs:?}");
+        let expected = if src.contains('<') {
+            "SPI.h"
+        } else {
+            "local.h"
+        };
+        assert_eq!(refs[0].path, expected, "source {src:?} got {refs:?}");
+    }
+}
+
+#[test]
+fn scan_handles_multiline_block_comment_closing_before_the_hash() {
+    let refs = scan("/* note\n   more */ #include <SPI.h>\n");
+    let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["SPI.h"], "got {refs:?}");
+    assert_eq!(first(&refs).span, Span { line: 2, col: 12 });
+}
+
+#[test]
+fn scan_rejects_hash_after_code_that_only_then_opens_a_block_comment() {
+    for src in [
+        "int x = 0; /* note */ #include <SPI.h>\n",
+        "int x = 0; /* note */ # /* mid */ include <SPI.h>\n",
+    ] {
+        let refs = scan(src);
+        assert!(refs.is_empty(), "source {src:?} got {refs:?}");
+    }
+}
+
+#[test]
+fn scan_does_not_hang_on_unterminated_comment_inside_a_directive() {
+    // The comment never closes, so the following line is comment content: it
+    // must be ignored (and the scan must terminate).
+    let refs = scan("# /* unterminated\n#include <SPI.h>\n");
+    assert!(refs.is_empty(), "got {refs:?}");
+}
+
+#[test]
+fn active_scan_handles_inline_block_comments_around_include() {
+    for src in [
+        "/* note */ #include <SPI.h>\n",
+        "# /* note */ include <SPI.h>\n",
+        "#include /* note */ <SPI.h>\n",
+        "#/*a*/include/*b*/<SPI.h>\n",
+    ] {
+        let refs = scan_active(src, &HashMap::new());
+        let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, vec!["SPI.h"], "source {src:?} got {refs:?}");
+    }
+
+    let prefixed = "int x = 0; /* note */ #include <SPI.h>\n";
+    let refs = scan_active(prefixed, &HashMap::new());
+    assert!(refs.is_empty(), "got {refs:?}");
+}
