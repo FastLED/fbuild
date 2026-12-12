@@ -272,6 +272,34 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual(1, len(glibc_steps))
         self.assertNotIn("prebuild-deps-flags", glibc_steps[0]["with"])
 
+    def test_dylint_job_cooks_dev_profile_dependencies(self):
+        """dylint.yml's lint job runs in the dev profile (#2398).
+
+        `soldr dylint prepare`, `soldr cargo test` and `soldr lint rust` all
+        use the dev profile, but setup-soldr defaults `prebuild-deps-flags` to
+        `--release` (#2395). Without an explicit clear, the soldr-cook layer is
+        cooked for a profile this job never uses, wasting the pool's cache
+        budget on a merge-queue critical path.
+        """
+        jobs = self.load("dylint.yml")["jobs"]
+        setups = {}
+        for job_id in ("dylint", "pool"):
+            steps = [
+                step
+                for step in jobs[job_id]["steps"]
+                if "forge-ci/setup-soldr@" in step.get("uses", "")
+            ]
+            if steps:
+                setups[job_id] = steps
+        self.assertIn("dylint", setups, "dylint.yml:dylint must run setup-soldr")
+        for job_id, steps in setups.items():
+            self.assertEqual(1, len(steps))
+            self.assertEqual(
+                "",
+                steps[0]["with"].get("prebuild-deps-flags"),
+                f'dylint.yml:{job_id} must set prebuild-deps-flags: ""',
+            )
+
     def test_every_ubuntu_cargo_test_step_runs_through_the_daemon_retry_wrapper(self):
         """A targeted `--ignored` step compiles too, so it needs the retry (#2178).
 
