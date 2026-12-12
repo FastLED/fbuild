@@ -237,7 +237,13 @@ jobs:
 
       - name: Install esptool (ESP32 firmware conversion)
         if: inputs.firmware-ext == 'bin'
-        timeout-minutes: 3
+        # 10, not 3: esptool has no wheel for this interpreter, so pip builds
+        # one from source (~22 s) after resolving ~9 deps. On a loaded pooled
+        # node that cold install measured 2m57s and the old 3-minute cap fired
+        # at the guard line after `esptool version` had already printed
+        # (Build ESP32 Dev dispatch on a pooled node at load 63.56/64) -- which reads as
+        # a broken install but is only a budget that could not absorb load.
+        timeout-minutes: 10
         run: |
           pip install --timeout 60 esptool
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
