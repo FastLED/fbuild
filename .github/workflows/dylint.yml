@@ -118,6 +118,10 @@ jobs:
           cache-key-suffix: dylint-unified-v2
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
+          # setup-soldr defaults prebuild-deps-flags to `--release`, so clear
+          # it to match `soldr cargo test` / `soldr lint rust` (dev profile;
+          # FastLED/fbuild#2395, FastLED/fbuild#2398).
+          prebuild-deps-flags: ""
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           ci-tests: true
           dylint-toolchain: nightly-2026-08-15
