@@ -205,3 +205,86 @@ fn registry_toolchain_scopes_the_chip_so_a_published_slice_can_be_selected() {
             .is_none()
     );
 }
+
+/// A registry shard publishes canonical casing (`Espressif`,
+/// `Toolchain-Xtensa-ESP32S3`) while a `platform.json` spec may spell the same
+/// package in lowercase. `cache_registry_payload()` stores the shard's casing,
+/// so the warm read must compare ASCII case-insensitively -- otherwise the
+/// entry it just wrote is rejected as a mismatch and the build fails instead of
+/// reusing the cached resolution (FastLED/fbuild#2336).
+fn case_payload(name: &str, owner: &str, system: &str) -> ResolvedPayload {
+    ResolvedPayload {
+        owner: owner.to_string(),
+        kind: RegistryKind::Tool,
+        name: name.to_string(),
+        version: "12.2.0+20230208".to_string(),
+        system: system.to_string(),
+        url: "https://example.test/case.tar.gz".to_string(),
+        sha256: "d".repeat(64),
+    }
+}
+
+fn lowercase_spec() -> fbuild_core::platformio_package::RegistrySpec {
+    fbuild_core::platformio_package::RegistrySpec {
+        owner: Some("espressif".to_string()),
+        name: "toolchain-xtensa-esp32s3".to_string(),
+        requirement: Some("12.2.0+20230208".to_string()),
+        registry_type: None,
+    }
+}
+
+#[test]
+fn cached_registry_payload_accepts_a_canonically_cased_disk_hit() {
+    let temp = tempfile::tempdir().unwrap();
+    let spec = lowercase_spec();
+    let payload = case_payload("Toolchain-Xtensa-ESP32S3", "Espressif", "linux_x86_64");
+    cache_registry_payload(temp.path(), &spec, "linux_x86_64", &payload).unwrap();
+    assert_eq!(
+        cached_registry_payload(temp.path(), &spec, "linux_x86_64").unwrap(),
+        Some(payload),
+        "a warm hit whose only difference is ASCII case must be reused"
+    );
+}
+
+#[test]
+fn cached_registry_payload_still_rejects_a_different_package_or_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let spec = lowercase_spec();
+    // A different host is a different cache key, so it reads as a clean miss.
+    cache_registry_payload(
+        temp.path(),
+        &spec,
+        "linux_x86_64",
+        &case_payload("Toolchain-Xtensa-ESP32S3", "Espressif", "linux_x86_64"),
+    )
+    .unwrap();
+    assert!(
+        cached_registry_payload(temp.path(), &spec, "darwin_arm64")
+            .unwrap()
+            .is_none()
+    );
+
+    // Every other identity field still has to match exactly: the entry is
+    // rewritten under the same key with one field changed at a time.
+    for foreign in [
+        case_payload("toolchain-riscv32-esp", "Espressif", "linux_x86_64"),
+        case_payload("Toolchain-Xtensa-ESP32S3", "platformio", "linux_x86_64"),
+        case_payload("Toolchain-Xtensa-ESP32S3", "Espressif", "darwin_arm64"),
+    ] {
+        cache_registry_payload(temp.path(), &spec, "linux_x86_64", &foreign).unwrap();
+        assert!(
+            cached_registry_payload(temp.path(), &spec, "linux_x86_64").is_err(),
+            "a changed name, owner or system must still be rejected: {foreign:?}"
+        );
+    }
+
+    // Case-only differences are not a change on any of those fields.
+    cache_registry_payload(
+        temp.path(),
+        &spec,
+        "linux_x86_64",
+        &case_payload("TOOLCHAIN-XTENSA-ESP32S3", "ESPRESSIF", "linux_x86_64"),
+    )
+    .unwrap();
+    assert!(cached_registry_payload(temp.path(), &spec, "linux_x86_64").is_ok());
+}
