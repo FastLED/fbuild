@@ -27,6 +27,9 @@ mod tests_inline_comments;
 #[path = "tests_library_archive.rs"]
 mod tests_library_archive;
 #[cfg(test)]
+#[path = "tests_multiline_lists.rs"]
+mod tests_multiline_lists;
+#[cfg(test)]
 #[path = "tests_sysenv.rs"]
 mod tests_sysenv;
 mod values;
@@ -150,6 +153,19 @@ impl PlatformIOConfig {
         })
     }
 
+    /// First entry of a `default_envs` / `PLATFORMIO_DEFAULT_ENVS` value that
+    /// names a known environment (FastLED/fbuild#2339).
+    ///
+    /// `parse_ini()` joins multi-line continuation values with `\n`, so the
+    /// list must be split on commas AND newlines: splitting only on `,` left
+    /// `"uno\nalpha"` as one name, which never matched an `[env:*]` section.
+    fn first_resolved_default_env(&self, defaults: &str) -> Option<&str> {
+        let first = values::parse_list_values(defaults).into_iter().next()?;
+        self.resolved_envs
+            .get_key_value(first.as_str())
+            .map(|(name, _)| name.as_str())
+    }
+
     /// Get the default environment name.
     ///
     /// Priority:
@@ -160,30 +176,16 @@ impl PlatformIOConfig {
     pub fn get_default_environment(&self) -> Option<&str> {
         // Check forwarded PLATFORMIO_DEFAULT_ENVS first.
         if let Some(defaults) = self.overrides.get_default_envs() {
-            let first = defaults.split(',').next().unwrap_or("").trim();
-            if !first.is_empty() && self.resolved_envs.contains_key(first) {
-                return Some(
-                    self.resolved_envs
-                        .keys()
-                        .find(|k| k.as_str() == first)
-                        .map(|k| k.as_str())
-                        .unwrap(),
-                );
+            if let Some(first) = self.first_resolved_default_env(defaults) {
+                return Some(first);
             }
         }
 
         // Fall back to [platformio].default_envs.
         if let Some(pio) = self.sections.get("platformio") {
             if let Some(defaults) = pio.get("default_envs") {
-                let first = defaults.split(',').next().unwrap_or("").trim();
-                if !first.is_empty() && self.resolved_envs.contains_key(first) {
-                    return Some(
-                        self.resolved_envs
-                            .keys()
-                            .find(|k| k.as_str() == first)
-                            .map(|k| k.as_str())
-                            .unwrap(),
-                    );
+                if let Some(first) = self.first_resolved_default_env(defaults) {
+                    return Some(first);
                 }
             }
         }

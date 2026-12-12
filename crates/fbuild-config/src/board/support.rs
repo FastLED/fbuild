@@ -64,8 +64,10 @@ pub(super) fn unsupported_framework(entry: &Value, framework: &str) -> Option<St
         .iter()
         .filter_map(Value::as_str)
         .collect();
+    // `framework` may be a multi-line list: `parse_ini()` joins continuation
+    // lines with `\n`, so split on commas AND newlines (FastLED/fbuild#2339).
     let missing: Vec<&str> = framework
-        .split(',')
+        .split([',', '\n'])
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .filter(|name| !listed.iter().any(|l| l.eq_ignore_ascii_case(name)))
