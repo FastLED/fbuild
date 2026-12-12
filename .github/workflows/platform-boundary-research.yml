@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v3
-      - uses: forge-ci/setup-soldr@v0
+      - uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           cache-key-suffix: platform-boundary-research-inventory
           cache: true
