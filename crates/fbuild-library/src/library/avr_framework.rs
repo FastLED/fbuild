@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::library::framework_library::{FrameworkLibrary, discover_framework_libraries};
 use crate::{CacheSubdir, Framework, PackageBase, PackageInfo};
 
 /// Embedded framework registry (compile-time).
@@ -227,6 +228,18 @@ impl AvrFramework {
     /// Get the variant directory for a specific variant name.
     pub fn get_variant_dir(&self, variant_name: &str) -> PathBuf {
         self.get_variants_dir().join(variant_name)
+    }
+
+    /// Bundled Arduino libraries shipped in the core's `libraries/` directory.
+    ///
+    /// Every Arduino AVR core (`ArduinoCore-avr`, MiniCore, MegaCoreX,
+    /// ATTinyCore, ...) ships `libraries/` next to `cores/`: `Wire`, `SPI`,
+    /// `EEPROM`, `SoftwareSerial`, `HID`. A sketch that includes one of their
+    /// headers needs the library's include dir on the compiler's search path and
+    /// its sources in the link set, exactly as the Arduino IDE and Arduino CLI do
+    /// for a `framework = arduino` build (FastLED/fbuild#2358, #2020).
+    pub fn get_framework_libraries(&self) -> Vec<FrameworkLibrary> {
+        discover_framework_libraries(&self.get_libraries_dir())
     }
 }
 

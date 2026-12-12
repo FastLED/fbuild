@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use fbuild_core::path::NormalizedPath;
 use fbuild_library_select::cache::{CacheKeyInputs, FileKvStore, resolve_cached};
 use fbuild_library_select::resolve as resolve_library_selection;
 use fbuild_packages::library::FrameworkLibrary;
@@ -705,6 +706,109 @@ fn is_translation_unit(path: &Path) -> bool {
     matches!(ext.as_str(), "c" | "cpp" | "cc" | "cxx" | "s" | "ino")
 }
 
+/// Bundled (framework-shipped) Arduino libraries a project actually reaches.
+///
+/// An Arduino core ships `libraries/` next to `cores/` — `Wire`, `SPI`,
+/// `EEPROM`, `SoftwareSerial` on `atmelavr`, `WiFiS3` on `renesas_uno`. Unless
+/// those include dirs are on the search path and their sources are compiled,
+/// `#include <Wire.h>` dies at the include itself with
+/// `fatal error: Wire.h: No such file or directory`
+/// (FastLED/fbuild#2358, #2020).
+///
+/// This carries what [`select_bundled_libraries`] resolved so an orchestrator
+/// can fold it into its own include path and compile set without re-deriving
+/// which library each path came from.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BundledLibraries {
+    /// Reached library names, sorted and deduplicated (logging and tests).
+    pub names: Vec<String>,
+    /// Sources of those libraries, to be added to the compile set.
+    pub sources: Vec<NormalizedPath>,
+    /// Include dirs of those libraries, to be added to the search path.
+    pub include_dirs: Vec<NormalizedPath>,
+}
+
+impl BundledLibraries {
+    /// Whether the project reaches no bundled library at all.
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty() && self.include_dirs.is_empty()
+    }
+}
+
+/// Resolve which bundled framework libraries `project_dir` reaches.
+///
+/// `libraries` comes from the framework package's `get_framework_libraries`;
+/// `compiler_include_dirs` must be the include path built so far (core,
+/// variant, project, toolchain) so the finder resolves headers exactly as the
+/// compiler will. Only reached libraries contribute include dirs and sources,
+/// so an unreached one (`HID`, `Arduino_FreeRTOS`, ...) can never shadow a core
+/// header.
+pub fn select_bundled_libraries(
+    libraries: &[FrameworkLibrary],
+    project_dir: &Path,
+    src_dir: &Path,
+    defines: &HashMap<String, String>,
+    declared: &[String],
+    compiler_include_dirs: &[NormalizedPath],
+) -> fbuild_core::Result<BundledLibraries> {
+    if libraries.is_empty() {
+        return Ok(BundledLibraries::default());
+    }
+    let search_path = compiler_include_dirs
+        .iter()
+        .map(|dir| dir.as_path().to_path_buf())
+        .collect::<Vec<_>>();
+    let selection = resolve_framework_library_selection_active_declared_with_extra(
+        libraries,
+        project_dir,
+        src_dir,
+        defines,
+        declared,
+        &[],
+        &search_path,
+    )?;
+    Ok(BundledLibraries {
+        names: selection.required_libraries,
+        sources: selection
+            .source_files
+            .into_iter()
+            .map(NormalizedPath::from)
+            .collect(),
+        include_dirs: selection
+            .include_dirs
+            .into_iter()
+            .map(NormalizedPath::from)
+            .collect(),
+    })
+}
+
+/// Fold a resolved selection into an orchestrator's include path and compile
+/// set, skipping entries already present.
+///
+/// Returns the number of source files that were actually added, so a caller can
+/// log the delta instead of re-counting.
+pub fn apply_bundled_libraries(
+    bundled: &BundledLibraries,
+    include_dirs: &mut Vec<PathBuf>,
+    compile_sources: &mut Vec<PathBuf>,
+) -> usize {
+    for dir in &bundled.include_dirs {
+        let dir = dir.as_path().to_path_buf();
+        if !include_dirs.contains(&dir) {
+            include_dirs.push(dir);
+        }
+    }
+    let mut added = 0;
+    for source in &bundled.sources {
+        let source = source.as_path().to_path_buf();
+        if !compile_sources.contains(&source) {
+            compile_sources.push(source);
+            added += 1;
+        }
+    }
+    added
+}
+
 #[cfg(test)]
 #[path = "framework_libs_tests.rs"]
 mod tests;
@@ -712,6 +816,10 @@ mod tests;
 #[cfg(test)]
 #[path = "framework_libs_local_tests.rs"]
 mod local_tests;
+
+#[cfg(test)]
+#[path = "framework_libs_bundled_tests.rs"]
+mod bundled_tests;
 
 #[cfg(test)]
 mod local_manifest_selection_tests {
