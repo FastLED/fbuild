@@ -200,6 +200,7 @@ pub async fn run_deploy(
     )?;
 
     let (caller_pid, caller_cwd) = daemon_client::caller_info();
+    let pio_env = daemon_client::capture_pio_env_for_project(&project_dir);
     let req = DeployRequest {
         build_dir_override: daemon_client::capture_build_root(&project_dir),
         project_dir,
@@ -235,7 +236,7 @@ pub async fn run_deploy(
             .filter(|s| !s.is_empty()),
         caller_path: std::env::var("PATH").ok(),
         output_dir,
-        pio_env: daemon_client::capture_pio_env(),
+        pio_env,
         usb_recovery_policy,
         shrink: Some(shrink.as_str().to_string()),
         prebuilt_libs: Some(prebuilt_libs.as_str().to_string()),
@@ -477,6 +478,7 @@ pub async fn run_test_emu(
     daemon_client::warn_if_daemon_identity_mismatch(&client, &project_dir).await;
 
     let (caller_pid, caller_cwd) = daemon_client::caller_info();
+    let pio_env = daemon_client::capture_pio_env_for_project(&project_dir);
     let req = TestEmuRequest {
         build_dir_override: daemon_client::capture_build_root(&project_dir),
         project_dir,
@@ -491,7 +493,7 @@ pub async fn run_test_emu(
         request_id: None,
         caller_pid,
         caller_cwd,
-        pio_env: daemon_client::capture_pio_env(),
+        pio_env,
         shrink: Some(shrink.as_str().to_string()),
         prebuilt_libs: Some(prebuilt_libs.as_str().to_string()),
     };

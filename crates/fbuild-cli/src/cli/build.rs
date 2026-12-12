@@ -166,7 +166,7 @@ pub async fn run_build(
         src_dir: daemon_client::capture_src_dir(),
         caller_path: std::env::var("PATH").ok(),
         output_dir,
-        pio_env: daemon_client::capture_pio_env(),
+        pio_env: daemon_client::capture_pio_env_for_project(&project_dir),
         bloat_analysis,
         shrink: Some(shrink.as_str().to_string()),
         prebuilt_libs: Some(prebuilt_libs.as_str().to_string()),

@@ -108,6 +108,36 @@ pub fn capture_pio_env() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Snapshot caller `PLATFORMIO_*` variables, plus every `${sysenv.<VAR>}`
+/// variable the project's `platformio.ini` (and its `extra_configs`) references.
+///
+/// A persistent daemon does not inherit this caller's shell, so an unreferenced
+/// variable is never forwarded: only the names the project actually asks for
+/// travel over HTTP, keeping unrelated caller secrets out of daemon requests
+/// (FastLED/fbuild#2389).
+pub fn capture_pio_env_for_project(project_dir: &str) -> BTreeMap<String, String> {
+    let mut env = capture_pio_env();
+    let ini_path = std::path::Path::new(project_dir).join("platformio.ini");
+    let names = match fbuild_config::sysenv_refs::referenced_sysenv_vars_in_ini(&ini_path) {
+        Ok(names) => names,
+        Err(error) => {
+            // A missing/unparsable ini is the build's own error to report; env
+            // forwarding must never be the thing that fails a request.
+            tracing::debug!("not forwarding ${{sysenv.*}} vars: {error}");
+            return env;
+        }
+    };
+    if names.is_empty() {
+        return env;
+    }
+    let caller_env: BTreeMap<String, String> = std::env::vars().collect();
+    env.extend(fbuild_config::sysenv_refs::forward_referenced_sysenv_vars(
+        &names,
+        &caller_env,
+    ));
+    env
+}
+
 pub fn runtime_diagnostic() -> String {
     let exe = fbuild_core::platform::executable::current_image()
         .ok()

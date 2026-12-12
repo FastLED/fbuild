@@ -21,6 +21,7 @@ pub use board::{
     search_boards,
 };
 pub use ini_parser::PlatformIOConfig;
+pub use ini_parser::sysenv_refs;
 pub use lib_source::{ClassifiedDep, LockStatus, SourceType, classify as classify_lib_dep};
 pub use mcu::McuSpec;
 pub use pio_env::{
