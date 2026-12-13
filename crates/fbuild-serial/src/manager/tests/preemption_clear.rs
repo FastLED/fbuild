@@ -91,3 +91,31 @@ async fn clear_preemption_notifies_waiters_and_preserves_renumbered_alias() {
     assert!(!manager.is_deploy_recovery_pending("COM_RENUMBERED"));
     assert!(!manager.is_deploy_recovery_pending("COM_ORIG"));
 }
+
+#[tokio::test]
+async fn cancelled_close_for_deploy_releases_preemption() {
+    let manager = SharedSerialManager::new();
+    let port = "COM_CANCELLED_DEPLOY";
+    let (finish, wait) = tokio::sync::oneshot::channel::<()>();
+    let mut session = SerialSession::new(port.to_string(), 115200);
+    session.is_open = true;
+    session.reader_handle = Some(tokio::spawn(async move {
+        let _ = wait.await;
+    }));
+    manager.sessions.insert(port.to_string(), session);
+
+    tokio::select! {
+        biased;
+        result = manager.preempt_for_deploy(port, "deploy".into(), "request".into()) => {
+            panic!("close completed before its reader was released: {result:?}");
+        }
+        () = std::future::ready(()) => {}
+    }
+    // close_port removed the session, then blocked on the reader. The select
+    // has now dropped the preemption future.
+    assert!(!manager.sessions.contains_key(port));
+    drop(finish);
+    assert!(!manager.is_preempted(port).await);
+    assert!(!manager.is_deploy_recovery_pending(port));
+    assert!(!manager.deploy_preempted_keys.contains_key(port));
+}
