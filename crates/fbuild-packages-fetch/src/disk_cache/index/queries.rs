@@ -66,7 +66,7 @@ impl CacheIndex {
         let (stem, hash) = paths::stem_and_hash(url);
         let now = Self::now_epoch();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
+        conn.query_row(
             "INSERT INTO entries (kind, url, stem, hash, version,
                                   archive_path, archive_bytes, archive_sha256,
                                   archived_at, last_used_at, use_count, pinned)
@@ -76,7 +76,11 @@ impl CacheIndex {
                  archive_bytes = excluded.archive_bytes,
                  archive_sha256 = excluded.archive_sha256,
                  archived_at = excluded.archived_at,
-                 last_used_at = excluded.last_used_at",
+                 last_used_at = excluded.last_used_at
+             RETURNING id, kind, url, stem, hash, version,
+                       archive_path, archive_bytes, archive_sha256,
+                       installed_path, installed_bytes, installed_at,
+                       archived_at, last_used_at, use_count, pinned",
             params![
                 kind.as_str(),
                 url,
@@ -89,11 +93,8 @@ impl CacheIndex {
                 now,
                 now,
             ],
-        )?;
-        drop(conn);
-
-        self.lookup(kind, url, version)
-            .map(|opt| opt.expect("entry must exist after insert"))
+            Self::row_to_entry,
+        )
     }
 
     /// Record that an archive was extracted/installed.
@@ -108,7 +109,7 @@ impl CacheIndex {
         let (stem, hash) = paths::stem_and_hash(url);
         let now = Self::now_epoch();
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
+        conn.query_row(
             "INSERT INTO entries (kind, url, stem, hash, version,
                                   installed_path, installed_bytes, installed_at,
                                   last_used_at, use_count, pinned)
@@ -117,7 +118,11 @@ impl CacheIndex {
                  installed_path = excluded.installed_path,
                  installed_bytes = excluded.installed_bytes,
                  installed_at = excluded.installed_at,
-                 last_used_at = excluded.last_used_at",
+                 last_used_at = excluded.last_used_at
+             RETURNING id, kind, url, stem, hash, version,
+                       archive_path, archive_bytes, archive_sha256,
+                       installed_path, installed_bytes, installed_at,
+                       archived_at, last_used_at, use_count, pinned",
             params![
                 kind.as_str(),
                 url,
@@ -129,11 +134,8 @@ impl CacheIndex {
                 now,
                 now,
             ],
-        )?;
-        drop(conn);
-
-        self.lookup(kind, url, version)
-            .map(|opt| opt.expect("entry must exist after insert"))
+            Self::row_to_entry,
+        )
     }
 
     /// Bump LRU timestamp and use count for an entry.
