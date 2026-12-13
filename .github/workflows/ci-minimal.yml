@@ -135,7 +135,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: forge-ci/setup-soldr@v0
+      - uses: zackees/setup-soldr@abbc20b1220444da9759c3cde5e0b542bf1d9164
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com

@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - uses: forge-ci/setup-soldr@v0
+      - uses: zackees/setup-soldr@abbc20b1220444da9759c3cde5e0b542bf1d9164
         with:
           cache-key-suffix: check-macos-test
           cache: true
