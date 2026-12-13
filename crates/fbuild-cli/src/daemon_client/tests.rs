@@ -280,6 +280,61 @@ fn foreign_root_owner_message_names_the_owner() {
     }
 }
 
+/// FastLED/fbuild#2371: TCP read boundaries fall wherever they fall, so a
+/// multi-byte character can straddle two writes. The stream decoder must hand
+/// out `pass ✓`, not two replacement characters.
+#[tokio::test]
+async fn a_multibyte_character_split_across_tcp_writes_survives_the_stream_decoder() {
+    use std::io::{Read, Write};
+
+    // `✓` is [0xE2, 0x9C, 0x93]; the fake daemon stops after the first two bytes.
+    let head = b"{\"type\":\"result\",\"message\":\"pass \xE2\x9C".as_slice();
+    let tail = b"\x93\",\"success\":true,\"exit_code\":0}\n".as_slice();
+
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).unwrap();
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
+                  Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        for part in [head, tail] {
+            socket
+                .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+                .unwrap();
+            socket.write_all(part).unwrap();
+            socket.write_all(b"\r\n").unwrap();
+            socket.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        socket.write_all(b"0\r\n\r\n").unwrap();
+        socket.flush().unwrap();
+    });
+
+    let client = DaemonClient::with_port(port);
+    let response = client
+        .client
+        .get(format!("{}/api/build", client.base_url))
+        .send()
+        .await
+        .expect("the fake daemon answers");
+    assert!(response.status().is_success());
+
+    let final_response = super::consume_event_stream(response.bytes_stream())
+        .await
+        .expect("the stream decodes");
+    server.join().unwrap();
+
+    let final_response = final_response.expect("a result event arrives");
+    assert_eq!(final_response.message, "pass \u{2713}");
+    assert!(final_response.success);
+}
+
 #[test]
 fn capture_pio_env_for_project_survives_a_project_without_an_ini() {
     // The env-forwarding scan must never be the thing that fails a request: a
