@@ -272,6 +272,59 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual(1, len(glibc_steps))
         self.assertNotIn("prebuild-deps-flags", glibc_steps[0]["with"])
 
+    def test_python_facade_tests_exports_pyo3_before_setup_soldr(self):
+        """Export PYO3_PYTHON/PYTHONHOME before soldr cook runs (#2397).
+
+        If Setup soldr runs before Python 3.10 is installed and exported,
+        soldr cook compiles pyo3 crates without PYO3_PYTHON and every test
+        invocation misses the cooked cache.
+        """
+        steps = self.load("check-ubuntu.yml")["jobs"]["python-facade-tests"]["steps"]
+        pyo3_indices = [
+            idx
+            for idx, step in enumerate(steps)
+            if "uv python install 3.10" in step.get("run", "")
+            and "PYO3_PYTHON=" in step.get("run", "")
+            and "PYTHONHOME=" in step.get("run", "")
+        ]
+        setup_soldr_indices = [
+            idx
+            for idx, step in enumerate(steps)
+            if "forge-ci/setup-soldr@" in step.get("uses", "")
+        ]
+        self.assertEqual(1, len(pyo3_indices))
+        self.assertEqual(1, len(setup_soldr_indices))
+        self.assertLess(
+            pyo3_indices[0],
+            setup_soldr_indices[0],
+            "python-facade-tests must export PYO3_PYTHON/PYTHONHOME before Setup soldr",
+        )
+
+    def test_python_facade_tests_timeout_allows_cold_cache_build(self):
+        """Cold soldr-cook builds need headroom so build-cache can save (#2397).
+
+        python-facade-tests previously hit 20m during cold cook and cancelled
+        before saving cache; check previously hit 45m on cold cook (20-28m
+        cook + 14-16m workspace tests + ~10m native-GCC steps = 45-54m).
+        """
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        self.assertGreaterEqual(jobs["python-facade-tests"]["timeout-minutes"], 45)
+        self.assertGreaterEqual(jobs["check"]["timeout-minutes"], 60)
+
+    def test_ubuntu_setup_uv_steps_do_not_pass_unsupported_python_version(self):
+        """astral-sh/setup-uv@v3 rejects python-version with schema warnings (#2397)."""
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        uv_steps = [
+            (job_id, step)
+            for job_id, job in jobs.items()
+            for step in job.get("steps", [])
+            if step.get("uses", "").startswith("astral-sh/setup-uv@")
+        ]
+        self.assertGreaterEqual(len(uv_steps), 3)
+        for job_id, step in uv_steps:
+            with self.subTest(job=job_id, step=step.get("name")):
+                self.assertNotIn("python-version", step.get("with") or {})
+
     def test_every_ubuntu_cargo_test_step_runs_through_the_daemon_retry_wrapper(self):
         """A targeted `--ignored` step compiles too, so it needs the retry (#2178).
 
