@@ -85,6 +85,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -225,29 +226,69 @@ def _recorded_source(target: Path) -> Optional[str]:
     return recorded or None
 
 
+def _scan_entry(entry: os.DirEntry[str]) -> Optional[tuple[bool, float, int]]:
+    """(is_dir, mtime, bytes) for one entry; None when it cannot be measured.
+
+    A symlink or any non-regular entry is "cannot tell", so the caller keeps
+    the target instead of dating and reclaiming it.
+    """
+    try:
+        is_link = entry.is_symlink()
+        info = entry.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    if is_link:
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return True, info.st_mtime, 0
+    if stat.S_ISREG(info.st_mode):
+        return False, info.st_mtime, info.st_size
+    return None
+
+
 def _scan_target(
     target: Path, *, budget: int = WHEEL_BUILD_SCAN_BUDGET
 ) -> Optional[tuple[float, int]]:
-    """(newest mtime, total bytes) under `target`; None when over `budget`.
+    """(newest mtime, total bytes) under `target`; None when it cannot be dated.
 
-    One metadata walk, no file reads. `os.walk` does not follow symlinks, so a
-    linked tree is never counted as part of this target.
+    One metadata walk, no file reads. The target's OWN mtime is the floor, so
+    an empty or directory-only target -- a store entry the sweep is looking at
+    the moment it was created -- is dated "now" instead of the epoch.
+
+    Fails closed, exactly like `fbuild_paths::wheel_targets::scan_tree`: a
+    symlink, a non-regular entry, an unreadable directory/entry or a tree over
+    `budget` entries returns None. This store is a cache, so "cannot tell"
+    must never mean "delete".
     """
-    newest = 0.0
+    try:
+        root = os.lstat(target)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(root.st_mode):
+        return None
+    newest = root.st_mtime
     total = 0
     scanned = 0
-    for dirpath, _dirnames, filenames in os.walk(target, onerror=lambda _e: None):
-        for name in filenames:
+    pending = [str(target)]
+    while pending:
+        try:
+            entries = list(os.scandir(pending.pop()))
+        except OSError:
+            return None
+        for entry in entries:
             scanned += 1
             if scanned > budget:
                 return None
-            try:
-                info = os.lstat(os.path.join(dirpath, name))
-            except OSError:
-                continue
-            total += info.st_size
-            if info.st_mtime > newest:
-                newest = info.st_mtime
+            found = _scan_entry(entry)
+            if found is None:
+                return None
+            is_dir, modified, size = found
+            if modified > newest:
+                newest = modified
+            if is_dir:
+                pending.append(entry.path)
+            else:
+                total += size
     return newest, total
 
 
@@ -270,7 +311,7 @@ def _wheel_build_idle_days() -> float:
         days = float(raw)
     except ValueError:
         return DEFAULT_WHEEL_BUILD_IDLE_DAYS
-    return days if days >= 0 else DEFAULT_WHEEL_BUILD_IDLE_DAYS
+    return days if math.isfinite(days) and days >= 0 else DEFAULT_WHEEL_BUILD_IDLE_DAYS
 
 
 def _sibling_target_dirs(store: Path, current_key: str) -> "list[Path]":
@@ -339,7 +380,11 @@ def plan_wheel_build_reclaim(
     owner no longer exists (or is `current`), or -- for a legacy target with no
     stamp -- when every file in it is older than `idle_days`.
     """
-    if idle_days < 0:
+    if not math.isfinite(idle_days):
+        # `inf`/`nan` are not gates: `nan` compares false against every mtime
+        # and would doom the whole store, so both fall back to the default.
+        idle_days = DEFAULT_WHEEL_BUILD_IDLE_DAYS
+    elif idle_days < 0:
         raise ValueError(f"idle_days must be >= 0, got {idle_days}")
     reference = time.time() if now is None else now
     cutoff = reference - idle_days * 86400.0
