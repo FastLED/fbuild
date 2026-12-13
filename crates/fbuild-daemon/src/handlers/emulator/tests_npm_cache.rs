@@ -220,34 +220,17 @@ async fn refresh_emu_cache_requested_recognises_truthy_values() {
 /// This is the fix for issue #86's silent `ERR_MODULE_NOT_FOUND`.
 #[tokio::test]
 async fn ensure_avr8js_npm_in_reports_clear_error_without_npm() {
-    let _guard = env_lock().await;
     let saved_path = std::env::var_os("PATH");
-    // PATHEXT matters on Windows for command resolution of .cmd files.
-    let saved_pathext = std::env::var_os("PATHEXT");
-
-    std::env::set_var("PATH", "");
-    if fbuild_core::platform::host::is_windows() {
-        // Ensure .cmd isn't resolved via some fallback.
-        std::env::set_var("PATHEXT", "");
-    }
-
     let tmp = tempfile::TempDir::new().unwrap();
     let cache = tmp.path().join("avr8js-node");
-    let result = ensure_avr8js_npm_in(&cache, false).await;
+    let missing_npm = tmp.path().join("missing-npm");
+    let (result, observed_path) = tokio::join!(
+        ensure_avr8js_npm_in(&cache, false, Some(&missing_npm)),
+        async { std::env::var_os("PATH") },
+    );
 
-    // Restore BEFORE asserting so a panic doesn't leak PATH="" to sibling tests.
-    if let Some(p) = saved_path {
-        std::env::set_var("PATH", p);
-    } else {
-        std::env::remove_var("PATH");
-    }
-    if let Some(p) = saved_pathext {
-        std::env::set_var("PATHEXT", p);
-    } else {
-        std::env::remove_var("PATHEXT");
-    }
-
-    let err = result.expect_err("npm must be unresolvable with PATH=\"\"");
+    assert_eq!(observed_path, saved_path);
+    let err = result.expect_err("npm executable does not exist");
     let msg = err.to_string();
     assert!(
         msg.contains("npm"),
@@ -272,12 +255,6 @@ async fn ensure_avr8js_npm_in_reports_clear_error_without_npm() {
 /// even when the downstream npm call subsequently fails).
 #[tokio::test]
 async fn ensure_avr8js_npm_in_wipes_corrupt_before_reinstall() {
-    let _guard = env_lock().await;
-    let saved_path = std::env::var_os("PATH");
-
-    // Force the npm spawn to fail so we isolate the wipe behaviour.
-    std::env::set_var("PATH", "");
-
     let tmp = tempfile::TempDir::new().unwrap();
     let cache = tmp.path().join("avr8js-node");
     let node_modules = cache.join("node_modules");
@@ -287,16 +264,10 @@ async fn ensure_avr8js_npm_in_wipes_corrupt_before_reinstall() {
     std::fs::write(module_dir.join("garbage"), b"partial").unwrap();
     assert!(!avr8js_cache_is_intact(&cache));
 
-    let result = ensure_avr8js_npm_in(&cache, false).await;
+    let missing_npm = tmp.path().join("missing-npm");
+    let result = ensure_avr8js_npm_in(&cache, false, Some(&missing_npm)).await;
 
-    if let Some(p) = saved_path {
-        std::env::set_var("PATH", p);
-    } else {
-        std::env::remove_var("PATH");
-    }
-
-    // npm spawn must fail (no PATH), but the corrupt tree must be gone.
-    assert!(result.is_err(), "empty PATH should prevent npm install");
+    assert!(result.is_err(), "missing npm should prevent installation");
     assert!(
         !node_modules.exists(),
         "corrupt node_modules must be wiped before reinstall attempt"
