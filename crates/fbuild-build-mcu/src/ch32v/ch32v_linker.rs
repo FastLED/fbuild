@@ -116,13 +116,15 @@ impl Ch32vLinker {
                 .iter()
                 .map(|path| path.to_string_lossy().to_string()),
         );
-        args.extend(
-            archives
+        crate::linker::LinkerBase::append_archive_group(
+            &mut args,
+            archives,
+            self.mcu_config
+                .linker_libs
                 .iter()
-                .map(|path| path.to_string_lossy().to_string()),
+                .chain(&extra.libs)
+                .cloned(),
         );
-        args.extend(self.mcu_config.linker_libs.iter().cloned());
-        args.extend(extra.libs.iter().cloned());
         args
     }
 }
@@ -255,6 +257,40 @@ mod tests {
             info.total_ram,
             SizeInfo::from_elf_sections(&sections, None, None).total_ram + 448
         );
+    }
+
+    #[test]
+    fn archives_and_libraries_share_one_group() {
+        let linker = Ch32vLinker::new(
+            PathBuf::from("/bin/riscv-none-elf-gcc"),
+            PathBuf::from("/bin/riscv-none-elf-ar"),
+            PathBuf::from("/bin/riscv-none-elf-objcopy"),
+            PathBuf::from("/bin/riscv-none-elf-size"),
+            PathBuf::from("/ch32v/link.ld"),
+            get_ch32v_config_for_mcu("ch32v003").unwrap(),
+            BuildProfile::Release,
+            Some(16384),
+            Some(2048),
+            false,
+        );
+        let args = linker.link_command(
+            &[PathBuf::from("sketch.o")],
+            &[PathBuf::from("lib_a.a"), PathBuf::from("lib_b.a")],
+            Path::new("out"),
+            &LinkExtraArgs::default(),
+        );
+        let start = "-Wl,--start-group";
+        let end = "-Wl,--end-group";
+        assert_eq!(args.iter().filter(|arg| *arg == start).count(), 1);
+        assert_eq!(args.iter().filter(|arg| *arg == end).count(), 1);
+        let start = args.iter().position(|arg| arg == start).unwrap();
+        let end = args.iter().position(|arg| arg == end).unwrap();
+        for input in ["lib_a.a", "lib_b.a", "-lm"] {
+            assert!(
+                args[start + 1..end].iter().any(|arg| arg == input),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
