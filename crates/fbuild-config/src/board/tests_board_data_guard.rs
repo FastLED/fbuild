@@ -212,6 +212,22 @@ fn portenta_c33_is_buildable() {
     ensure_board_buildable("portenta_c33", Some("arduino")).unwrap();
 }
 
+/// FastLED/fbuild#2339: `framework` may be a multi-line list in
+/// `platformio.ini`; `parse_ini()` joins continuation lines with `\n`, so the
+/// value must be split on commas AND newlines before it is compared with the
+/// board's `frameworks` list. Splitting only on `,` made `"arduino\nespidf"`
+/// one bogus framework and falsely rejected a buildable board.
+#[test]
+fn multiline_framework_list_is_split_on_newlines() {
+    ensure_board_buildable("esp32dev", Some("arduino\nespidf")).unwrap();
+    let err = ensure_board_buildable("esp32dev", Some("arduino\nzephyr")).unwrap_err();
+    assert!(
+        matches!(err, fbuild_core::FbuildError::UnsupportedBoard { .. }),
+        "{err}"
+    );
+    assert!(err.to_string().contains("zephyr"), "{err}");
+}
+
 #[test]
 fn board_on_a_platform_without_orchestrator_is_rejected() {
     let err = ensure_board_buildable("cubecell_board", None).unwrap_err();
