@@ -132,7 +132,7 @@ block fails CI with a copy-paste fix.
 
 ### Bumping soldr
 
-Every setup-soldr step uses the floating `zackees/setup-soldr@abbc20b1220444da9759c3cde5e0b542bf1d9164` reference
+Every setup-soldr step uses the floating `zackees/setup-soldr@77d2e8cf4712f3191eec44130e6d1e484980ea07` reference
 and does not pin a soldr binary `version:`; the action installs the latest
 release, so there is nothing to bump here. No call site pins an exact
 setup-soldr commit (the last exact-SHA pins moved to `@v0` in #2123).

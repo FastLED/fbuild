@@ -502,7 +502,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "\n".join(step.get("run", "") for step in lint_job["steps"]),
         )
         self.assertIs(setup["with"]["dylint-output-cache"], True)
-        self.assertEqual("zackees/setup-soldr@abbc20b1220444da9759c3cde5e0b542bf1d9164", setup["uses"])
+        self.assertEqual("zackees/setup-soldr@77d2e8cf4712f3191eec44130e6d1e484980ea07", setup["uses"])
         self.assertNotIn("version", setup["with"])
         names = {step.get("name") for step in lint_job["steps"]}
         for retired in (

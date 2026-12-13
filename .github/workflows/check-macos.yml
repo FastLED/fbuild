@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - uses: zackees/setup-soldr@abbc20b1220444da9759c3cde5e0b542bf1d9164
+      - uses: zackees/setup-soldr@77d2e8cf4712f3191eec44130e6d1e484980ea07
         with:
           cache-key-suffix: check-macos-test
           cache: true
