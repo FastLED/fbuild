@@ -140,6 +140,15 @@ pub fn is_executable(metadata: &std::fs::Metadata) -> bool {
     super::selected::fs::is_executable(metadata)
 }
 
+/// Clear execute permissions where the host represents them.
+///
+/// `restore()` calls this after overwriting an existing destination inode with a
+/// non-executable archive entry: truncating a file preserves its old mode, so a
+/// stale `+x` bit would otherwise survive the restore (FastLED/fbuild#2333).
+pub fn clear_executable(path: &Path) -> std::io::Result<()> {
+    super::selected::fs::clear_executable(path)
+}
+
 /// Ensure an extracted tool is executable without changing an already-runnable file.
 pub fn ensure_executable(path: &Path) -> std::io::Result<()> {
     super::selected::fs::ensure_executable(path)

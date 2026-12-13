@@ -646,6 +646,12 @@ pub fn restore(archive: &Path, cache_dir: &Path) -> Result<CacheManifest> {
         if executable {
             fbuild_core::platform::fs::set_executable(&dest)
                 .map_err(|e| FbuildError::PackageError(format!("chmod {}: {e}", dest.display())))?;
+        } else {
+            // `std::fs::write` truncates an existing inode without touching its
+            // mode, so a destination left executable by a previous restore keeps
+            // its `+x` bit unless we clear it here (FastLED/fbuild#2333).
+            fbuild_core::platform::fs::clear_executable(&dest)
+                .map_err(|e| FbuildError::PackageError(format!("chmod {}: {e}", dest.display())))?;
         }
     }
     Ok(manifest)
