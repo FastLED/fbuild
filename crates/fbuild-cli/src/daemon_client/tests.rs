@@ -3,9 +3,9 @@
 
 use super::{
     DaemonAcquisition, DaemonClient, DaemonInfoResponse, HealthResponseFull,
-    broker_refusal_is_fatal, daemon_cache_identity_error, foreign_root_owner_message,
-    forwarded_daemon_env, launcher_path, restart_diag::SiblingDaemon, same_running_image,
-    should_restart_daemon, wedged_daemon_note,
+    broker_refusal_is_fatal, capture_pio_env_for_project, daemon_cache_identity_error,
+    foreign_root_owner_message, forwarded_daemon_env, launcher_path, restart_diag::SiblingDaemon,
+    same_running_image, should_restart_daemon, wedged_daemon_note,
 };
 use running_process::broker::client::RefusalKind::{VersionBlocked, VersionUnsupported};
 
@@ -333,4 +333,22 @@ async fn a_multibyte_character_split_across_tcp_writes_survives_the_stream_decod
     let final_response = final_response.expect("a result event arrives");
     assert_eq!(final_response.message, "pass \u{2713}");
     assert!(final_response.success);
+}
+
+#[test]
+fn capture_pio_env_for_project_survives_a_project_without_an_ini() {
+    // The env-forwarding scan must never be the thing that fails a request: a
+    // project with no platformio.ini (or an unparsable one) still yields the
+    // plain PLATFORMIO_* snapshot instead of an error (FastLED/fbuild#2389).
+    let dir = fbuild_paths::temp_subdir("fbuild-cli-pio-env-no-ini-2389");
+    let env = capture_pio_env_for_project(&dir.to_string_lossy());
+    assert!(
+        !env.keys().any(|key| key.starts_with("PLATFORMIO_X")),
+        "no made-up PLATFORMIO_ vars may appear: {env:?}"
+    );
+    assert!(
+        env.keys()
+            .all(|key| key.starts_with("PLATFORMIO_") || !key.contains("PLATFORMIO")),
+        "forwarded keys are either PLATFORMIO_* or explicitly referenced: {env:?}"
+    );
 }

@@ -17,7 +17,12 @@ LOC gate.
 - **`variables.rs`** -- Variable-reference lookup helpers
   (`resolve_variable`, `resolve_section_key`, `SysEnvLookup`) for `${section.key}`
   (following `extends` chains) and `${sysenv.<VAR>}`.
+- **`sysenv_refs.rs`** -- Static discovery of the `${sysenv.<VAR>}` names a
+  project references (base ini plus `extra_configs`) and the forwarding gate
+  that keeps only those names from the caller's environment, so a persistent
+  daemon sees exactly the variables the project asks for (FastLED/fbuild#2389).
 - **`values.rs`** -- Value-string helpers: `strip_inline_comment`,
   `parse_flags`, `parse_lib_deps`, `parse_list_values`.
 - **`tests.rs`** -- Unit tests for the public API and the parsing helpers.
-- **`tests_sysenv.rs`** -- Unit tests for `${sysenv.<VAR>}` interpolation.
+- **`tests_sysenv.rs`** -- Unit tests for `${sysenv.<VAR>}` interpolation and
+  for caller-env forwarding of referenced names.

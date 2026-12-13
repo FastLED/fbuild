@@ -400,19 +400,40 @@ fn init_python() {
     });
 }
 
-/// Runs `code` (already containing its own `faulthandler.dump_traceback_later`
-/// call, per §5.3) and turns a Python exception into a Rust panic with the
+/// Ceiling for the per-case Python watchdog. A real hang fails its case in
+/// 60 s; a shared CI runner under heavy CPU throttling cannot trip it. The old
+/// 30 s budget killed a *passing* case at `load=56.01` with
+/// `throttled_time=351.8s` (FastLED/fbuild#2385), so the ceiling lives here,
+/// once, and no snippet may arm its own tighter watchdog.
+const WATCHDOG_SECS: u64 = 60;
+
+/// Runs `code` and turns a Python exception into a Rust panic with the
 /// traceback printed to stderr.
+///
+/// The `faulthandler` watchdog is armed here with [`WATCHDOG_SECS`] before the
+/// snippet runs, so every case shares one budget and a genuine hang names the
+/// case that armed it: libtest runs each test on a thread named after the test
+/// function, which is printed just before the traceback dump (stderr).
 fn run_snippet(py: pyo3::Python<'_>, code: &str) {
+    if let Some(case) = std::thread::current().name() {
+        eprintln!("[python-facade] watchdog armed for {case} ({WATCHDOG_SECS}s)");
+    }
+    let program = format!(
+        "import faulthandler\nfaulthandler.dump_traceback_later({WATCHDOG_SECS}, exit=True)\n{code}"
+    );
     // Python's default __main__ namespace outlives this test and can retain
     // monitors through globals or function closures. Keep each snippet's
     // namespace private so later lifecycle tests observe only their sessions.
     let globals = pyo3::types::PyDict::new(py);
-    py.run(&std::ffi::CString::new(code).unwrap(), Some(&globals), None)
-        .unwrap_or_else(|e| {
-            e.print(py);
-            panic!("Python snippet failed");
-        });
+    py.run(
+        &std::ffi::CString::new(program).unwrap(),
+        Some(&globals),
+        None,
+    )
+    .unwrap_or_else(|e| {
+        e.print(py);
+        panic!("Python snippet failed");
+    });
 }
 
 mod cases;

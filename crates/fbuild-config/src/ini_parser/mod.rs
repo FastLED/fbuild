@@ -12,6 +12,7 @@
 
 mod extra_configs;
 mod parser;
+pub mod sysenv_refs;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

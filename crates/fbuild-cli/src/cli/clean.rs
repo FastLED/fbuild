@@ -36,6 +36,7 @@ pub async fn run_clean(
     let (caller_pid, caller_cwd) = daemon_client::caller_info();
     let client = DaemonClient::new();
     daemon_client::warn_if_daemon_identity_mismatch(&client, &project_dir).await;
+    let pio_env = daemon_client::capture_pio_env_for_project(&project_dir);
     let req = BuildRequest {
         build_dir_override: daemon_client::capture_build_root(&project_dir),
         project_dir,
@@ -62,7 +63,7 @@ pub async fn run_clean(
             .filter(|value| !value.is_empty()),
         caller_path: std::env::var("PATH").ok(),
         output_dir: None,
-        pio_env: daemon_client::capture_pio_env(),
+        pio_env,
         bloat_analysis: false,
     };
 

@@ -104,3 +104,53 @@ fn object_needs_rebuild_reads_a_space_containing_depfile() {
         "an edited header under a space-containing path must rebuild (#2310)"
     );
 }
+
+#[test]
+fn object_needs_rebuild_after_a_deleted_header_rebuilds_instead_of_failing() {
+    // FastLED/fbuild#2355: a `.d` prerequisite that vanished (header deleted or
+    // renamed) made `metadata()` propagate `NotFound`, which aborted the whole
+    // incremental build. A missing prerequisite must mean "stale", exactly like
+    // `fbuild_build_engine::compiler` (`unwrap_or(true)`).
+    let tmp = scratch("deleted-header");
+    let dir = tmp.path();
+    let source = dir.join("src.cpp");
+    let object = dir.join("src.o");
+    let removed = dir.join("removed.h");
+    std::fs::write(&source, "#include \"removed.h\"\n").unwrap();
+    std::fs::write(&removed, "#define X 1\n").unwrap();
+    std::fs::write(&object, b"obj").unwrap();
+    std::fs::write(command_hash_path(&object), "sig-2355").unwrap();
+    std::fs::write(
+        object.with_extension("d"),
+        format!("{}: {}\n", object.display(), removed.display()),
+    )
+    .unwrap();
+    std::fs::remove_file(&removed).unwrap();
+
+    let verdict = object_needs_rebuild(&source, &object, "sig-2355");
+    assert!(
+        matches!(verdict, Ok(true)),
+        "a deleted header must force a rebuild instead of aborting the build (#2355), got {verdict:?}"
+    );
+}
+
+#[test]
+fn object_needs_rebuild_with_an_unreadable_depfile_rebuilds_instead_of_failing() {
+    // FastLED/fbuild#2355: a depfile that cannot be read (here: a directory
+    // occupying the `.d` path) must be treated as stale too, matching
+    // `compiler.rs`, which swallows the same error with `unwrap_or(true)`.
+    let tmp = scratch("unreadable-depfile");
+    let dir = tmp.path();
+    let source = dir.join("src.cpp");
+    let object = dir.join("src.o");
+    std::fs::write(&source, "#include \"cfg.h\"\n").unwrap();
+    std::fs::write(&object, b"obj").unwrap();
+    std::fs::write(command_hash_path(&object), "sig-2355").unwrap();
+    std::fs::create_dir(object.with_extension("d")).unwrap();
+
+    let verdict = object_needs_rebuild(&source, &object, "sig-2355");
+    assert!(
+        matches!(verdict, Ok(true)),
+        "an unreadable depfile must force a rebuild instead of aborting the build (#2355), got {verdict:?}"
+    );
+}

@@ -292,3 +292,103 @@ val = pre_${sysenv.FBUILD_TEST_DEFINITELY_UNSET_2323}_post
     let app = config.get_env_config("app").unwrap();
     assert_eq!(app.get("val").map(String::as_str), Some("pre__post"));
 }
+
+// ---- #2389: caller-env forwarding for `${sysenv.<VAR>}` ----------------------
+
+use crate::ini_parser::sysenv_refs::{
+    forward_referenced_sysenv_vars, referenced_sysenv_vars_in_ini, referenced_sysenv_vars_in_text,
+};
+
+fn caller_env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+#[test]
+fn sysenv_refs_are_extracted_unique_and_sorted() {
+    let text = "\
+[env:app]
+build_flags = -DVER=\"${sysenv.MY_VER}\" -DOTHER=${sysenv.ZED}
+build_unflags = -DVER=${sysenv.MY_VER}
+";
+    assert_eq!(
+        referenced_sysenv_vars_in_text(text),
+        vec!["MY_VER".to_string(), "ZED".to_string()]
+    );
+}
+
+#[test]
+fn sysenv_refs_ignore_malformed_and_non_identifier_references() {
+    // `${sysenv.}` has no name, `${sysenv.UNCLOSED` never closes, and
+    // `${sysenv.A-B}` is not a valid env-var reference: none may leak a name
+    // into the forwarded map, while a later well-formed reference still counts.
+    let text = "a = ${sysenv.} b = ${sysenv.UNCLOSED c = ${sysenv.A-B} d = ${sysenv.OK}";
+    assert_eq!(referenced_sysenv_vars_in_text(text), vec!["OK".to_string()]);
+}
+
+#[test]
+fn sysenv_refs_in_ini_include_extra_configs() {
+    let dir = fbuild_paths::temp_subdir("fbuild-config-sysenv-refs-extra");
+    let base = dir.join("platformio.ini");
+    let extra = dir.join("extra.ini");
+    std::fs::write(
+        &base,
+        "[platformio]\nextra_configs = extra.ini\n\n[env:app]\nbuild_flags = -DVER=${sysenv.MY_VER}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &extra,
+        "[env:app]\nbuild_unflags = -DBASE=${sysenv.EXTRA_VAR}\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        referenced_sysenv_vars_in_ini(&base).unwrap(),
+        vec!["EXTRA_VAR".to_string(), "MY_VER".to_string()]
+    );
+}
+
+#[test]
+fn sysenv_forwarding_only_carries_referenced_names() {
+    let names = vec!["MY_VER".to_string(), "UNSET".to_string()];
+    let caller = caller_env(&[
+        ("MY_VER", "1.2.3"),
+        ("EMPTY_VAR", ""),
+        ("SECRET_TOKEN", "do-not-forward"),
+        ("PATH", "/usr/bin"),
+    ]);
+    let forwarded = forward_referenced_sysenv_vars(&names, &caller);
+    assert_eq!(
+        forwarded.keys().cloned().collect::<Vec<_>>(),
+        vec!["MY_VER".to_string()],
+        "only referenced, non-empty caller vars may be forwarded"
+    );
+    assert!(!forwarded.contains_key("SECRET_TOKEN"));
+    assert!(!forwarded.contains_key("PATH"));
+}
+
+#[test]
+fn sysenv_forwarded_vars_resolve_through_pio_env_overrides() {
+    let f = write_ini(
+        r#"
+[env:app]
+platform = espressif32
+board = esp32dev
+build_flags = -DVER="${sysenv.MY_VER}"
+"#,
+    );
+    let names = referenced_sysenv_vars_in_ini(f.path()).unwrap();
+    let caller = caller_env(&[("MY_VER", "9.9.9"), ("UNRELATED", "x")]);
+    let forwarded = forward_referenced_sysenv_vars(&names, &caller);
+    assert_eq!(
+        forwarded.keys().cloned().collect::<Vec<_>>(),
+        vec!["MY_VER".to_string()]
+    );
+
+    let config =
+        PlatformIOConfig::from_path_with_overrides(f.path(), PioEnvOverrides::from_map(forwarded))
+            .unwrap();
+    assert_eq!(config.get_build_flags("app").unwrap(), vec!["-DVER=9.9.9"]);
+}

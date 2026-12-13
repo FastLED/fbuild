@@ -261,6 +261,18 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    /// Wall-clock budget for the POSITIVE-path poll tests (bootloader
+    /// present, or appears on a later poll). FastLED/fbuild#2388: these
+    /// only need the loop to reach a snapshot that contains the
+    /// signature, so a tight 100 ms budget turned a descheduled 1 ms
+    /// `sleep` into a spurious `WatchOutcome::Timeout` under CI CPU
+    /// throttling. The production default is 5 s; the tests use the
+    /// same bound so OS scheduling jitter cannot flip the outcome.
+    /// Timeout-error behaviour stays covered by the tight budgets in
+    /// `watcher_returns_timeout_when_bootloader_never_appears` and
+    /// `a_snapshot_that_straddles_the_deadline_still_reports_timeout`.
+    const POSITIVE_PATH_BUDGET: Duration = Duration::from_secs(5);
+
     fn boot_profile(
         role: fbuild_core::usb::profiles::UsbDeviceRole,
         family: &str,
@@ -415,7 +427,7 @@ mod tests {
             BootloaderSignature::Rp2040BootSel,
             WatchConfig {
                 poll_interval: Duration::from_millis(1),
-                timeout: Duration::from_millis(100),
+                timeout: POSITIVE_PATH_BUDGET,
             },
         );
         match outcome {
@@ -443,7 +455,7 @@ mod tests {
             BootloaderSignature::Rp2040BootSel,
             WatchConfig {
                 poll_interval: Duration::from_millis(1),
-                timeout: Duration::from_millis(100),
+                timeout: POSITIVE_PATH_BUDGET,
             },
         );
         match outcome {
@@ -497,10 +509,89 @@ mod tests {
             BootloaderSignature::Rp2040BootSel,
             WatchConfig {
                 poll_interval: Duration::from_millis(1),
-                timeout: Duration::from_millis(100),
+                timeout: POSITIVE_PATH_BUDGET,
             },
         );
         assert!(matches!(outcome, WatchOutcome::BootloaderEntered { .. }));
+    }
+
+    /// FastLED/fbuild#2388 RED proof: a snapshot that straddles the
+    /// old 100 ms budget (i.e. the calling thread was descheduled)
+    /// must not turn a discovered bootloader into a `Timeout`.
+    ///
+    /// The first snapshot sleeps 150 ms, so a 100 ms budget expires
+    /// before the second snapshot that carries the MSC device is ever
+    /// taken -> `Timeout`. With the CI-safe budget the watcher keeps
+    /// polling and reports `BootloaderEntered`. The delay is well
+    /// above the old bound, so the result is deterministic (no race
+    /// against a knife-edge).
+    #[test]
+    fn slow_first_snapshot_does_not_starve_the_positive_path() {
+        struct SlowFirstSnapshot {
+            calls: Cell<usize>,
+        }
+
+        impl PortSource for SlowFirstSnapshot {
+            fn snapshot(&self) -> Vec<PortFingerprint> {
+                let i = self.calls.get();
+                self.calls.set(i + 1);
+                if i == 0 {
+                    std::thread::sleep(Duration::from_millis(150));
+                    vec![pico_app()]
+                } else {
+                    vec![pico_bootloader()]
+                }
+            }
+        }
+
+        let outcome = watch_for_bootloader(
+            &SlowFirstSnapshot {
+                calls: Cell::new(0),
+            },
+            BootloaderSignature::Rp2040BootSel,
+            WatchConfig {
+                poll_interval: Duration::from_millis(1),
+                timeout: POSITIVE_PATH_BUDGET,
+            },
+        );
+        assert!(
+            matches!(outcome, WatchOutcome::BootloaderEntered { .. }),
+            "a descheduled snapshot must not be reported as Timeout: {outcome:?}"
+        );
+    }
+
+    /// Companion guard: the deadline itself still works. A source that
+    /// never reveals the bootloader reports `Timeout` even though its
+    /// snapshots are slow, so the widened positive-path budget cannot
+    /// mask a genuine timeout.
+    #[test]
+    fn a_snapshot_that_straddles_the_deadline_still_reports_timeout() {
+        struct SlowOnlyAppSource {
+            calls: Cell<usize>,
+        }
+
+        impl PortSource for SlowOnlyAppSource {
+            fn snapshot(&self) -> Vec<PortFingerprint> {
+                let i = self.calls.get();
+                self.calls.set(i + 1);
+                if i == 0 {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                vec![pico_app()]
+            }
+        }
+
+        let outcome = watch_for_bootloader(
+            &SlowOnlyAppSource {
+                calls: Cell::new(0),
+            },
+            BootloaderSignature::Rp2040BootSel,
+            WatchConfig {
+                poll_interval: Duration::from_millis(1),
+                timeout: Duration::from_millis(100),
+            },
+        );
+        assert!(matches!(outcome, WatchOutcome::Timeout));
     }
 
     /// Default config values are sane (5 s timeout matches

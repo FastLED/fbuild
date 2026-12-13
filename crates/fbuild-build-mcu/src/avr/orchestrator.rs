@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use fbuild_core::path::NormalizedPath;
 use fbuild_core::{Platform, Result};
 use serde::Serialize;
 
@@ -222,7 +223,7 @@ impl BuildOrchestrator for AvrOrchestrator {
         }
 
         // 5. Scan sources
-        let sources = {
+        let mut sources = {
             let _g = perf.phase("source-scan");
             let scanner = SourceScanner::new(&ctx.src_dir, &ctx.src_build_dir);
             scanner.scan_all_filtered(
@@ -295,7 +296,50 @@ impl BuildOrchestrator for AvrOrchestrator {
             pipeline::LibDeps::default()
         };
 
-        // 6b. Create compiler with the full include-dir set (core, variant,
+        // 6b. Bundled Arduino libraries this project reaches
+        // (FastLED/fbuild#2358). Every Arduino AVR core ships `libraries/`
+        // (`Wire`, `SPI`, `EEPROM`, `SoftwareSerial`, `HID`) next to `cores/`;
+        // none of it was on the include path or compiled, so `#include
+        // <Wire.h>` died at the include itself with `fatal error: Wire.h: No
+        // such file or directory`. Resolve the same library-dependency
+        // selection the Renesas/nRF52/Teensy/ESP orchestrators use, with the
+        // include path built above so SDK headers resolve as they will at
+        // compile time. Only reached libraries are added: an unreached one
+        // (`HID`, ...) must never shadow a core header.
+        crate::framework_libs::warn_if_lib_ldf_mode_unsupported(
+            ctx.config
+                .get_lib_ldf_mode(&params.env_name)
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
+        let bundled_libraries = {
+            let _g = perf.phase("bundled-libs");
+            let search_path: Vec<NormalizedPath> =
+                include_dirs.iter().map(NormalizedPath::new).collect();
+            crate::framework_libs::select_bundled_libraries(
+                &framework.get_framework_libraries(),
+                &params.project_dir,
+                &ctx.src_dir,
+                &defines,
+                &lib_deps,
+                &search_path,
+            )?
+        };
+        if !bundled_libraries.is_empty() {
+            let added = crate::framework_libs::apply_bundled_libraries(
+                &bundled_libraries,
+                &mut include_dirs,
+                &mut sources.core_sources,
+            );
+            tracing::info!(
+                "AVR bundled libraries: compiled {added} source file(s) from {} ({})",
+                bundled_libraries.names.len(),
+                bundled_libraries.names.join(", "),
+            );
+        }
+
+        // 6c. Create compiler with the full include-dir set (core, variant,
         // toolchain sysroot, *and* downloaded library paths).
         let compiler = AvrCompiler::new(
             toolchain.get_gcc_path(),

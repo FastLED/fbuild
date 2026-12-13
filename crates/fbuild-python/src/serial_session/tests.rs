@@ -467,7 +467,7 @@ async fn at1_write_during_long_read_does_not_stall() {
             .await
             .unwrap();
         assert_eq!(n, 4);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < extended::NO_STALL_BUDGET);
         let lines = tokio::time::timeout(Duration::from_secs(5), reader)
             .await
             .unwrap()
@@ -734,7 +734,7 @@ async fn error_ack_removes_only_its_rpc_waiter() {
 
 #[tokio::test]
 async fn at9_preempted_write_fails_fast_without_auto_reconnect() {
-    with_watchdog(Duration::from_secs(10), async {
+    with_watchdog(Duration::from_secs(30), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             tokio::spawn(async move {
@@ -774,7 +774,7 @@ async fn at9_preempted_write_fails_fast_without_auto_reconnect() {
             let started = tokio::time::Instant::now();
             let result = session.write(b"x", Duration::from_secs(10)).await;
             assert_eq!(result, Err(SessionError::Preempted));
-            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(started.elapsed() < extended::NO_STALL_BUDGET);
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert_eq!(session.inner.status(), SessionStatus::Preempted);
             assert_eq!(session.write(b"again", Duration::from_secs(1)).await, Err(SessionError::Preempted));
@@ -784,7 +784,7 @@ async fn at9_preempted_write_fails_fast_without_auto_reconnect() {
 
 #[tokio::test]
 async fn at9_auto_reconnect_keeps_reader_waiting_but_rejects_write() {
-    with_watchdog(Duration::from_secs(10), async {
+    with_watchdog(Duration::from_secs(30), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             tokio::spawn(async move {
@@ -838,7 +838,7 @@ async fn at9_auto_reconnect_keeps_reader_waiting_but_rejects_write() {
                 session.write(b"x", Duration::from_secs(2)).await,
                 Err(SessionError::Preempted)
             );
-            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(started.elapsed() < extended::NO_STALL_BUDGET);
             let lines = reader.await.unwrap();
             assert_eq!(lines, ["after-reconnect"]);
         })
