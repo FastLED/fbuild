@@ -265,7 +265,7 @@ impl Esp32Deployer {
 
     /// Override the external `esptool write-flash` wall-clock budget.
     ///
-    /// Production keeps [`DEFAULT_FLASH_TIMEOUT`]; the containment tests
+    /// Production keeps `DEFAULT_FLASH_TIMEOUT`; the containment tests
     /// lower it so the timeout path is exercised in milliseconds
     /// (FastLED/fbuild#1329).
     #[must_use]
