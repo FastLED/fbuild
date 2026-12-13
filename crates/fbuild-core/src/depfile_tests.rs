@@ -103,3 +103,24 @@ fn a_colon_without_following_whitespace_is_not_a_separator() {
     let deps = parsed("weird:name.o: src.c\n");
     assert_eq!(deps, vec!["src.c"]);
 }
+
+#[test]
+fn terminal_rule_colon_means_no_prerequisites() {
+    assert!(parsed("a.o:").is_empty());
+    assert!(parsed("x:").is_empty());
+}
+
+#[test]
+fn even_backslashes_before_a_space_end_the_prerequisite() {
+    assert_eq!(parsed(r"a.o: dir\\ next.h"), vec![r"dir\", "next.h"]);
+}
+
+#[test]
+fn odd_backslashes_before_a_space_escape_it() {
+    assert_eq!(parsed(r"a.o: a\\\ b.h"), vec![r"a\ b.h"]);
+}
+
+#[test]
+fn gcc_hash_quoting_preserves_backslashes_before_the_escape() {
+    assert_eq!(parsed(r"a.o: a\\#b.h"), vec![r"a\#b.h"]);
+}
