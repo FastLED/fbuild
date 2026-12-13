@@ -692,7 +692,11 @@ fn object_needs_rebuild(source: &Path, object: &Path, signature: &str) -> Result
     }
     let depfile = object.with_extension("d");
     if depfile.exists() {
-        return dependency_is_newer_than_object(&depfile, object_time);
+        // A depfile we cannot read is staleness, not a build error: treating it
+        // as `Err` aborted the whole incremental build until a manual clean.
+        // `fbuild_build_engine::compiler` already swallows the same error with
+        // `unwrap_or(true)` (FastLED/fbuild#2355).
+        return Ok(dependency_is_newer_than_object(&depfile, object_time).unwrap_or(true));
     }
 
     let source_meta = std::fs::metadata(source)?;
@@ -743,7 +747,14 @@ fn dependency_is_newer_than_object(depfile: &Path, object_time: SystemTime) -> R
     // same rule `compiler.rs` already applies). Only the prerequisites the
     // depfile lists decide staleness.
     for dependency in parse_depfile_paths(depfile)? {
-        let dep_time = modified_time(&std::fs::metadata(&dependency)?)?;
+        // A prerequisite that vanished (a header deleted or renamed) must mean
+        // "stale", not an `Err` that aborts the incremental build; the
+        // build-engine TU check treats the same case as needing a rebuild
+        // (FastLED/fbuild#2355).
+        let Ok(dep_meta) = std::fs::metadata(&dependency) else {
+            return Ok(true);
+        };
+        let dep_time = modified_time(&dep_meta)?;
         if dep_time > object_time {
             return Ok(true);
         }

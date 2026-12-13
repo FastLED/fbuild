@@ -333,20 +333,15 @@ pub fn emit_build_info(project_dir: &Path, env_name: &str, info: &BuildInfo) -> 
                 continue;
             }
         }
-        // Atomic write — FastLED/fbuild#844 bridge pair 6.
-        // `emit_build_info` is a sync function called from sync build
-        // pipeline code, but always under the daemon's tokio runtime.
-        // Bridge to the async `write_atomic` via `block_in_place`. Same
-        // pattern as `fbuild_packages::toolchain::esp32_metadata`.
+        // Atomic write bridge (#844 / #2422): sync build pipeline -> async write_atomic.
         let write_res = if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let fut = fbuild_core::fs::write_atomic(path, json.as_bytes());
+            let timeout = std::time::Duration::from_secs(30);
             tokio::task::block_in_place(|| {
-                handle.block_on(fbuild_core::fs::write_atomic(path, json.as_bytes()))
+                fbuild_core::wait_watchdog::block_on_bounded_io(&handle, "build_info", timeout, fut)
             })
         } else {
-            // No runtime — happens in unit tests of this module.
-            // Fall back to plain `std::fs::write`; the integration
-            // path always has a runtime so the atomic guarantee is
-            // preserved where it matters.
+            // Unit-test fallback when no ambient tokio runtime exists.
             std::fs::write(path, &json)
         };
         if let Err(e) = write_res {

@@ -17,8 +17,7 @@ fn connect_attach_timeout_is_connection_error() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler
-faulthandler.dump_traceback_later(60, exit=True)
+import asyncio
 from _native import SerialMonitor, AsyncSerialMonitor
 
 try:
@@ -53,8 +52,7 @@ fn at_p10_fastled_3219_replay() {
         run_snippet(
             py,
             r#"
-import faulthandler, threading, time
-faulthandler.dump_traceback_later(60, exit=True)
+import threading, time
 from _native import SerialMonitor
 
 mon = SerialMonitor(port="TEST_PORT", baud_rate=115200)
@@ -115,8 +113,7 @@ fn at_p11_gil_release_matrix() {
         run_snippet(
             py,
             r#"
-import faulthandler, json, threading, time
-faulthandler.dump_traceback_later(60, exit=True)
+import json, threading, time
 from _native import SerialMonitor
 
 mon = SerialMonitor(port="TEST_PORT", baud_rate=115200)
@@ -179,8 +176,7 @@ fn at_p12_in_process_asyncio_peer() {
         run_snippet(
             py,
             r#"
-import asyncio, base64, faulthandler, json, os, socket, struct, threading, time
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio, base64, json, os, socket, struct, threading, time
 from _native import SerialMonitor
 
 # A tiny hand-rolled WebSocket server: no `websockets` package dependency.
@@ -317,8 +313,6 @@ fn at_p13_reentrant_hooks_and_run_until() {
         run_snippet(
             py,
             r#"
-import faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
 from _native import SerialMonitor
 
 reentrant_results = []
@@ -386,8 +380,6 @@ fn at_p14_sync_from_async_runtime_raises() {
             run_snippet(
                 py,
                 r#"
-import faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
 from _native import SerialMonitor
 
 sync_mon = SerialMonitor(port="TEST_PORT_SYNC", baud_rate=115200)
@@ -418,8 +410,7 @@ fn at_p15_aexit_while_calls_in_flight() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler, time
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio, time
 from _native import AsyncSerialMonitor
 
 async def main():
@@ -470,8 +461,7 @@ fn at_p16_drop_without_exit() {
         run_snippet(
             py,
             r#"
-import faulthandler, gc, time
-faulthandler.dump_traceback_later(30, exit=True)
+import gc, time
 from _native import SerialMonitor, _live_session_count
 
 # Sessions from the previous test may still be tearing down; a baseline
@@ -518,8 +508,7 @@ fn at_p16_async_drop_without_exit() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler, gc, time
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio, gc, time
 from _native import AsyncSerialMonitor, _live_session_count
 
 async def main():
@@ -562,8 +551,6 @@ fn snippets_release_previous_monitor_globals() {
         run_snippet(
             py,
             r#"
-import faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
 from _native import SerialMonitor
 _previous_snippet_monitor = SerialMonitor(port="TEST_PORT", baud_rate=115200)
 _previous_snippet_monitor.__enter__()
@@ -572,8 +559,7 @@ _previous_snippet_monitor.__enter__()
         run_snippet(
             py,
             r#"
-import faulthandler, gc, time
-faulthandler.dump_traceback_later(30, exit=True)
+import gc, time
 from _native import _live_session_count
 assert '_previous_snippet_monitor' not in globals(), "previous snippet retained its monitor"
 deadline = time.monotonic() + 5.0

@@ -90,7 +90,8 @@ fn project_as_library_applies_build_unflags() {
         unflagged.cpp_flags
     );
     assert_eq!(
-        unflagged.ar_path.file_name().and_then(|n| n.to_str()),
+        // file_stem: the toolchain appends `.exe` on Windows.
+        unflagged.ar_path.file_stem().and_then(|n| n.to_str()),
         Some("riscv32-esp-elf-ar"),
         "the archiver must be chosen from the archive's real (unflagged) flags"
     );

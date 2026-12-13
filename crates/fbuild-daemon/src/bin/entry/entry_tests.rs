@@ -63,3 +63,61 @@ fn is_pid_alive_returns_false_for_obviously_dead_pid() {
         likely_dead
     );
 }
+
+#[tokio::test]
+async fn periodic_project_lock_cleanup_does_not_evict_lock_with_external_arc_clone() {
+    use crate::context::DaemonContext;
+    use fbuild_core::path::NormalizedPath;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let ctx = DaemonContext::new(0, shutdown_tx, "entry-lock-cleanup-test".to_string());
+
+    let external_project = Path::new("/tmp/fbuild-periodic-external-arc");
+    let unreferenced_project = Path::new("/tmp/fbuild-periodic-unreferenced");
+    let held_project = Path::new("/tmp/fbuild-periodic-held");
+
+    let external_key = NormalizedPath::from(external_project);
+    let unreferenced_key = NormalizedPath::from(unreferenced_project);
+    let held_key = NormalizedPath::from(held_project);
+
+    // 1. Unlocked lock with an external Arc clone (concurrent build between
+    //    `ctx.project_lock(&p)` and `.lock().await`). Must NOT be evicted.
+    let external = ctx.project_lock(external_project);
+    // 2. Truly unreferenced unlocked lock. MUST be evicted.
+    drop(ctx.project_lock(unreferenced_project));
+    // 3. Actively locked project lock. Must NOT be evicted.
+    let held = ctx.project_lock(held_project);
+    let held_guard = held.lock().await;
+
+    let cleared = cleanup_stale_project_locks(&ctx);
+
+    assert_eq!(
+        cleared, 1,
+        "only the truly unreferenced unlocked project lock should be evicted"
+    );
+    assert!(!ctx.project_locks.contains_key(&unreferenced_key));
+    assert!(ctx.project_locks.contains_key(&held_key));
+    assert!(
+        ctx.project_locks.contains_key(&external_key),
+        "periodic cleanup evicted a project lock that still had an external Arc holder"
+    );
+    let reacquired = ctx.project_lock(external_project);
+    assert!(
+        Arc::ptr_eq(&external, &reacquired),
+        "periodic cleanup replaced the project lock under an active external Arc holder"
+    );
+
+    // Dropping every external Arc reference makes the entry eligible for eviction.
+    drop(reacquired);
+    drop(external);
+    assert_eq!(cleanup_stale_project_locks(&ctx), 1);
+    assert!(!ctx.project_locks.contains_key(&external_key));
+
+    // Releasing the held mutex + its Arc makes the final entry eligible too.
+    drop(held_guard);
+    drop(held);
+    assert_eq!(cleanup_stale_project_locks(&ctx), 1);
+    assert!(ctx.project_locks.is_empty());
+}

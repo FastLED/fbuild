@@ -123,6 +123,10 @@ pub fn compile_cap_env_value(
 /// zccache's own spelling of the cache-hit delivery override.
 pub const ZCCACHE_MODE_ENV: &str = "ZCCACHE_MODE";
 
+/// zccache's own spelling of the checkpoint durability override (`"none"`
+/// skips checkpoint fsync barriers on disposable CI caches — FastLED/fbuild#2391).
+pub const ZCCACHE_DURABILITY_ENV: &str = "ZCCACHE_DURABILITY";
+
 /// Delivery mode to set on the embedded service, or `None` to leave zccache's
 /// default alone (FastLED/fbuild#1565).
 ///
@@ -254,6 +258,11 @@ impl FbuildZccacheService {
             tracing::info!(%mode, reflink_ok, hardlink_ok, "zccache: explicit hit-delivery mode");
             svc.set_materialization_mode(Some(mode));
         }
+        if !svc.checkpoint_sync() {
+            tracing::info!(
+                "zccache: checkpoint fsync barriers disabled ({ZCCACHE_DURABILITY_ENV}=none)"
+            );
+        }
         Ok(Self {
             inner: Arc::new(svc),
             identity,
@@ -269,6 +278,20 @@ impl FbuildZccacheService {
     /// Stable host identity used to derive cache keys.
     pub fn identity(&self) -> &HostIdentity {
         &self.identity
+    }
+
+    /// Whether periodic and shutdown cache checkpoints fsync to disk.
+    ///
+    /// Initialized from `ZCCACHE_DURABILITY` when the embedded service starts
+    /// (`false` under `ZCCACHE_DURABILITY=none`, `true` otherwise).
+    pub fn checkpoint_sync(&self) -> bool {
+        self.inner.checkpoint_sync()
+    }
+
+    /// Enable or disable checkpoint fsync barriers on the embedded service
+    /// (FastLED/fbuild#2391).
+    pub fn set_checkpoint_sync(&self, enabled: bool) {
+        self.inner.set_checkpoint_sync(enabled);
     }
 
     /// Internal handle to the underlying `ZccacheService` for the
@@ -590,6 +613,38 @@ mod materialization_mode_tests {
         assert!(
             components("1.15.22") < (1, 15, 23),
             "the floor check must reject the still-aborting 1.15.22"
+        );
+    }
+
+    /// FastLED/fbuild#2391: zccache 1.15.29 brings the zero-fsync hot path
+    /// (#2341), `ZCCACHE_DURABILITY=none` / `set_checkpoint_sync` (#2362), and
+    /// the `posix_spawn` helper (#2374). Guard the floor so a downgrade cannot
+    /// silently drop those speedups.
+    #[test]
+    fn embedded_zccache_includes_zero_fsync_and_durability_controls() {
+        fn components(version: &str) -> (u32, u32, u32) {
+            let mut parts = version.split('.').map(|part| {
+                part.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0)
+            });
+            (
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+                parts.next().unwrap_or(0),
+            )
+        }
+        let version = zccache::core::VERSION;
+        assert!(
+            components(version) >= (1, 15, 29),
+            "embedded zccache {version} predates 1.15.29 (zero-fsync hot path, \
+             ZCCACHE_DURABILITY=none, and posix_spawn helper — FastLED/fbuild#2391)"
+        );
+        assert!(
+            components("1.15.28") < (1, 15, 29),
+            "the floor check must reject versions older than 1.15.29"
         );
     }
 }

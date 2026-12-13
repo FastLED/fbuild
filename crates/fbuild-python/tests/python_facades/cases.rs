@@ -23,8 +23,7 @@ fn at_p1_write_during_long_read_from_python_threads() {
         run_snippet(
             py,
             r#"
-import faulthandler, threading, time
-faulthandler.dump_traceback_later(30, exit=True)
+import threading, time
 
 from _native import SerialMonitor
 
@@ -90,8 +89,7 @@ fn at_p2_sync_rpc_during_long_read() {
         run_snippet(
             py,
             r#"
-import faulthandler, threading, time
-faulthandler.dump_traceback_later(30, exit=True)
+import threading, time
 from _native import SerialMonitor
 
 mon = SerialMonitor(port="TEST_PORT", baud_rate=115200)
@@ -131,8 +129,7 @@ fn at_p9_api_contract_pin() {
         run_snippet(
             py,
             r#"
-import faulthandler, inspect
-faulthandler.dump_traceback_later(30, exit=True)
+import inspect
 from _native import SerialMonitor, AsyncSerialMonitor
 
 sig = inspect.signature(SerialMonitor)
@@ -213,8 +210,7 @@ fn failed_write_ack_maps_differently_in_sync_and_async_facades() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio
 from _native import SerialMonitor, AsyncSerialMonitor
 
 with SerialMonitor(port="COM_TEST") as mon:
@@ -249,8 +245,7 @@ fn at_p3_gil_released_during_read_lines() {
         run_snippet(
             py,
             r#"
-import faulthandler, threading, time
-faulthandler.dump_traceback_later(30, exit=True)
+import threading, time
 from _native import SerialMonitor
 
 mon = SerialMonitor(port="TEST_PORT", baud_rate=115200)
@@ -290,8 +285,7 @@ fn at_p4_exit_while_reading() {
         run_snippet(
             py,
             r#"
-import faulthandler, threading, time
-faulthandler.dump_traceback_later(30, exit=True)
+import threading, time
 from _native import SerialMonitor
 
 mon = SerialMonitor(port="TEST_PORT", baud_rate=115200)
@@ -322,8 +316,7 @@ fn at_p5_async_gather_read_and_writes() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler, time
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio, time
 from _native import AsyncSerialMonitor
 
 async def main():
@@ -365,8 +358,7 @@ fn at_p6_async_write_json_rpc_concurrent_with_read() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio
 from _native import AsyncSerialMonitor
 
 async def main():
@@ -399,8 +391,7 @@ fn at_p7_async_cancel_read_lines_repeatedly() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler
-faulthandler.dump_traceback_later(60, exit=True)
+import asyncio
 from _native import AsyncSerialMonitor
 
 async def main():
@@ -452,8 +443,7 @@ fn at_p8_async_reset_device_against_stub() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio
 from _native import AsyncSerialMonitor
 
 async def main():
@@ -488,8 +478,7 @@ fn failed_reset_preserves_connected_facades() {
         run_snippet(
             py,
             r#"
-import asyncio, faulthandler
-faulthandler.dump_traceback_later(30, exit=True)
+import asyncio
 from _native import SerialMonitor, AsyncSerialMonitor
 
 with SerialMonitor(port="TEST_PORT") as sync_mon:

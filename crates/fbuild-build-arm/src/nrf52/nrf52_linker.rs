@@ -305,6 +305,42 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("-flto-partition")));
     }
 
+    /// The wrap list reaches the real link command: a Seeed-core board must
+    /// not get `--wrap=realloc`/`--wrap=calloc` (FastLED/fbuild#2425).
+    #[test]
+    fn seeed_core_link_drops_undefined_heap_wraps() {
+        let mut config = get_nrf52_config_for_mcu("nrf52840").unwrap();
+        crate::nrf52::core_select::retain_core_heap_wraps(
+            &mut config.linker_flags,
+            fbuild_packages::library::Nrf52Framework::Seeed,
+        );
+        let linker = Nrf52Linker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/nrf52/nrf52840.ld"),
+            vec![],
+            config,
+            BuildProfile::Release,
+            Some(1048576),
+            Some(262144),
+            false,
+        );
+        let extra = LinkExtraArgs::default();
+        let args = linker.link_command(&[], &[], Path::new("/tmp/out"), &extra);
+        assert!(args.iter().any(|arg| arg == "-Wl,--wrap=malloc"));
+        assert!(args.iter().any(|arg| arg == "-Wl,--wrap=free"));
+        assert!(
+            !args.iter().any(|arg| arg == "-Wl,--wrap=realloc"),
+            "realloc must not be wrapped on Seeed's core: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "-Wl,--wrap=calloc"),
+            "calloc must not be wrapped on Seeed's core: {args:?}"
+        );
+    }
+
     #[test]
     fn respects_an_explicit_partition_choice() {
         let args = command_with_extra(&["-flto", "-flto-partition=one"]);

@@ -54,6 +54,20 @@ impl Nrf52Framework {
         }
     }
 
+    /// Heap allocator symbols whose `--wrap` wrappers this core defines.
+    ///
+    /// Each core's `platform.txt` wraps exactly what its FreeRTOS `heap_3.c`
+    /// implements: Adafruit's core defines `__wrap_malloc`, `__wrap_free`,
+    /// `__wrap_realloc` and `__wrap_calloc`, Seeed's fork only the first two.
+    /// Wrapping a symbol nothing defines turns every call to it into an
+    /// undefined `__wrap_<symbol>` at link time (FastLED/fbuild#2425).
+    pub fn heap_wraps(self) -> &'static [&'static str] {
+        match self {
+            Self::Adafruit => &["malloc", "free", "realloc", "calloc"],
+            Self::Seeed => &["malloc", "free"],
+        }
+    }
+
     /// Look a core up by its PlatformIO package name.
     pub fn from_package_name(name: &str) -> Option<Self> {
         Self::ALL

@@ -9,7 +9,7 @@ use super::common::{
 use super::deploy_port::{append_warning_to_stderr, choose_deploy_port};
 use super::deploy_port_wait::{deploy_port_wait_budget, run_with_deploy_preemption};
 use super::deploy_teensy::find_teensy_loader_cli;
-use super::monitor::{MonitorOutcome, run_monitor_loop};
+use super::monitor::{MonitorOutcome, MonitorState, run_monitor_loop};
 use crate::context::DaemonContext;
 use crate::models::{DeployRequest, OperationResponse};
 use axum::Json;
@@ -44,6 +44,22 @@ pub async fn deploy(
                 request_id,
                 format!("project directory does not exist: {}", req.project_dir),
             )),
+        );
+    }
+
+    // Reject a malformed post-deploy monitor BEFORE anything is flashed: a
+    // bad regex or a negative/NaN/Infinity timeout must come back as `400 Bad
+    // Request` naming the field instead of silently dropping the condition or
+    // panicking mid-deploy (FastLED/fbuild#2379).
+    if let Err(error) = MonitorState::validate_conditions(
+        req.monitor_timeout,
+        req.monitor_halt_on_error.as_deref(),
+        req.monitor_halt_on_success.as_deref(),
+        req.monitor_expect.as_deref(),
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(OperationResponse::fail(request_id, error.to_string())),
         );
     }
 
@@ -1369,17 +1385,27 @@ pub async fn deploy(
         let post_deploy_monitor_timeout = req
             .monitor_timeout
             .or(Some(POST_DEPLOY_MONITOR_DEFAULT_TIMEOUT));
-        let monitor_result = match run_monitor_loop(
-            &mut rx,
+        let monitor_state = match MonitorState::try_new(
             post_deploy_monitor_timeout,
             req.monitor_halt_on_error.as_deref(),
             req.monitor_halt_on_success.as_deref(),
             req.monitor_expect.as_deref(),
             req.monitor_show_timestamp,
             false,
-        )
-        .await
-        {
+        ) {
+            Ok(state) => state,
+            // Unreachable: `validate_conditions` at the top of deploy()
+            // already rejected every value `try_new` rejects. Release the
+            // reader and answer 400 rather than `expect()`-panicking (#2379).
+            Err(error) => {
+                ctx.serial_manager.detach_reader(&monitor_port, &request_id);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(OperationResponse::fail(request_id, error.to_string())),
+                );
+            }
+        };
+        let monitor_result = match run_monitor_loop(&mut rx, monitor_state).await {
             MonitorOutcome::RecoverDownloadMode { .. } => {
                 unreachable!("post-deploy monitor passes auto_recover_from_download_mode=false")
             }

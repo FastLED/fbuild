@@ -169,13 +169,13 @@ jobs:
     # it succeeded: act hands a skipped job's outputs on unevaluated.
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    # 60 min (matching `glibc-floor` and `dylint`, FastLED/fbuild#2397): with
-    # `prebuild-deps: soldr-cook`, a cold Dell cache spends 17-28 min cooking
-    # deps + 14-16 min running workspace tests + ~10 min on the targeted
-    # native-GCC steps (45-54 min total; runs 48729650850 attempts 1-3 all hit
-    # the old 45-min cap mid-test, and passing run 48738640148 took 45m38s).
-    # 60 min gives cold-cache PR and merge-group runs headroom to finish and
-    # still bounds a wedged job.
+    # 60 min (matching glibc-floor and dylint), not 45: on cold cache /
+    # Cargo.lock repins (e.g. zccache 1.15.29), `Setup soldr` (`soldr-cook`)
+    # plus the full workspace test suite and targeted native-GCC tests now
+    # approach 45-50 min on the Dell pool (2026-12-11 run 48722809319 was
+    # killed twice at 45 min mid-test). A queue ref never restores a warm build
+    # cache (`save-cache` skips a non-default ref), so every merge group
+    # compiles from cold; 60 still bounds a wedged job.
     timeout-minutes: 60
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}

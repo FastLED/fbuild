@@ -103,7 +103,7 @@ pub(crate) async fn run_avr8js_headless(
     let stdout_task = tokio::spawn(spawn_line_reader(stdout, false, tx.clone()));
     let stderr_task = tokio::spawn(spawn_line_reader(stderr, true, tx));
 
-    let mut monitor = MonitorState::new(
+    let mut monitor = MonitorState::try_new(
         options.timeout_secs,
         options.halt_on_error,
         options.halt_on_success,
@@ -111,7 +111,8 @@ pub(crate) async fn run_avr8js_headless(
         options.show_timestamp,
         // No ESP hardware behind avr8js — auto-recovery has nothing to do.
         false,
-    );
+    )
+    .map_err(|error| fbuild_core::FbuildError::DeployFailed(error.to_string()))?;
     let mut stdout_buf = String::new();
     let mut stderr_buf = String::new();
     let mut streams_open = 2usize;

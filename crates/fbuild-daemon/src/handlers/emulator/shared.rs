@@ -269,7 +269,7 @@ pub(crate) async fn run_qemu_process(
     let stdout_task = tokio::spawn(spawn_line_reader(stdout, false, tx.clone()));
     let stderr_task = tokio::spawn(spawn_line_reader(stderr, true, tx));
 
-    let mut monitor = MonitorState::new(
+    let mut monitor = MonitorState::try_new(
         options.timeout_secs,
         options.halt_on_error,
         options.halt_on_success,
@@ -278,7 +278,8 @@ pub(crate) async fn run_qemu_process(
         // Emulator path: no real DTR/RTS lines to drive, so the
         // auto-recovery from-ROM-download flag has nothing to do.
         false,
-    );
+    )
+    .map_err(|error| fbuild_core::FbuildError::DeployFailed(error.to_string()))?;
     let mut crash_decoder =
         fbuild_serial::crash_decoder::CrashDecoder::new(options.elf_path, options.addr2line_path);
     let mut stdout_buf = String::new();
