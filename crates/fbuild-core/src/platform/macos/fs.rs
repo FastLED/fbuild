@@ -109,6 +109,12 @@ pub(crate) fn is_executable(metadata: &std::fs::Metadata) -> bool {
     metadata.permissions().mode() & 0o111 != 0
 }
 
+pub(crate) fn clear_executable(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_mode(permissions.mode() & !0o111);
+    std::fs::set_permissions(path, permissions)
+}
+
 pub(crate) fn ensure_executable(path: &Path) -> std::io::Result<()> {
     let permissions = std::fs::metadata(path)?.permissions();
     if permissions.mode() & 0o111 == 0 {
