@@ -28,8 +28,8 @@ It's referenced from:
 |---|---|---|---|
 | **Default safe open (any unknown board)** | True | True | "host ready" for CDC bridges; ESP no-op (peripheral consumes bits at re-enum, not on live toggle) |
 | ESP32 reset hold | False | True | EN low (reset hold) |
-| ESP32 release reset → run firmware | True | False | EN high, BOOT low |
-| **ESP32 post-reset idle** | False | False | run firmware (BOOT high, EN high). ESP-correct, **fatal for CDC bridges** |
+| **ESP32 release reset → run firmware (post-reset idle)** | False | False | EN high, BOOT high. ESP-correct, **fatal for CDC bridges** |
+| ESP32 release reset → enter ROM download mode | True | False | EN high, BOOT low |
 | LPC845-BRK / LPCXpresso845-MAX reset | (do NOT touch) | (do NOT touch) | reset via pyOCD/probe-rs CMSIS-DAP SWD |
 | **LPC USB-VCOM monitor open** | True | True | bridge sees "host ready" — forwards target MCU bytes |
 | Teensy / SAMD51 / RP2040 bootloader entry | (open 1200 baud, close) | — | bootloader engages on disconnect |
