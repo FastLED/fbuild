@@ -114,14 +114,15 @@ impl Linker for Nrf52Linker {
             args.push(obj.to_string_lossy().to_string());
         }
 
-        // Core objects passed directly (not archived) for LTO compatibility
-        for archive in archives {
-            args.push(archive.to_string_lossy().to_string());
-        }
-
-        // Linker libraries from config
-        args.extend(self.mcu_config.linker_libs.iter().cloned());
-        args.extend(extra.libs.iter().cloned());
+        crate::linker::LinkerBase::append_archive_group(
+            &mut args,
+            archives,
+            self.mcu_config
+                .linker_libs
+                .iter()
+                .chain(&extra.libs)
+                .cloned(),
+        );
         args
     }
 
@@ -222,6 +223,12 @@ impl Linker for Nrf52Linker {
 mod tests {
     use super::*;
     use crate::nrf52::mcu_config::get_nrf52_config_for_mcu;
+
+    #[test]
+    fn archives_and_libraries_share_one_group() {
+        let linker = test_linker();
+        crate::assert_archive_group(&linker);
+    }
 
     #[test]
     fn test_nrf52_linker_creation() {

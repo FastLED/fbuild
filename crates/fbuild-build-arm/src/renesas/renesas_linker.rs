@@ -103,14 +103,15 @@ impl Linker for RenesasLinker {
             args.push(obj.to_string_lossy().to_string());
         }
 
-        // Core objects passed directly (not archived) for LTO compatibility
-        for archive in archives {
-            args.push(archive.to_string_lossy().to_string());
-        }
-
-        // Linker libraries from config
-        args.extend(self.mcu_config.linker_libs.iter().cloned());
-        args.extend(extra.libs.iter().cloned());
+        crate::linker::LinkerBase::append_archive_group(
+            &mut args,
+            archives,
+            self.mcu_config
+                .linker_libs
+                .iter()
+                .chain(&extra.libs)
+                .cloned(),
+        );
         args
     }
 
@@ -242,6 +243,23 @@ fn renesas_size_info(
 mod tests {
     use super::*;
     use crate::renesas::mcu_config::get_renesas_config_for_mcu;
+
+    #[test]
+    fn archives_and_libraries_share_one_group() {
+        let linker = RenesasLinker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/renesas/ra4m1.ld"),
+            get_renesas_config_for_mcu("ra4m1").unwrap(),
+            BuildProfile::Release,
+            Some(262144),
+            Some(32768),
+            false,
+        );
+        crate::assert_archive_group(&linker);
+    }
 
     #[test]
     fn test_renesas_linker_creation() {
