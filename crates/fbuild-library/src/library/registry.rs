@@ -170,43 +170,19 @@ fn parse_version_req(spec: &str) -> Result<Option<semver::VersionReq>> {
         return Ok(None);
     }
 
-    let comparators = normalize_comparators(trimmed, spec)?;
-    let normalized = comparators.join(", ");
+    let comparators =
+        fbuild_core::platformio_package::requirement_clauses(trimmed).map_err(|error| {
+            FbuildError::PackageError(format!("invalid version constraint '{spec}': {error}"))
+        })?;
+    let normalized = comparators
+        .iter()
+        .map(|clause| normalize_comparator(clause))
+        .collect::<Vec<_>>()
+        .join(", ");
     let req = semver::VersionReq::parse(&normalized).map_err(|err| {
         FbuildError::PackageError(format!("invalid version constraint '{spec}': {err}"))
     })?;
     Ok(Some(req))
-}
-
-fn normalize_comparators(trimmed: &str, original: &str) -> Result<Vec<String>> {
-    let mut comparators = Vec::new();
-    for segment in trimmed.split(',') {
-        let segment = segment.trim();
-        if segment.is_empty() {
-            return Err(FbuildError::PackageError(format!(
-                "invalid version constraint '{original}': empty comparator clause"
-            )));
-        }
-        let mut tokens = segment.split_whitespace();
-        while let Some(token) = tokens.next() {
-            let raw = if is_standalone_operator(token) {
-                let Some(version) = tokens.next() else {
-                    return Err(FbuildError::PackageError(format!(
-                        "invalid version constraint '{original}': dangling operator '{token}'"
-                    )));
-                };
-                format!("{token}{version}")
-            } else {
-                token.to_string()
-            };
-            comparators.push(normalize_comparator(&raw));
-        }
-    }
-    Ok(comparators)
-}
-
-fn is_standalone_operator(token: &str) -> bool {
-    matches!(token, "==" | ">=" | "<=" | ">" | "<" | "=" | "^" | "~")
 }
 
 fn normalize_comparator(raw: &str) -> String {

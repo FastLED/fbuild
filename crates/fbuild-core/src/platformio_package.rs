@@ -335,32 +335,94 @@ fn valid_segment(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn validate_requirement(req: &str) -> Result<()> {
-    for clause in req.split(',') {
-        let clause = clause.trim();
-        if clause.is_empty() {
-            return Err(ResolutionError::InvalidSpec(req.into()));
-        }
-        if clause == "*" {
-            continue;
-        }
-        if let Some(excluded) = clause.strip_prefix("!=") {
-            if Version::parse(excluded).is_err() {
-                return Err(ResolutionError::InvalidSpec(req.into()));
-            }
-        } else if let Some(exact) = clause.strip_prefix('=') {
-            if Version::parse(exact).is_err() {
-                return Err(ResolutionError::InvalidSpec(req.into()));
-            }
-        } else if clause.starts_with(['^', '~', '>', '<']) {
-            if VersionReq::parse(clause).is_err() {
-                return Err(ResolutionError::InvalidSpec(req.into()));
-            }
-        } else if Version::parse(clause).is_err() {
-            return Err(ResolutionError::InvalidSpec(req.into()));
+/// Split comma- and whitespace-separated PlatformIO comparator clauses.
+pub fn requirement_clauses(requirement: &str) -> Result<Vec<String>> {
+    let mut clauses = Vec::new();
+    let invalid = || ResolutionError::InvalidSpec(requirement.into());
+    for segment in requirement.split(',') {
+        let mut tokens = segment.split_whitespace();
+        let mut token = tokens.next().ok_or_else(invalid)?;
+        loop {
+            let clause = if matches!(
+                token,
+                "==" | "!=" | ">=" | "<=" | ">" | "<" | "=" | "^" | "~"
+            ) {
+                let version = tokens.next().ok_or_else(invalid)?;
+                format!("{token}{version}")
+            } else {
+                token.to_owned()
+            };
+            clauses.push(clause);
+            let Some(next) = tokens.next() else {
+                break;
+            };
+            token = next;
         }
     }
-    Ok(())
+    Ok(clauses)
+}
+
+/// PlatformIO treats a bare full version as an exact version, including build
+/// metadata, and supports an exclusion operator outside Rust semver's grammar.
+enum RequirementClause {
+    Any,
+    Exact(String),
+    Excluded(String),
+    Range(VersionReq),
+}
+
+impl RequirementClause {
+    fn parse(clause: &str) -> Option<Self> {
+        if clause == "*" {
+            return Some(Self::Any);
+        }
+        if let Some(version) = clause.strip_prefix("!=") {
+            Version::parse(version).ok()?;
+            return Some(Self::Excluded(version.to_owned()));
+        }
+        if let Some(version) = clause
+            .strip_prefix("==")
+            .or_else(|| clause.strip_prefix('='))
+        {
+            Version::parse(version).ok()?;
+            return Some(Self::Exact(version.to_owned()));
+        }
+        let is_range = clause.starts_with(['^', '~', '>', '<'])
+            || clause
+                .split(['-', '+'])
+                .next()
+                .unwrap_or(clause)
+                .split('.')
+                .any(|part| matches!(part, "*" | "x" | "X"));
+        if is_range {
+            return VersionReq::parse(clause).ok().map(Self::Range);
+        }
+        Version::parse(clause).ok()?;
+        Some(Self::Exact(clause.to_owned()))
+    }
+
+    fn matches(&self, version: &str, parsed: Option<&Version>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(exact) => version == exact,
+            Self::Excluded(excluded) => version != excluded,
+            Self::Range(req) => parsed.is_some_and(|version| req.matches(version)),
+        }
+    }
+}
+
+fn parse_requirement(requirement: &str) -> Result<Vec<RequirementClause>> {
+    requirement_clauses(requirement)?
+        .iter()
+        .map(|clause| {
+            RequirementClause::parse(clause)
+                .ok_or_else(|| ResolutionError::InvalidSpec(requirement.into()))
+        })
+        .collect()
+}
+
+fn validate_requirement(req: &str) -> Result<()> {
+    parse_requirement(req).map(|_| ())
 }
 
 fn looks_like_direct_source(value: &str) -> bool {
@@ -586,29 +648,11 @@ impl From<RegistryResponse> for RegistryMetadata {
     }
 }
 
-fn version_matches(requirement: Option<&str>, version: &str) -> bool {
-    let Some(requirement) = requirement else {
-        return true;
-    };
+fn version_matches(requirement: &[RequirementClause], version: &str) -> bool {
     let parsed = Version::parse(version).ok();
-    requirement.split(',').all(|clause| {
-        let clause = clause.trim();
-        if clause == "*" {
-            return true;
-        }
-        if let Some(excluded) = clause.strip_prefix("!=") {
-            return version != excluded;
-        }
-        if let Some(exact) = clause.strip_prefix('=') {
-            return version == exact;
-        }
-        if clause.starts_with(['^', '~', '>', '<']) {
-            return parsed
-                .as_ref()
-                .is_some_and(|v| VersionReq::parse(clause).is_ok_and(|req| req.matches(v)));
-        }
-        version == clause
-    })
+    requirement
+        .iter()
+        .all(|clause| clause.matches(version, parsed.as_ref()))
 }
 
 fn file_matches(file: &RegistryFile, system: &str) -> Option<u8> {
@@ -643,9 +687,12 @@ pub fn resolve_registry(
     metadata: &RegistryMetadata,
 ) -> Result<ResolvedPayload> {
     validate_registry_type(kind, spec)?;
-    if let Some(requirement) = &spec.requirement {
-        validate_requirement(requirement)?;
-    }
+    let requirement = spec
+        .requirement
+        .as_deref()
+        .map(parse_requirement)
+        .transpose()?
+        .unwrap_or_default();
     if !metadata.name.eq_ignore_ascii_case(&spec.name)
         || spec
             .owner
@@ -661,7 +708,7 @@ pub fn resolve_registry(
     let matching: Vec<&RegistryVersion> = metadata
         .versions
         .iter()
-        .filter(|v| version_matches(spec.requirement.as_deref(), &v.name))
+        .filter(|v| version_matches(&requirement, &v.name))
         .collect();
     if matching.is_empty() {
         return Err(ResolutionError::VersionNotFound {
@@ -853,4 +900,59 @@ pub fn sole_optional_manifest_version(manifest_json: &str, name: &str) -> Result
     })?;
     validate_requirement(requirement)?;
     Ok(requirement.to_string())
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::*;
+
+    #[test]
+    fn registry_resolves_platformio_comparators() {
+        let metadata = RegistryMetadata {
+            owner: "publisher".into(),
+            name: "tool-foo".into(),
+            versions: ["1.0.0", "1.2.2", "1.2.3", "1.3.0", "2.0.0"]
+                .into_iter()
+                .map(|name| RegistryVersion {
+                    name: name.into(),
+                    files: vec![RegistryFile {
+                        systems: vec!["*".into()],
+                        download_url: format!("https://example.test/{name}.tar.gz"),
+                        sha256: Some("a".repeat(64)),
+                    }],
+                })
+                .collect(),
+        };
+        for (requirement, expected) in [
+            ("==1.2.3", "1.2.3"),
+            ("= 1.2.3", "1.2.3"),
+            ("!= 1.2.3, >=1.0.0 <1.3.0", "1.2.2"),
+            (">=1.0.0 <2.0.0", "1.3.0"),
+            ("1.2.*", "1.2.3"),
+            ("1.*", "1.3.0"),
+        ] {
+            let spec = parse_package_spec(&format!("tool-foo@{requirement}")).unwrap();
+            let payload = resolve_registry(
+                spec.registry().unwrap(),
+                PackageKind::Tool,
+                "linux_x86_64",
+                &metadata,
+            )
+            .unwrap();
+            assert_eq!(payload.version, expected, "{requirement}");
+        }
+    }
+
+    #[test]
+    fn malformed_registry_comparators_remain_invalid() {
+        for requirement in ["==", "===1.2.3", ">=, <2.0.0", "1.2.3 || 2.0.0", "1.*.3"] {
+            assert!(
+                matches!(
+                    parse_package_spec(&format!("tool-foo@{requirement}")),
+                    Err(ResolutionError::InvalidSpec(_))
+                ),
+                "{requirement}"
+            );
+        }
+    }
 }
