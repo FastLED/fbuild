@@ -344,3 +344,52 @@ fn char_literals_wrapping_overflow_and_deep_nesting_never_panic() {
     let found = paths(&deep_parens, &HashMap::new());
     assert_eq!(found, vec!["deep.h"]);
 }
+
+#[test]
+fn cxx14_digit_separators_in_if_conditions_are_numeric() {
+    // FastLED/fbuild#2347: a separator inside a numeric token must not end
+    // the token early, which left `'200 == 0` unconsumed -> Unknown -> both
+    // branches scanned. The `X &&` guard keeps a macro in play so the
+    // literal-false LDF idiom (which scans `#if 0` blocks on purpose) is not
+    // what decides this.
+    let src = "\
+#define X 1
+#if X && 115'200 == 0
+#include <dead.h>
+#else
+#include <live.h>
+#endif
+#if X && 115'200 > 200'000
+#include <too_small.h>
+#else
+#include <bigger.h>
+#endif
+";
+    assert_eq!(paths(src, &HashMap::new()), vec!["live.h", "bigger.h"]);
+}
+
+#[test]
+fn cxx14_binary_literals_with_separators_in_if_conditions() {
+    let src = "\
+#define X 1
+#if X && 0b1010'0101 == 165
+#include <bin.h>
+#else
+#include <bad_bin.h>
+#endif
+";
+    assert_eq!(paths(src, &HashMap::new()), vec!["bin.h"]);
+}
+
+#[test]
+fn cxx14_hex_literals_with_separators_in_if_conditions() {
+    let src = "\
+#define X 1
+#if X && 0x10'00 == 4096
+#include <hex.h>
+#else
+#include <bad_hex.h>
+#endif
+";
+    assert_eq!(paths(src, &HashMap::new()), vec!["hex.h"]);
+}
