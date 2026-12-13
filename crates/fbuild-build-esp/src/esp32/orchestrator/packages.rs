@@ -779,12 +779,14 @@ fn cached_registry_payload(
             path.display()
         ))
     })?;
-    if payload.name != registry.name
+    // A shard publishes canonical casing while a `platform.json` spec may be
+    // lowercase, so compare names/owners case-insensitively; `system` stays exact.
+    if !payload.name.eq_ignore_ascii_case(&registry.name)
         || payload.system != host
         || registry
             .owner
             .as_deref()
-            .is_some_and(|owner| owner != payload.owner)
+            .is_some_and(|owner| !owner.eq_ignore_ascii_case(&payload.owner))
     {
         return Err(fbuild_core::FbuildError::PackageError(format!(
             "registry cache {} does not match requested package or host",

@@ -99,6 +99,7 @@ pub(super) async fn execute_tool(
                 .map(|n| n as usize);
 
             let (caller_pid, caller_cwd) = crate::daemon_client::caller_info();
+            let pio_env = crate::daemon_client::capture_pio_env_for_project(&project_dir);
             let req = crate::daemon_client::BuildRequest {
                 build_dir_override: crate::daemon_client::capture_build_root(&project_dir),
                 project_dir,
@@ -125,7 +126,7 @@ pub(super) async fn execute_tool(
                     .filter(|s| !s.is_empty()),
                 caller_path: std::env::var("PATH").ok(),
                 output_dir: None,
-                pio_env: crate::daemon_client::capture_pio_env(),
+                pio_env,
                 bloat_analysis: false,
             };
 
@@ -163,6 +164,7 @@ pub(super) async fn execute_tool(
             let skip_flash_size_preflight = bool_arg(args, "skip_flash_size_preflight", false);
 
             let (caller_pid, caller_cwd) = crate::daemon_client::caller_info();
+            let pio_env = crate::daemon_client::capture_pio_env_for_project(&project_dir);
             let req = crate::daemon_client::DeployRequest {
                 build_dir_override: crate::daemon_client::capture_build_root(&project_dir),
                 project_dir,
@@ -198,7 +200,7 @@ pub(super) async fn execute_tool(
                     .filter(|s| !s.is_empty()),
                 caller_path: std::env::var("PATH").ok(),
                 output_dir: None,
-                pio_env: crate::daemon_client::capture_pio_env(),
+                pio_env,
                 usb_recovery_policy: fbuild_core::usb::UsbRecoveryPolicy::Default,
                 shrink: None,
                 prebuilt_libs: None,
