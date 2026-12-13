@@ -623,3 +623,126 @@ fn measure_flash_payload_bytes_surfaces_io_error_for_missing_files() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// FastLED/fbuild#2389 — deploy preflight wiring.
+//
+// These drive `preflight_artifact_for_board` with the REAL bundled board
+// database (an `uno` config resolves to `max_flash == 32256`), so the ceiling
+// under test is the same one the daemon's deploy handler hands the deployer.
+// ---------------------------------------------------------------------------
+
+/// The bundled `uno` board: 32256 B of usable flash (2 KB reserved for the
+/// Optiboot bootloader).
+fn uno_board() -> fbuild_config::BoardConfig {
+    let board = fbuild_config::BoardConfig::from_board_id_or_default(
+        "uno",
+        "uno",
+        &std::collections::HashMap::new(),
+        None,
+    );
+    assert_eq!(
+        board.max_flash,
+        Some(32_256),
+        "bundled uno board must declare its usable flash ceiling"
+    );
+    board
+}
+
+fn assert_too_large(err: FbuildError, expected_actual: u64, expected_board: &str) {
+    match err {
+        FbuildError::FirmwareTooLarge {
+            board,
+            actual,
+            max,
+            percent_used,
+        } => {
+            assert!(
+                board.eq_ignore_ascii_case(expected_board),
+                "preflight reported board {board:?}, expected {expected_board:?}"
+            );
+            assert_eq!(actual, expected_actual);
+            assert_eq!(max, 32_256);
+            assert!(percent_used > 100.0, "percent_used={percent_used}");
+        }
+        other => panic!("expected FirmwareTooLarge, got {other:?}"),
+    }
+}
+
+#[test]
+fn preflight_rejects_oversized_bin_against_the_board_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = make_artifact(&tmp, 40_000);
+    let err = preflight_artifact_for_board(artifact.as_path(), &uno_board(), false).unwrap_err();
+    assert_too_large(err, 40_000, "uno");
+}
+
+#[test]
+fn preflight_rejects_oversized_hex_payload_not_raw_file_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 40 KB of flash payload, ~118 KB on disk (Intel HEX escapes every byte).
+    let artifact = make_intel_hex(&tmp, "big.hex", 40_000);
+    let raw_len = std::fs::metadata(artifact.as_path()).unwrap().len();
+    assert!(
+        raw_len > 32_256,
+        "fixture must be larger on disk than the ceiling, got {raw_len}"
+    );
+    let err = preflight_artifact_for_board(artifact.as_path(), &uno_board(), false).unwrap_err();
+    assert_too_large(err, 40_000, "uno");
+}
+
+#[test]
+fn preflight_accepts_hex_whose_raw_file_is_bigger_than_the_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 20 KB of flash payload -> ~59 KB of ASCII on disk, i.e. a naive
+    // file-length check would reject it; the format-aware measure must not.
+    let artifact = make_intel_hex(&tmp, "fits.hex", 20_000);
+    let raw_len = std::fs::metadata(artifact.as_path()).unwrap().len();
+    assert!(
+        raw_len > 32_256,
+        "fixture must be larger on disk than the ceiling, got {raw_len}"
+    );
+    preflight_artifact_for_board(artifact.as_path(), &uno_board(), false)
+        .expect("20 KB payload fits in 32256 B of flash");
+}
+
+#[test]
+fn preflight_accepts_in_budget_uf2_whose_raw_file_is_bigger_than_the_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 100 blocks x 256 B payload = 25600 B of flash, 51 200 B on disk
+    // (UF2 wraps every payload in a 512 B block).
+    let blocks = vec![(0u32, 256u32); 100];
+    let artifact = make_uf2_blocks(&tmp, "fits.uf2", &blocks);
+    let raw_len = std::fs::metadata(artifact.as_path()).unwrap().len();
+    assert!(raw_len > 32_256, "fixture must exceed the ceiling on disk");
+    preflight_artifact_for_board(artifact.as_path(), &uno_board(), false)
+        .expect("25600 B UF2 payload fits in 32256 B of flash");
+}
+
+#[test]
+fn preflight_rejects_oversized_uf2_payload() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 140 blocks x 256 B payload = 35840 B of flash.
+    let blocks = vec![(0u32, 256u32); 140];
+    let artifact = make_uf2_blocks(&tmp, "big.uf2", &blocks);
+    let err = preflight_artifact_for_board(artifact.as_path(), &uno_board(), false).unwrap_err();
+    assert_too_large(err, 35_840, "uno");
+}
+
+#[test]
+fn preflight_skip_flag_bypasses_the_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = make_artifact(&tmp, 40_000);
+    preflight_artifact_for_board(artifact.as_path(), &uno_board(), true)
+        .expect("--skip-flash-size-preflight must bypass the check");
+}
+
+#[test]
+fn preflight_skips_boards_without_a_declared_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = make_artifact(&tmp, 8 * 1024 * 1024);
+    let mut board = uno_board();
+    board.max_flash = None;
+    preflight_artifact_for_board(artifact.as_path(), &board, false)
+        .expect("no ceiling (e.g. ESP32 catch-all) must not fail the preflight");
+}
