@@ -119,6 +119,7 @@ pub async fn run_sequential_build_with_optional_framework_libs(
             &ctx.build_dir,
             &params.project_dir,
             arch,
+            &[],
         )?;
         let elapsed = start.elapsed().as_secs_f64();
         return Ok(BuildResult {
@@ -387,6 +388,7 @@ pub async fn run_sequential_build_with_optional_framework_libs(
             &ctx.build_dir,
             &params.project_dir,
             arch,
+            &[],
         )?
     };
 

@@ -515,27 +515,32 @@ impl BuildOrchestrator for Esp32Orchestrator {
             crate::compile_database::TargetArchitecture::Riscv32
         };
 
+        let generate_db = || {
+            crate::pipeline::generate_compile_db(
+                compiler.gcc_path(),
+                compiler.gxx_path(),
+                &compiler.c_flags(),
+                &compiler.cpp_flags(),
+                &include_flags,
+                &user_overlay,
+                &src_overlay,
+                &all_core_sources,
+                &sources.sketch_sources,
+                &sources.ino_preludes,
+                core_build_dir,
+                src_build_dir,
+                build_dir,
+                &params.project_dir,
+                arch,
+                &ctx.build_unflags,
+            )
+        };
+
         // compiledb_only: generate compile_commands.json without compiling
         if params.compiledb_only {
             let compile_database_path = {
                 let _g = perf.phase("compile-db");
-                crate::pipeline::generate_compile_db(
-                    compiler.gcc_path(),
-                    compiler.gxx_path(),
-                    &compiler.c_flags(),
-                    &compiler.cpp_flags(),
-                    &include_flags,
-                    &user_overlay,
-                    &src_overlay,
-                    &all_core_sources,
-                    &sources.sketch_sources,
-                    &sources.ino_preludes,
-                    core_build_dir,
-                    src_build_dir,
-                    build_dir,
-                    &params.project_dir,
-                    arch,
-                )?
+                generate_db()?
             };
             let elapsed = start.elapsed().as_secs_f64();
             return Ok(BuildResult {
@@ -832,23 +837,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
         // 11.6. Generate compile_commands.json
         let compile_database_path = {
             let _g = perf.phase("compile-db");
-            crate::pipeline::generate_compile_db(
-                compiler.gcc_path(),
-                compiler.gxx_path(),
-                &compiler.c_flags(),
-                &compiler.cpp_flags(),
-                &include_flags,
-                &user_overlay,
-                &src_overlay,
-                &all_core_sources,
-                &sources.sketch_sources,
-                &sources.ino_preludes,
-                core_build_dir,
-                src_build_dir,
-                build_dir,
-                &params.project_dir,
-                arch,
-            )?
+            generate_db()?
         };
 
         // 12-13. Link + convert
@@ -862,11 +851,12 @@ impl BuildOrchestrator for Esp32Orchestrator {
             let core_archive = core_build_dir.join("libFrameworkArduino.a");
             let ar_path = toolchain.get_ar_path();
             let gcc_ar_path = toolchain.get_gcc_ar_path();
-            let archiver = crate::pipeline::pick_archiver(
+            let archiver = super::library_flags::core_archiver(
                 &ar_path,
                 &gcc_ar_path,
-                &compiler.c_flags(),
-                &compiler.cpp_flags(),
+                &compiler,
+                &user_overlay,
+                &ctx.build_unflags,
             );
             crate::linker::LinkerBase::archive_if_stale(
                 archiver,

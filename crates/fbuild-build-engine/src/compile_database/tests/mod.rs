@@ -37,6 +37,7 @@ pub(super) fn generate_entries(
         sources,
         build_dir,
         project_dir,
+        &[],
     )
 }
 

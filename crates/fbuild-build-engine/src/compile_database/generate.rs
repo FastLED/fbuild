@@ -16,6 +16,7 @@ use super::types::CompileEntry;
 /// - `sources` — source files to generate entries for
 /// - `build_dir` — where object files go (for `-o` path)
 /// - `project_dir` — used as the `directory` field
+/// - `build_unflags` — remove these tokens from base and per-source flags
 #[allow(clippy::too_many_arguments)]
 pub fn generate_entries(
     gcc_path: &Path,
@@ -27,6 +28,7 @@ pub fn generate_entries(
     sources: &[PathBuf],
     build_dir: &Path,
     project_dir: &Path,
+    build_unflags: &[String],
 ) -> Vec<CompileEntry> {
     let directory = project_dir.to_string_lossy().to_string();
 
@@ -45,13 +47,17 @@ pub fn generate_entries(
             };
 
             let obj = crate::compiler::CompilerBase::object_path(source, build_dir);
-            let source_extra_flags = extra_flags.for_source(source);
+            let (flags, source_extra_flags) = crate::compiler::apply_compile_unflags(
+                flags.to_vec(),
+                &extra_flags.for_source(source),
+                build_unflags,
+            );
 
             let mut arguments = Vec::with_capacity(
                 1 + flags.len() + include_flags.len() + source_extra_flags.len() + 4,
             );
             arguments.push(compiler.to_string_lossy().to_string());
-            arguments.extend(flags.iter().cloned());
+            arguments.extend(flags);
             arguments.extend(include_flags.iter().cloned());
             arguments.extend(source_extra_flags);
             arguments.push("-c".to_string());

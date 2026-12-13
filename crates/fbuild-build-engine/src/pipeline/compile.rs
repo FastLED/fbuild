@@ -132,6 +132,7 @@ pub fn generate_compile_db(
     build_dir: &Path,
     project_dir: &Path,
     arch: TargetArchitecture,
+    build_unflags: &[String],
 ) -> Result<Option<PathBuf>> {
     let mut compile_db = CompileDatabase::new();
     compile_db.extend(compile_database::generate_entries(
@@ -144,6 +145,7 @@ pub fn generate_compile_db(
         core_sources,
         core_build_dir,
         project_dir,
+        build_unflags,
     ));
     compile_db.extend(compile_database::generate_entries(
         gcc_path,
@@ -155,6 +157,7 @@ pub fn generate_compile_db(
         sketch_sources,
         src_build_dir,
         project_dir,
+        build_unflags,
     ));
     if !compile_db.has_entries() {
         return Ok(None);
@@ -240,6 +243,7 @@ mod tests {
             &build,
             &project,
             TargetArchitecture::Avr,
+            &[],
         )
         .unwrap()
         .expect("database written");
@@ -262,6 +266,58 @@ mod tests {
         // The raw database stays in the build dir; the project root keeps
         // only the IDE database.
         assert!(!project.join(CompileDatabase::RAW_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn effective_compile_flags_in_compile_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path();
+        let build = project.join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        let flags = ["-flto=auto".to_owned(), "-fno-rtti".to_owned()];
+        let user = LanguageExtraFlags {
+            common: vec!["-DUSER_FLAG".into(), "-fno-rtti".into()],
+            ..Default::default()
+        };
+        let src = LanguageExtraFlags {
+            common: vec![
+                "-DUSER_FLAG".into(),
+                "-DSRC_FLAG".into(),
+                "-fno-rtti".into(),
+            ],
+            ..Default::default()
+        };
+        generate_compile_db(
+            Path::new("riscv32-esp-elf-gcc"),
+            Path::new("riscv32-esp-elf-g++"),
+            &flags,
+            &flags,
+            &[],
+            &user,
+            &src,
+            &[project.join("framework.cpp")],
+            &[project.join("main.cpp")],
+            &[],
+            &build,
+            &build,
+            &build,
+            project,
+            TargetArchitecture::Riscv32,
+            &flags,
+        )
+        .unwrap();
+        for filename in [CompileDatabase::RAW_FILE_NAME, "compile_commands.json"] {
+            let db = serde_json::from_str(&std::fs::read_to_string(build.join(filename)).unwrap())
+                .unwrap();
+            let core = arguments(&db, "framework.cpp");
+            let sketch = arguments(&db, "main.cpp");
+            for args in [&core, &sketch] {
+                assert!(args.iter().any(|arg| arg == "-DUSER_FLAG"), "{args:?}");
+                assert!(args.iter().all(|arg| !flags.contains(arg)), "{args:?}");
+            }
+            assert!(sketch.iter().any(|arg| arg == "-DSRC_FLAG"), "{sketch:?}");
+            assert!(core.iter().all(|arg| arg != "-DSRC_FLAG"), "{core:?}");
+        }
     }
 
     /// FastLED/fbuild#1559: the per-build toolchain version line must not

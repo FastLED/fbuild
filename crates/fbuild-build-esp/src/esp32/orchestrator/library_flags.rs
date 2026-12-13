@@ -45,3 +45,49 @@ fn effective_flags(
     crate::pipeline::remove_unflagged_tokens(&mut merged, unflags);
     merged
 }
+
+pub(super) fn core_archiver<'a>(
+    ar: &'a std::path::Path,
+    gcc_ar: &'a std::path::Path,
+    compiler: &dyn Compiler,
+    overlay: &LanguageExtraFlags,
+    unflags: &[String],
+) -> &'a std::path::Path {
+    let (c, cpp) = library_compile_flags(compiler, overlay, unflags);
+    crate::pipeline::pick_archiver(ar, gcc_ar, &c, &cpp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::esp32::{esp32_compiler::Esp32Compiler, mcu_config::get_mcu_config};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn effective_compile_flags_for_core_archiver() {
+        let config = get_mcu_config("esp32c6").unwrap();
+        let defines = config.defines_map();
+        let compiler = Esp32Compiler::new(
+            PathBuf::from("riscv32-esp-elf-gcc"),
+            PathBuf::from("riscv32-esp-elf-g++"),
+            config,
+            "160000000L",
+            defines,
+            Vec::new(),
+            fbuild_core::BuildProfile::Release,
+            false,
+        );
+        let ar = Path::new("ar");
+        let gcc_ar = Path::new("gcc-ar");
+        let unflags = ["-flto=auto".to_owned(), "-fno-rtti".to_owned()];
+        let mut overlay = LanguageExtraFlags::default();
+
+        assert_eq!(core_archiver(ar, gcc_ar, &compiler, &overlay, &[]), gcc_ar);
+        assert_eq!(core_archiver(ar, gcc_ar, &compiler, &overlay, &unflags), ar);
+        overlay.common.push("-flto".to_owned());
+        assert_eq!(
+            core_archiver(ar, gcc_ar, &compiler, &overlay, &unflags),
+            gcc_ar
+        );
+    }
+}
