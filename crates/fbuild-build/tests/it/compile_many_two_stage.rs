@@ -161,6 +161,8 @@ fn make_request(
     sketch_jobs: usize,
 ) -> CompileManyRequest {
     CompileManyRequest {
+        shrink: Default::default(),
+        prebuilt_libs: Default::default(),
         board: "uno".to_string(),
         sketches,
         framework_jobs: Some(framework_jobs),

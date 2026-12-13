@@ -853,6 +853,8 @@ pub async fn async_main() {
                 diag_stage2,
                 sketches,
                 pio_env: std::collections::HashMap::new(),
+                shrink: Default::default(),
+                prebuilt_libs: Default::default(),
             })
             .await
         }
@@ -860,8 +862,8 @@ pub async fn async_main() {
             board,
             libs,
             project_conf,
-            shrink: _,
-            no_shrink: _,
+            shrink,
+            no_shrink,
             keep_build_dir: _keep_build_dir,
             build_dir,
             framework_jobs,
@@ -872,15 +874,11 @@ pub async fn async_main() {
             diag_stage2,
             sketches,
         }) => {
-            if let Some(bd) = &build_dir {
-                output::warn(format!(
-                    "--build-dir {} is accepted for pio ci compatibility but not yet honored; outputs go to {}/...",
-                    bd,
-                    fbuild_paths::get_project_build_root(std::path::Path::new(".")).display()
-                ));
-            }
+            super::compile_many::report_ci_build_dir(build_dir.as_deref());
             let normalized = normalize_ci_sketches(&sketches);
-            let pio_env = build_ci_pio_env(&libs, project_conf.as_deref()).await;
+            let project = normalized.first().map_or(".", String::as_str);
+            let (shrink, prebuilt_libs) =
+                global_policies.resolve_and_report(shrink, no_shrink, project, None, true);
             run_compile_many(CompileManyArgs {
                 board,
                 framework_jobs,
@@ -890,7 +888,9 @@ pub async fn async_main() {
                 verbose,
                 diag_stage2,
                 sketches: normalized,
-                pio_env,
+                pio_env: build_ci_pio_env(&libs, project_conf.as_deref()).await,
+                shrink,
+                prebuilt_libs,
             })
             .await
         }
