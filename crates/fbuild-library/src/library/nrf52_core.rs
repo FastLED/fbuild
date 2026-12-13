@@ -208,7 +208,7 @@ impl Nrf52Cores {
     /// Get the linker script for a given script name, with MCU-aware alias
     /// resolution between PIO/sandeepmistry naming (`nrf52_xxaa.ld`) and the
     /// SoftDevice-flavored Adafruit naming (`nrf52840_s140_v{N}.ld`,
-    /// `nrf52832_s132_v{N}.ld`).
+    /// `nrf52832_s132_v{N}.ld`, or `nrf52833_s140_v{N}.ld`).
     ///
     /// Adafruit nRF52 linker scripts live in `cores/nRF5/linker/`. The script
     /// name comes from the board JSON `build.arduino.ldscript` field. Boards
@@ -352,39 +352,31 @@ fn pick_highest_version_ldscript(linker_dir: &Path, prefix: &str) -> Option<Path
 /// literal path when neither exists so the eventual file-open error has a
 /// meaningful name.
 ///
-/// Today's only alias is `nrf52_xxaa.ld` (PIO/sandeepmistry no-SoftDevice
-/// script) -> Adafruit's SoftDevice script for the same MCU:
-/// `nrf52840_s140_v{N}.ld` for nrf52840-prefixed MCUs, `nrf52832_s132_v{N}.ld`
-/// for nrf52832-prefixed MCUs, picking the highest available `_v{N}` so
-/// the alias survives BSP version bumps.
+/// PlatformIO's `nrf52_xxaa.ld` and `nrf52833_xxaa.ld` aliases select
+/// Adafruit's SoftDevice script for the corresponding MCU. Choose the
+/// highest available version so the alias survives BSP updates.
 fn resolve_nrf52_ldscript(linker_dir: &Path, ldscript_name: &str, mcu: &str) -> PathBuf {
     let primary = linker_dir.join(ldscript_name);
     if primary.is_file() {
         return primary;
     }
-    if ldscript_name == "nrf52_xxaa.ld" {
-        let mcu_lower = mcu.to_lowercase();
-        let prefix = if mcu_lower.starts_with("nrf52840") {
-            "nrf52840_s140_"
-        } else if mcu_lower.starts_with("nrf52832") {
-            "nrf52832_s132_"
-        } else {
-            return primary;
-        };
-        if let Some(path) = pick_highest_version_ldscript(linker_dir, prefix) {
-            // Aliasing nrf52_xxaa.ld (sandeepmistry/PIO no-SoftDevice name) to
-            // an Adafruit s140/s132 script silently puts the firmware on a
-            // SoftDevice-present layout. The board defines already imply
-            // SOFTDEVICE_PRESENT via fbuild's nrf52840.json/nrf52832.json
-            // configs, but log the substitution so users running a true
-            // no-SoftDevice intent (e.g. ported PIO board JSON) notice.
-            tracing::info!(
-                "nrf52: aliasing PIO ldscript `nrf52_xxaa.ld` -> `{}` for mcu `{}`",
-                path.file_name().unwrap_or_default().to_string_lossy(),
-                mcu,
-            );
-            return path;
+    let mcu_lower = mcu.to_ascii_lowercase();
+    let prefix = match ldscript_name {
+        "nrf52_xxaa.ld" if mcu_lower.starts_with("nrf52840") => "nrf52840_s140_",
+        "nrf52_xxaa.ld" if mcu_lower.starts_with("nrf52832") => "nrf52832_s132_",
+        "nrf52_xxaa.ld" | "nrf52833_xxaa.ld" if mcu_lower.starts_with("nrf52833") => {
+            "nrf52833_s140_"
         }
+        _ => return primary,
+    };
+    if let Some(path) = pick_highest_version_ldscript(linker_dir, prefix) {
+        tracing::info!(
+            "nrf52: aliasing PIO ldscript `{}` -> `{}` for mcu `{}`",
+            ldscript_name,
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            mcu,
+        );
+        return path;
     }
     primary
 }
@@ -466,6 +458,33 @@ mod tests {
         let ld = core.get_linker_script("nrf52840_s140_v6.ld", "nrf52840");
         assert!(ld.to_string_lossy().contains("nrf52840_s140_v6.ld"));
         assert!(ld.to_string_lossy().contains("linker"));
+    }
+
+    #[test]
+    fn nrf52833_platformio_names_resolve_to_the_latest_matching_script() {
+        let dir = tempfile::tempdir().unwrap();
+        for script in [
+            "nrf52832_s132_v6.ld",
+            "nrf52833_s140_v6.ld",
+            "nrf52833_s140_v7.ld",
+            "nrf52840_s140_v6.ld",
+        ] {
+            std::fs::write(dir.path().join(script), "").unwrap();
+        }
+        for alias in ["nrf52833_xxaa.ld", "nrf52_xxaa.ld"] {
+            assert_eq!(
+                resolve_nrf52_ldscript(dir.path(), alias, "NRF52833"),
+                dir.path().join("nrf52833_s140_v7.ld")
+            );
+        }
+        assert_eq!(
+            resolve_nrf52_ldscript(dir.path(), "nrf52_xxaa.ld", "nrf52832"),
+            dir.path().join("nrf52832_s132_v6.ld")
+        );
+        assert_eq!(
+            resolve_nrf52_ldscript(dir.path(), "nrf52_xxaa.ld", "nrf52840"),
+            dir.path().join("nrf52840_s140_v6.ld")
+        );
     }
 
     #[test]
