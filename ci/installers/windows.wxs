@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="fbuild" Language="1033" Version="$(var.Version)"
+           Manufacturer="FastLED" UpgradeCode="E75793EF-DED5-41AA-9505-BDFA43852C32">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of fbuild is already installed."/>
+    <Media Id="1" Cabinet="fbuild.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="fbuild">
+          <Component Id="Cli" Guid="34EC9E73-9A92-4316-9138-700DAD30B183" Win64="yes">
+            <File Id="fbuild" Source="win/fbuild.exe" KeyPath="yes"/>
+            <Environment Id="CliPath" Name="PATH" Value="[INSTALLDIR]" Permanent="no" Part="last" Action="set" System="yes"/>
+          </Component>
+          <Component Id="Daemon" Guid="7126D5C4-BB6E-4ACE-BBE0-238368D7337C" Win64="yes">
+            <File Id="daemon" Source="win/fbuild-daemon.exe" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="fbuild CLI and daemon" Level="1">
+      <ComponentRef Id="Cli"/>
+      <ComponentRef Id="Daemon"/>
+    </Feature>
+  </Product>
+</Wix>

@@ -1,0 +1,122 @@
+name: Native installers
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify stable release archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: x86_64-pc-windows-msvc.zip
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="fbuild-$tag-$TARGET"
+          sums="fbuild-$tag-SHA256SUMS.txt"
+          gh release download "$tag" -p "$archive" -p "$sums"
+          expected=$(awk -v name="$archive" '$2 == name {print $1}' "$sums")
+          actual=$(openssl dgst -sha256 "$archive" | awk '{print $NF}')
+          [[ -n $expected && $expected == "$actual" ]]
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Build Windows x64 MSI
+        shell: pwsh
+        run: |
+          Expand-Archive $env:ARCHIVE unpacked
+          Move-Item "unpacked/$([IO.Path]::GetFileNameWithoutExtension($env:ARCHIVE))" win
+          Invoke-WebRequest https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile wix.zip
+          if ((Get-FileHash wix.zip).Hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') { throw 'WiX checksum mismatch' }
+          Expand-Archive wix.zip wix
+          ./wix/candle.exe -arch x64 "-dVersion=$($env:TAG.Substring(1))" ci/installers/windows.wxs
+          if ($LASTEXITCODE) { throw 'candle failed' }
+          ./wix/light.exe -out "fbuild-$env:TAG-windows-x64.msi" windows.wixobj
+      - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGN_PROFILE }}
+          files-folder: ${{ github.workspace }}
+          files-folder-filter: msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify Windows signature, installation and removal
+        shell: pwsh
+        run: |
+          $msi = (Get-Item "fbuild-*.msi").FullName
+          $signature = Get-AuthenticodeSignature $msi
+          if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) { throw 'Invalid MSI signature' }
+          function Invoke-Installer($operation) {
+            $proc = Start-Process msiexec.exe -ArgumentList "$operation `"$msi`" /qn /norestart" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "msiexec failed $($proc.ExitCode)" }
+          }
+          Invoke-Installer /i
+          $dir = "$env:ProgramFiles\fbuild"
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if ((Get-Command fbuild).Source -ne "$dir\fbuild.exe") { throw 'Missing PATH entry' }
+          if (!(Test-Path "$dir\fbuild-daemon.exe")) { throw 'Missing daemon' }
+          if ((fbuild --version) -notmatch [regex]::Escape($env:TAG.Substring(1))) { throw 'Wrong version' }
+          Invoke-Installer /x
+          if (Test-Path "$dir\fbuild.exe") { throw 'Uninstall failed' }
+          Get-FileHash $msi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-msi
+          path: fbuild-*.msi
+          if-no-files-found: error
+
+  mac:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    environment: fbuild-mac-signing
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify stable release archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: aarch64-apple-darwin.tar.gz
+        run: |
+          set -euo pipefail
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="fbuild-$tag-$TARGET"
+          sums="fbuild-$tag-SHA256SUMS.txt"
+          gh release download "$tag" -p "$archive" -p "$sums"
+          expected=$(awk -v name="$archive" '$2 == name {print $1}' "$sums")
+          actual=$(openssl dgst -sha256 "$archive" | awk '{print $NF}')
+          [[ -n $expected && $expected == "$actual" ]]
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Sign, notarize, staple and test Apple silicon disk image
+        env:
+          MACOS_SIGNING_CERT: ${{ secrets.MACOS_SIGNING_CERT }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_USER: ${{ secrets.APPLE_NOTARY_USER }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: bash ci/installers/mac.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-dmg
+          path: fbuild-*.dmg
+          if-no-files-found: error
