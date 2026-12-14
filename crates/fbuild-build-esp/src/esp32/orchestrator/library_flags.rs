@@ -61,15 +61,16 @@ pub(super) fn core_archiver<'a>(
 mod tests {
     use super::*;
     use crate::esp32::{esp32_compiler::Esp32Compiler, mcu_config::get_mcu_config};
-    use std::path::{Path, PathBuf};
+    use fbuild_core::path::NormalizedPath;
+    use std::path::Path;
 
     #[test]
     fn effective_compile_flags_for_core_archiver() {
         let config = get_mcu_config("esp32c6").unwrap();
         let defines = config.defines_map();
         let compiler = Esp32Compiler::new(
-            PathBuf::from("riscv32-esp-elf-gcc"),
-            PathBuf::from("riscv32-esp-elf-g++"),
+            NormalizedPath::new("riscv32-esp-elf-gcc").into_path_buf(),
+            NormalizedPath::new("riscv32-esp-elf-g++").into_path_buf(),
             config,
             "160000000L",
             defines,
