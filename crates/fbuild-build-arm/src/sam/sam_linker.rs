@@ -45,7 +45,6 @@ pub struct SamLinker {
     verbose: bool,
     extra_lib_dirs: Vec<PathBuf>,
     extra_libs: Vec<String>,
-    group_archives: bool,
 }
 
 impl SamLinker {
@@ -75,14 +74,7 @@ impl SamLinker {
             verbose,
             extra_lib_dirs: Vec::new(),
             extra_libs: Vec::new(),
-            group_archives: false,
         }
-    }
-
-    /// Rescan archived cores and libraries only for cores built as archives.
-    pub fn with_archive_group(mut self, enabled: bool) -> Self {
-        self.group_archives = enabled;
-        self
     }
 
     /// Add extra library search directories (passed as `-L` to linker).
@@ -124,6 +116,22 @@ impl SamLinker {
     }
 }
 
+/// Core syscalls place the heap at `_end`, which some vendor scripts
+/// (ClearCore) leave out while marking the same address `__end__`. GNU ld
+/// evaluates the right-hand side even where a script such as the Due's defines
+/// `_end` itself, so the alias is only added for scripts that need it.
+const HEAP_END_SCRIPT_NAME: &str = "heap_end.ld";
+const HEAP_END_SCRIPT: &str = "PROVIDE(_end = __end__);\n";
+
+fn needs_heap_end_alias(linker_script: &str) -> bool {
+    let defines = |symbol: &str| {
+        linker_script
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| token == symbol)
+    };
+    defines("__end__") && !defines("_end")
+}
+
 #[async_trait::async_trait]
 impl Linker for SamLinker {
     fn link_command(
@@ -160,35 +168,36 @@ impl Linker for SamLinker {
             args.push(obj.to_string_lossy().to_string());
         }
 
-        // Rescan archives so dependencies between core and library members
-        // resolve without forcing unreferenced interrupt handlers into the ELF.
-        if self.group_archives {
-            args.push("-Wl,--start-group".into());
-        }
-        for archive in archives {
-            args.push(archive.to_string_lossy().to_string());
-        }
-
         // Extra library search paths
         for dir in &self.extra_lib_dirs {
             args.push(format!("-L{}", dir.display()));
         }
 
-        // Extra libraries (e.g. variant system lib)
-        for lib in &self.extra_libs {
+        let variant_libs = self.extra_libs.iter().map(|lib| {
             if lib.starts_with("-l") || lib.contains(std::path::MAIN_SEPARATOR) || lib.contains('/')
             {
-                args.push(lib.clone());
+                lib.clone()
             } else {
-                args.push(format!("-l{}", lib));
+                format!("-l{lib}")
             }
-        }
-
-        // Linker libraries from config
-        args.extend(self.mcu_config.linker_libs.iter().cloned());
-        args.extend(extra.libs.iter().cloned());
-        if self.group_archives {
-            args.push("-Wl,--end-group".into());
+        });
+        crate::linker::LinkerBase::append_archive_group(
+            &mut args,
+            archives,
+            variant_libs.chain(
+                self.mcu_config
+                    .linker_libs
+                    .iter()
+                    .chain(&extra.libs)
+                    .cloned(),
+            ),
+        );
+        // An unreadable script fails the link anyway, with ld's own message.
+        if std::fs::read_to_string(&self.linker_script_path)
+            .is_ok_and(|script| needs_heap_end_alias(&script))
+        {
+            let alias = output_dir.join(HEAP_END_SCRIPT_NAME);
+            args.push(alias.to_string_lossy().into_owned());
         }
         args
     }
@@ -205,6 +214,7 @@ impl Linker for SamLinker {
         extra: &LinkExtraArgs,
     ) -> Result<PathBuf> {
         std::fs::create_dir_all(output_dir)?;
+        std::fs::write(output_dir.join(HEAP_END_SCRIPT_NAME), HEAP_END_SCRIPT)?;
         let elf_path = output_dir.join("firmware.elf");
 
         let args = self.link_command(objects, archives, output_dir, extra);
@@ -304,6 +314,33 @@ impl Linker for SamLinker {
 mod tests {
     use super::*;
     use crate::sam::mcu_config::get_sam_config_for_mcu;
+
+    #[test]
+    fn archives_and_libraries_share_one_group() {
+        let linker = SamLinker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/sam/sam3x8e.ld"),
+            get_sam_config_for_mcu("at91sam3x8e").unwrap(),
+            BuildProfile::Release,
+            Some(524288),
+            Some(98304),
+            false,
+        );
+        crate::assert_archive_group(&linker);
+    }
+
+    #[test]
+    fn heap_end_alias_is_only_for_scripts_without_underscore_end() {
+        assert!(needs_heap_end_alias(
+            ".heap : { __end__ = .; PROVIDE(end = .); }"
+        ));
+        assert!(!needs_heap_end_alias("__end__ = .; _end = . ;"));
+        assert!(!needs_heap_end_alias(". = ALIGN(4); _end = . ;"));
+        assert!(!needs_heap_end_alias("__bss_end__ = .;"));
+    }
 
     #[test]
     fn test_sam_linker_creation() {

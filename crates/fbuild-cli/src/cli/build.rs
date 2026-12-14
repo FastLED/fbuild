@@ -99,7 +99,7 @@ pub async fn run_build(
     bloat_analysis: bool,
     shrink: fbuild_build::shrink::ShrinkMode,
     prebuilt_libs: fbuild_build::prebuilt::PrebuiltPolicy,
-) -> fbuild_core::Result<()> {
+) -> fbuild_core::Result<Option<String>> {
     // FBUILD_PERF_LOG=1 enables coarse CLI-side timing (daemon handshake +
     // round-trip). Zero-overhead when unset.
     let perf_enabled = std::env::var("FBUILD_PERF_LOG").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -119,7 +119,7 @@ pub async fn run_build(
             .unwrap_or("default");
         output::result(format!("Environment: {}", env_name));
         output::result("Daemon is running. Dry-run complete.");
-        return Ok(());
+        return Ok(None);
     }
 
     let client = DaemonClient::new();
@@ -203,7 +203,7 @@ pub async fn run_build(
             ));
         }
     }
-    Ok(())
+    Ok(resp.output_file)
 }
 
 /// Convert MSYS/Git-Bash paths (/c/Users/...) to native Windows paths and canonicalize.

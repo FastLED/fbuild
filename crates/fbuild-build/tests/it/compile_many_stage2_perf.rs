@@ -97,6 +97,8 @@ async fn stage2_per_sketch_wall_is_a_fraction_of_stage1() {
         .collect();
 
     let req = CompileManyRequest {
+        shrink: Default::default(),
+        prebuilt_libs: Default::default(),
         board: "uno".to_string(),
         sketches: sketches.clone(),
         framework_jobs: Some(2),

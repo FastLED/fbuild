@@ -121,7 +121,7 @@ pub(crate) fn prepare_avr8js_cache_for_install(
 
 pub(crate) async fn ensure_avr8js_npm() -> fbuild_core::Result<PathBuf> {
     let cache_dir = fbuild_paths::get_cache_root().join("avr8js-node");
-    ensure_avr8js_npm_in(&cache_dir, refresh_emu_cache_requested()).await?;
+    ensure_avr8js_npm_in(&cache_dir, refresh_emu_cache_requested(), None).await?;
     Ok(cache_dir)
 }
 
@@ -131,6 +131,7 @@ pub(crate) async fn ensure_avr8js_npm() -> fbuild_core::Result<PathBuf> {
 pub(crate) async fn ensure_avr8js_npm_in(
     cache_dir: &Path,
     force_refresh: bool,
+    npm_override: Option<&Path>,
 ) -> fbuild_core::Result<()> {
     // `prepare_avr8js_cache_for_install` is sync (tested from sync contexts)
     // and may perform `remove_dir_all` on a large `node_modules/` tree.
@@ -159,7 +160,10 @@ pub(crate) async fn ensure_avr8js_npm_in(
         ))
     })?;
 
-    let npm = fbuild_core::platform::executable::name("npm", "npm.cmd");
+    let npm = npm_override.map_or_else(
+        || fbuild_core::platform::executable::name("npm", "npm.cmd").into(),
+        Path::to_string_lossy,
+    );
     // Route through `run_command` (which spawns via the daemon's
     // containment group) so an `npm install` killed mid-flight doesn't
     // leak node processes after the daemon dies. See FastLED/fbuild#32.
@@ -172,7 +176,7 @@ pub(crate) async fn ensure_avr8js_npm_in(
     let cache_dir_str = cache_dir.to_string_lossy().to_string();
     let output = fbuild_core::subprocess::run_command_no_timeout(
         &[
-            npm,
+            &npm,
             "install",
             "--save",
             "avr8js@0.21.0",

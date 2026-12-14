@@ -13,6 +13,7 @@ mod deploy_port_wait;
 mod deploy_teensy;
 mod install_deps;
 mod monitor;
+mod ota;
 mod recovery_request;
 mod reset;
 
@@ -27,6 +28,7 @@ pub use build::build;
 pub use deploy::deploy;
 pub use install_deps::install_deps;
 pub use monitor::monitor;
+pub use ota::{OtaRequest, deploy_ota};
 pub use reset::reset;
 
 // `pub(crate)` re-exports for sibling handler modules

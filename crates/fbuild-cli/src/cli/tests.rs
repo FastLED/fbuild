@@ -776,3 +776,21 @@ fn fqbn_archive_conflicts_with_compile() {
         "one invocation is one compile step or one archive/link step"
     );
 }
+
+#[test]
+fn ota_deploy_accepts_url_and_excludes_serial() {
+    let args = [
+        "fbuild",
+        "deploy",
+        "-e",
+        "esp32c6",
+        "--ota",
+        "http://lights.local",
+        "--ota-password-stdin",
+    ];
+    Cli::try_parse_from(args).expect("OTA without a serial device");
+    for option in ["--monitor", "--qemu", "--port=COM5", "--platformio"] {
+        assert!(Cli::try_parse_from(args.into_iter().chain([option])).is_err());
+    }
+    assert!(Cli::try_parse_from(["fbuild", "deploy", "--ota-user", "admin"]).is_err());
+}

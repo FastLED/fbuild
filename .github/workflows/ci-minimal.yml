@@ -110,6 +110,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@v3
+        with:
+          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).
+          version: "0.13.15"
       - id: select
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -197,6 +200,9 @@ jobs:
           path: .ci-lint
           persist-credentials: false
       - uses: astral-sh/setup-uv@v3
+        with:
+          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).
+          version: "0.13.15"
         continue-on-error: true
         timeout-minutes: 1
       - name: Reuse decision (GEN-021, shadow)

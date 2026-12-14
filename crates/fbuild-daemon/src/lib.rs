@@ -41,6 +41,7 @@ pub mod device_manager;
 pub mod entry;
 pub mod handlers;
 pub mod heap_profile;
+pub mod link;
 pub mod lock_models;
 pub mod log_layer;
 pub mod long_paths;

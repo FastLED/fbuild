@@ -55,6 +55,9 @@ impl PackageBase {
     /// The install directory actually on disk: the shared tree when it exists
     /// (a whole archive serves every chip), else this chip's slice.
     pub fn installed_path(&self) -> NormalizedPath {
+        if let Some(hit) = self.seed_entry().and_then(|entry| entry.lookup()) {
+            return hit;
+        }
         self.installed_dirs()
             .into_iter()
             .find(|path| Self::is_complete_install(path.as_path()))

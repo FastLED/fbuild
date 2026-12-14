@@ -16,3 +16,44 @@ pub mod sam;
 pub mod silabs;
 pub mod stm32;
 pub mod teensy;
+
+#[cfg(test)]
+fn assert_archive_group(linker: &impl linker::Linker) {
+    use fbuild_core::path::NormalizedPath;
+    use std::path::Path;
+
+    let args = linker.link_command(
+        &[NormalizedPath::new("sketch.o").into_path_buf()],
+        &[
+            NormalizedPath::new("lib_a.a").into_path_buf(),
+            NormalizedPath::new("lib_b.a").into_path_buf(),
+        ],
+        Path::new("out"),
+        &linker::LinkExtraArgs {
+            libs: vec!["-luser".to_owned()],
+            ..Default::default()
+        },
+    );
+    let start = "-Wl,--start-group";
+    let end = "-Wl,--end-group";
+    assert_eq!(
+        args.iter().filter(|arg| *arg == start).count(),
+        1,
+        "{args:?}"
+    );
+    assert_eq!(args.iter().filter(|arg| *arg == end).count(), 1, "{args:?}");
+    let start_index = args.iter().position(|arg| arg == start).unwrap();
+    let end_index = args.iter().position(|arg| arg == end).unwrap();
+    assert!(
+        args[..start_index].iter().any(|arg| arg == "sketch.o"),
+        "{args:?}"
+    );
+    for lib in ["lib_a.a", "lib_b.a", "-lm", "-luser"] {
+        assert!(
+            args[start_index + 1..end_index]
+                .iter()
+                .any(|arg| arg == lib),
+            "{args:?}"
+        );
+    }
+}

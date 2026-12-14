@@ -519,6 +519,31 @@ pub struct LinkerBase {
 }
 
 impl LinkerBase {
+    /// Put archive inputs in one GNU ld rescan group. Some platform configs
+    /// already add group markers around their libraries; fold those into the
+    /// outer group so project archives participate in the same rescan.
+    pub fn append_archive_group(
+        args: &mut Vec<String>,
+        archives: &[PathBuf],
+        libraries: impl IntoIterator<Item = String>,
+    ) {
+        const START: &str = "-Wl,--start-group";
+        const END: &str = "-Wl,--end-group";
+
+        args.push(START.to_owned());
+        args.extend(
+            archives
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
+        args.extend(
+            libraries
+                .into_iter()
+                .filter(|arg| !matches!(arg.as_str(), START | END)),
+        );
+        args.push(END.to_owned());
+    }
+
     /// Collect all .o files from a directory.
     pub fn collect_objects(dir: &Path) -> Vec<PathBuf> {
         let mut objects = Vec::new();

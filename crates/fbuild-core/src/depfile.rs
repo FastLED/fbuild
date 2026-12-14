@@ -35,36 +35,24 @@ pub fn parse_dependencies(contents: &str) -> Vec<String> {
 }
 
 /// Byte offset of the first byte after the rule separator (`:`) that is
-/// followed by whitespace. A drive-letter colon (`C:`) inside the target is not
-/// a separator.
+/// followed by whitespace or the end of input.
 fn prerequisites_start(contents: &str) -> usize {
     let bytes = contents.as_bytes();
     let mut i = 0;
-    while i + 1 < bytes.len() {
+    while i < bytes.len() {
         match bytes[i] {
             b'\\' => {
                 // Escaped character: never a separator, and never a target colon.
                 i += 2;
                 continue;
             }
-            b':' if bytes[i + 1].is_ascii_whitespace() && !is_drive_letter_colon(bytes, i) => {
+            b':' if bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace) => {
                 return i + 1;
             }
             _ => i += 1,
         }
     }
     0
-}
-
-fn is_drive_letter_colon(bytes: &[u8], index: usize) -> bool {
-    if index < 1 || !bytes[index - 1].is_ascii_alphabetic() {
-        return false;
-    }
-    if index >= 2 {
-        return false;
-    }
-    // Exactly `X:` at the very start of the file: a Windows drive target.
-    true
 }
 
 /// Split a prerequisite list into paths, honouring Make's escapes.
@@ -75,28 +63,36 @@ fn tokenize(source: &str) -> Vec<String> {
 
     while let Some(ch) = chars.next() {
         match ch {
-            '\\' => match chars.peek().copied() {
-                // Line continuation: `\<newline>` (and `\<CR><LF>`).
-                Some('\n') | Some('\r') => {
-                    // Consume the `\r`; the following `\n` is consumed too.
-                    if chars.peek() == Some(&'\r') {
-                        chars.next();
-                        if chars.peek() == Some(&'\n') {
-                            chars.next();
-                        }
-                    } else {
-                        chars.next();
-                    }
-                    flush(&mut current, &mut paths);
+            '\\' => {
+                let mut backslashes = 1;
+                while chars.next_if_eq(&'\\').is_some() {
+                    backslashes += 1;
                 }
-                // Escaped space/tab/`#`/`:` become literal characters.
-                Some(' ') | Some('\t') | Some('#') | Some(':') => {
-                    if let Some(escaped) = chars.next() {
+                match chars.peek().copied() {
+                    Some(space @ (' ' | '\t')) => {
+                        current.extend(std::iter::repeat_n('\\', backslashes / 2));
+                        chars.next();
+                        if backslashes.is_multiple_of(2) {
+                            flush(&mut current, &mut paths);
+                        } else {
+                            current.push(space);
+                        }
+                    }
+                    Some(escaped @ ('#' | ':')) => {
+                        current.extend(std::iter::repeat_n('\\', backslashes - 1));
+                        chars.next();
                         current.push(escaped);
                     }
+                    Some('\n' | '\r') => {
+                        current.extend(std::iter::repeat_n('\\', backslashes - 1));
+                        if chars.next() == Some('\r') {
+                            chars.next_if_eq(&'\n');
+                        }
+                        flush(&mut current, &mut paths);
+                    }
+                    _ => current.extend(std::iter::repeat_n('\\', backslashes)),
                 }
-                _ => current.push('\\'),
-            },
+            }
             '$' if chars.peek() == Some(&'$') => {
                 chars.next();
                 current.push('$');

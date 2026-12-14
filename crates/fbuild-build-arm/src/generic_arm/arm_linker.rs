@@ -116,14 +116,15 @@ impl ArmLinker {
             args.push(obj.to_string_lossy().to_string());
         }
 
-        // Core objects passed directly (not archived) for LTO compatibility
-        for archive in archives {
-            args.push(archive.to_string_lossy().to_string());
-        }
-
-        // Linker libraries from config
-        args.extend(self.mcu_config.linker_libs.iter().cloned());
-        args.extend(extra.libs.iter().cloned());
+        crate::linker::LinkerBase::append_archive_group(
+            &mut args,
+            archives,
+            self.mcu_config
+                .linker_libs
+                .iter()
+                .chain(&extra.libs)
+                .cloned(),
+        );
 
         args
     }
@@ -301,6 +302,26 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn archives_and_libraries_share_one_group() {
+        let mut config = test_config();
+        config.linker_libs.insert(0, "-Wl,--start-group".to_owned());
+        config.linker_libs.push("-Wl,--end-group".to_owned());
+        let linker = ArmLinker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/cores/variant/linker.ld"),
+            config,
+            BuildProfile::Release,
+            Some(65536),
+            Some(20480),
+            false,
+        );
+        crate::assert_archive_group(&linker);
     }
 
     #[test]

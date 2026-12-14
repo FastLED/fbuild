@@ -211,6 +211,10 @@ pub struct CompileManyRequest {
     pub sketch_jobs: Option<usize>,
     /// Build profile (release / quick).
     pub profile: BuildProfile,
+    /// Shrinking mode forwarded to every sketch build.
+    pub shrink: crate::shrink::ShrinkMode,
+    /// Prebuilt artifact policy forwarded to every sketch build.
+    pub prebuilt_libs: crate::prebuilt::PrebuiltPolicy,
     /// Verbose compiler output.
     pub verbose: bool,
     /// `PLATFORMIO_*` env-var overlay forwarded to each per-sketch
@@ -335,35 +339,21 @@ fn platform_for_board(board: &str, project_dir: Option<&std::path::Path>) -> Res
     crate::resolution::platform_for_board(board, project_dir)
 }
 
-/// Build a single sketch through the platform orchestrator.
-///
-/// `jobs` controls intra-build parallelism (passed through to the
-/// orchestrator's per-build thread pool).
-async fn build_one_sketch(inputs: SketchBuildInputs) -> SketchResult {
-    let SketchBuildInputs {
-        sketch,
-        env_name,
-        platform,
-        profile,
-        jobs,
-        verbose,
-        stage,
-        pio_env,
-    } = inputs;
-    let start = Instant::now();
-    let build_dir = fbuild_packages::Cache::new(&sketch).get_build_dir(&env_name, profile);
-    let params = BuildParams {
-        prebuilt_libs: Default::default(),
-        project_dir: sketch.clone(),
-        shrink: Default::default(),
-        env_name: env_name.clone(),
+fn sketch_build_params(inputs: &SketchBuildInputs) -> BuildParams {
+    let build_dir =
+        fbuild_packages::Cache::new(&inputs.sketch).get_build_dir(&inputs.env_name, inputs.profile);
+    BuildParams {
+        prebuilt_libs: inputs.prebuilt_libs,
+        project_dir: inputs.sketch.clone(),
+        shrink: inputs.shrink,
+        env_name: inputs.env_name.clone(),
         clean_all: false,
         clean_only: false,
         clean: false,
-        profile,
+        profile: inputs.profile,
         build_dir,
-        verbose,
-        jobs: Some(jobs),
+        verbose: inputs.verbose,
+        jobs: Some(inputs.jobs),
         generate_compiledb: false,
         compiledb_only: false,
         log_sender: None,
@@ -371,12 +361,33 @@ async fn build_one_sketch(inputs: SketchBuildInputs) -> SketchResult {
         symbol_analysis_path: None,
         no_timestamp: true,
         src_dir: None,
-        pio_env: pio_env.into_iter().collect(),
+        pio_env: inputs
+            .pio_env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
         extra_build_flags: Vec::new(),
         watch_set_cache: None,
         bloat_analysis: false,
         caller_path: None,
-    };
+    }
+}
+
+/// Build a single sketch through the platform orchestrator.
+///
+/// `jobs` controls intra-build parallelism (passed through to the
+/// orchestrator's per-build thread pool).
+async fn build_one_sketch(inputs: SketchBuildInputs) -> SketchResult {
+    let start = Instant::now();
+    let params = sketch_build_params(&inputs);
+    let SketchBuildInputs {
+        sketch,
+        env_name,
+        platform,
+        profile,
+        stage,
+        ..
+    } = inputs;
 
     let outcome = match get_orchestrator(platform) {
         Ok(orch) => orch.build(&params).await,
@@ -458,6 +469,8 @@ pub struct SketchBuildInputs {
     pub jobs: usize,
     pub verbose: bool,
     pub stage: Stage,
+    pub shrink: crate::shrink::ShrinkMode,
+    pub prebuilt_libs: crate::prebuilt::PrebuiltPolicy,
     /// `PLATFORMIO_*` env-var overlay forwarded to `BuildParams.pio_env`.
     pub pio_env: HashMap<String, String>,
 }
@@ -559,6 +572,8 @@ pub async fn compile_many_with(
             jobs: framework_jobs,
             verbose: req.verbose,
             stage: Stage::Stage1Framework,
+            shrink: req.shrink,
+            prebuilt_libs: req.prebuilt_libs,
             pio_env: req.pio_env.clone(),
         })
         .await;
@@ -598,14 +613,11 @@ pub async fn compile_many_with(
         run_stage2(
             &rest,
             platform,
-            req.profile,
+            &req,
             sketch_jobs,
-            req.verbose,
             builder,
-            &req.pio_env,
             stage1_core_seed.as_deref(),
             &stage1_env,
-            req.diag_stage2,
         )
         .await
     };
@@ -639,19 +651,24 @@ pub async fn compile_many_with(
 /// before calling the orchestrator, so the framework recompile is skipped
 /// (FastLED/fbuild#335). Pass `None` to disable seeding (e.g. stage 1
 /// failed).
-#[allow(clippy::too_many_arguments)]
 async fn run_stage2(
     rest: &[(PathBuf, String)],
     platform: Platform,
-    profile: BuildProfile,
+    req: &CompileManyRequest,
     sketch_jobs: usize,
-    verbose: bool,
     builder: &(dyn SketchBuilder + Send + Sync),
-    pio_env: &HashMap<String, String>,
     stage1_core_seed: Option<&Path>,
     stage1_env: &str,
-    diag_stage2: bool,
 ) -> Vec<SketchResult> {
+    let CompileManyRequest {
+        profile,
+        verbose,
+        shrink,
+        prebuilt_libs,
+        ref pio_env,
+        diag_stage2,
+        ..
+    } = *req;
     let total = rest.len();
     let cap = sketch_jobs.min(total).max(1);
     tracing::info!(
@@ -715,6 +732,8 @@ async fn run_stage2(
                     jobs: jobs_per_worker,
                     verbose,
                     stage: Stage::Stage2Sketch,
+                    shrink,
+                    prebuilt_libs,
                     pio_env,
                 })
                 .await;
@@ -752,6 +771,10 @@ async fn run_stage2(
         .map(|slot| slot.expect("stage-2 worker filled every slot"))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "compile_many_policy_tests.rs"]
+mod policy_tests;
 
 #[cfg(test)]
 mod tests {
@@ -918,6 +941,8 @@ mod tests {
     #[tokio::test]
     async fn empty_sketch_list_errors_out() {
         let req = CompileManyRequest {
+            shrink: Default::default(),
+            prebuilt_libs: Default::default(),
             board: "uno".to_string(),
             sketches: Vec::new(),
             framework_jobs: None,
@@ -935,6 +960,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("nope");
         let req = CompileManyRequest {
+            shrink: Default::default(),
+            prebuilt_libs: Default::default(),
             board: "uno".to_string(),
             sketches: vec![missing],
             framework_jobs: None,
@@ -956,6 +983,8 @@ mod tests {
         )
         .unwrap();
         let req = CompileManyRequest {
+            shrink: Default::default(),
+            prebuilt_libs: Default::default(),
             board: "esp32dev".to_string(),
             sketches: vec![tmp.path().to_path_buf()],
             framework_jobs: None,

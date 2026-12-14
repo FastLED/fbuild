@@ -77,6 +77,16 @@ pub async fn build_ci_pio_env(
     env
 }
 
+pub(super) fn report_ci_build_dir(build_dir: Option<&str>) {
+    if let Some(dir) = build_dir {
+        output::warn(format!(
+            "--build-dir {} is accepted for pio ci compatibility but not yet honored; outputs go to {}/...",
+            dir,
+            fbuild_paths::get_project_build_root(std::path::Path::new(".")).display()
+        ));
+    }
+}
+
 /// Handler for `fbuild compile-many` (FastLED/fbuild#238).
 ///
 /// Runs the two-stage compile-many primitive in-process via the existing
@@ -92,6 +102,8 @@ pub struct CompileManyArgs {
     pub quick: bool,
     pub release: bool,
     pub verbose: bool,
+    pub shrink: fbuild_build::shrink::ShrinkMode,
+    pub prebuilt_libs: fbuild_build::prebuilt::PrebuiltPolicy,
     pub diag_stage2: bool,
     pub sketches: Vec<String>,
     pub pio_env: std::collections::HashMap<String, String>,
@@ -108,18 +120,17 @@ pub async fn run_compile_many(args: CompileManyArgs) -> fbuild_core::Result<()> 
         quick,
         release,
         verbose,
+        shrink,
+        prebuilt_libs,
         diag_stage2,
         sketches,
         pio_env,
     } = args;
 
-    let profile = if release {
-        fbuild_core::BuildProfile::Release
-    } else if quick {
+    // CI defaults to the same release profile as `fbuild build`.
+    let profile = if quick && !release {
         fbuild_core::BuildProfile::Quick
     } else {
-        // Default to release: matches `fbuild build`'s default profile so
-        // CI builds aren't silently dropped into quick mode.
         fbuild_core::BuildProfile::Release
     };
 
@@ -133,6 +144,8 @@ pub async fn run_compile_many(args: CompileManyArgs) -> fbuild_core::Result<()> 
         sketch_jobs,
         profile,
         verbose,
+        shrink,
+        prebuilt_libs,
         pio_env,
         diag_stage2,
     };

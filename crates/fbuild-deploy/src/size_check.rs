@@ -342,6 +342,33 @@ pub fn check_artifact_fits_flash(
     Ok(())
 }
 
+/// Deploy preflight: reject an artifact whose flash payload exceeds the
+/// board's flash region, before any external flasher is spawned.
+///
+/// Thin wrapper over [`check_artifact_fits_flash`] that takes the *loaded*
+/// `BoardConfig` the deployer will flash with, so a caller cannot pass a
+/// different board name / ceiling than the one the flash tool is configured
+/// from (FastLED/fbuild#2389).
+///
+/// `skip` forwards the request's `--skip-flash-size-preflight` escape hatch
+/// (the same flag the ESP32 deployer uses for its own image-header preflight)
+/// and only bypasses *this* bytes-vs-flash check.
+pub fn preflight_artifact_for_board(
+    artifact: &Path,
+    board: &fbuild_config::BoardConfig,
+    skip: bool,
+) -> Result<()> {
+    if skip {
+        tracing::debug!(
+            board = board.board.as_str(),
+            artifact = %artifact.display(),
+            "skip pre-deploy artifact size check (--skip-flash-size-preflight)"
+        );
+        return Ok(());
+    }
+    check_artifact_fits_flash(artifact, board.max_flash, &board.board)
+}
+
 #[cfg(test)]
 #[path = "size_check_tests.rs"]
 mod tests;
