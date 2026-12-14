@@ -35,18 +35,25 @@ impl CacheBudget {
         Self::compute_with_disk_size(total_disk)
     }
 
-    /// Compute budgets with a known disk size (for testing).
+    /// Compute budgets with a known disk size, respecting env overrides.
     pub fn compute_with_disk_size(total_disk: u64) -> Self {
+        Self::compute_with_overrides(total_disk, parse_env_size)
+    }
+
+    fn compute_with_overrides(
+        total_disk: u64,
+        read_override: impl Fn(&str) -> Option<u64>,
+    ) -> Self {
         let phase_by_disk = (total_disk as f64 * PHASE_DISK_PERCENT) as u64;
         let combined_by_disk = (total_disk as f64 * COMBINED_DISK_PERCENT) as u64;
 
-        let archive_budget = parse_env_size("FBUILD_CACHE_ARCHIVE_BUDGET")
+        let archive_budget = read_override("FBUILD_CACHE_ARCHIVE_BUDGET")
             .unwrap_or_else(|| DEFAULT_ARCHIVE_BUDGET.min(phase_by_disk));
 
-        let installed_budget = parse_env_size("FBUILD_CACHE_INSTALLED_BUDGET")
+        let installed_budget = read_override("FBUILD_CACHE_INSTALLED_BUDGET")
             .unwrap_or_else(|| DEFAULT_INSTALLED_BUDGET.min(phase_by_disk));
 
-        let high_watermark = parse_env_size("FBUILD_CACHE_HIGH_WATERMARK")
+        let high_watermark = read_override("FBUILD_CACHE_HIGH_WATERMARK")
             .unwrap_or_else(|| DEFAULT_HIGH_WATERMARK.min(combined_by_disk));
 
         let low_watermark = (high_watermark as f64 * LOW_WATERMARK_RATIO) as u64;
@@ -164,7 +171,7 @@ mod tests {
     fn test_budget_autoscales_to_disk() {
         // Small disk: 100 GB
         let small_disk = 100 * 1024 * 1024 * 1024_u64;
-        let budget = CacheBudget::compute_with_disk_size(small_disk);
+        let budget = CacheBudget::compute_with_overrides(small_disk, |_| None);
 
         // 5% of 100 GB = 5 GB < 15 GB cap, so should be 5 GB
         assert_eq!(budget.archive_budget, 5 * 1024 * 1024 * 1024);
@@ -181,7 +188,7 @@ mod tests {
     fn test_budget_caps_on_large_disk() {
         // Very large disk: 2 TB
         let large_disk = 2 * 1024 * 1024 * 1024 * 1024_u64;
-        let budget = CacheBudget::compute_with_disk_size(large_disk);
+        let budget = CacheBudget::compute_with_overrides(large_disk, |_| None);
 
         // 5% of 2 TB = 102 GB > 15 GB cap, so capped at 15 GB
         assert_eq!(budget.archive_budget, 15 * 1024 * 1024 * 1024);
@@ -192,8 +199,26 @@ mod tests {
     }
 
     #[test]
+    fn test_explicit_budgets_override_disk_defaults() {
+        let gib = 1024 * 1024 * 1024_u64;
+        let budget = CacheBudget::compute_with_overrides(100 * gib, |key| {
+            let value = match key {
+                "FBUILD_CACHE_ARCHIVE_BUDGET" => "2G",
+                "FBUILD_CACHE_INSTALLED_BUDGET" => "6G",
+                "FBUILD_CACHE_HIGH_WATERMARK" => "8G",
+                _ => return None,
+            };
+            parse_human_size(value)
+        });
+        assert_eq!(budget.archive_budget, 2 * gib);
+        assert_eq!(budget.installed_budget, 6 * gib);
+        assert_eq!(budget.high_watermark, 8 * gib);
+        assert_eq!(budget.low_watermark, (8.0 * gib as f64 * 0.8) as u64);
+    }
+
+    #[test]
     fn test_low_watermark_is_80_percent() {
-        let budget = CacheBudget::compute_with_disk_size(200 * 1024 * 1024 * 1024);
+        let budget = CacheBudget::compute_with_overrides(200 * 1024 * 1024 * 1024, |_| None);
         assert_eq!(
             budget.low_watermark,
             (budget.high_watermark as f64 * 0.80) as u64
