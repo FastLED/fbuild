@@ -37,6 +37,7 @@ fn ota_uploads_application_with_basic_auth_and_checks_reconnect() {
                 .unwrap();
         }
     });
+    // allow-direct-spawn: integration test invokes the fbuild CLI under test.
     let mut child = Command::new(env!("CARGO_BIN_EXE_fbuild"))
         .current_dir(project.path())
         .args([

@@ -364,42 +364,20 @@ pub async fn async_main() {
                 !skip_build,
             );
             if let Some(url) = ota {
-                async {
-                    let device = super::ota::connect(&url, ota_user, ota_password_stdin).await?;
-                    let image = if skip_build {
-                        fbuild_deploy::ota::existing_image(
-                            Path::new(&project_dir),
-                            environment.as_deref(),
-                        )?
-                    } else {
-                        run_build(
-                            project_dir,
-                            environment,
-                            clean,
-                            clean_all,
-                            verbose,
-                            None,
-                            false,
-                            true,
-                            false,
-                            None,
-                            None,
-                            no_timestamp,
-                            None,
-                            false,
-                            shrink_mode,
-                            prebuilt_policy,
-                        )
-                        .await?
-                        .ok_or_else(|| {
-                            fbuild_core::FbuildError::Other(
-                                "Build returned no OTA application".into(),
-                            )
-                        })?
-                        .into()
-                    };
-                    super::ota::upload(device, image).await
-                }
+                super::ota::deploy(
+                    url,
+                    ota_user,
+                    ota_password_stdin,
+                    project_dir,
+                    environment,
+                    clean,
+                    clean_all,
+                    verbose,
+                    no_timestamp,
+                    skip_build,
+                    shrink_mode,
+                    prebuilt_policy,
+                )
                 .await
             } else if platformio {
                 pio_deploy(
