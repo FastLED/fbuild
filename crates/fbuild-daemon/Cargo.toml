@@ -35,6 +35,7 @@ espflash-native = ["fbuild-deploy/espflash-native"]
 # and the wrapper-mode code path is gone.
 
 [dependencies]
+reqwest = { workspace = true }
 fbuild-core = { path = "../fbuild-core" }
 fbuild-config = { path = "../fbuild-config" }
 fbuild-paths = { path = "../fbuild-paths" }
@@ -72,10 +73,6 @@ workspace = true
 [dev-dependencies]
 fbuild-test-support = { path = "../fbuild-test-support" }
 tokio-tungstenite = { workspace = true }
-# reqwest is used by tests/test_emu_endpoint.rs to issue a real HTTP POST
-# against a router mounted on an ephemeral loopback port, matching the
-# client-side path that fails in issue #130.
-reqwest = { workspace = true }
 
 [lints]
 workspace = true

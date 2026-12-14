@@ -39,6 +39,7 @@ pub mod ide;
 pub mod ide_debug;
 pub mod install;
 pub mod libraries;
+pub mod link;
 pub mod lnk;
 mod lnk_materialize;
 pub mod monitor_parse;
