@@ -159,7 +159,10 @@ def home_dir() -> Path:
 
 
 def pio_platforms_dir() -> Path:
-    return home_dir() / ".platformio" / "platforms"
+    core_dir = os.environ.get("PLATFORMIO_CORE_DIR")
+    return (
+        Path(core_dir).expanduser() if core_dir else home_dir() / ".platformio"
+    ) / "platforms"
 
 
 def assets_boards_dir() -> Path:
