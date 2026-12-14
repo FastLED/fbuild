@@ -31,7 +31,8 @@ impl CmsisAtmel {
                 Some(CMSIS_ATMEL_SHA256),
                 CacheSubdir::Platforms,
                 project_dir,
-            ),
+            )
+            .with_shared_seed(Self::validate),
         }
     }
 
@@ -85,7 +86,7 @@ impl CmsisAtmel {
 
     /// Get the CMSIS/Device/ATMEL include directory (contains sam.h, samd21.h, etc.).
     pub fn get_device_include_dir(&self) -> PathBuf {
-        let root = find_device_root(&self.base.install_path());
+        let root = find_device_root(self.base.installed_path().as_path());
         root.join("CMSIS").join("Device").join("ATMEL")
     }
 }
@@ -112,7 +113,7 @@ fn find_device_root(install_dir: &Path) -> PathBuf {
 impl crate::Package for CmsisAtmel {
     async fn ensure_installed(&self) -> fbuild_core::Result<PathBuf> {
         if self.is_installed() {
-            return Ok(find_device_root(&self.base.install_path()));
+            return Ok(find_device_root(self.base.installed_path().as_path()));
         }
 
         let install_path = self.base.staged_install(Self::validate).await?;
@@ -123,7 +124,7 @@ impl crate::Package for CmsisAtmel {
         if !self.base.is_cached() {
             return false;
         }
-        let root = find_device_root(&self.base.install_path());
+        let root = find_device_root(self.base.installed_path().as_path());
         root.join("CMSIS")
             .join("Device")
             .join("ATMEL")
