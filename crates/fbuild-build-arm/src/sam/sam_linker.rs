@@ -116,6 +116,22 @@ impl SamLinker {
     }
 }
 
+/// Core syscalls place the heap at `_end`, which some vendor scripts
+/// (ClearCore) leave out while marking the same address `__end__`. GNU ld
+/// evaluates the right-hand side even where a script such as the Due's defines
+/// `_end` itself, so the alias is only added for scripts that need it.
+const HEAP_END_SCRIPT_NAME: &str = "heap_end.ld";
+const HEAP_END_SCRIPT: &str = "PROVIDE(_end = __end__);\n";
+
+fn needs_heap_end_alias(linker_script: &str) -> bool {
+    let defines = |symbol: &str| {
+        linker_script
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| token == symbol)
+    };
+    defines("__end__") && !defines("_end")
+}
+
 #[async_trait::async_trait]
 impl Linker for SamLinker {
     fn link_command(
@@ -176,6 +192,13 @@ impl Linker for SamLinker {
                     .cloned(),
             ),
         );
+        // An unreadable script fails the link anyway, with ld's own message.
+        if std::fs::read_to_string(&self.linker_script_path)
+            .is_ok_and(|script| needs_heap_end_alias(&script))
+        {
+            let alias = output_dir.join(HEAP_END_SCRIPT_NAME);
+            args.push(alias.to_string_lossy().into_owned());
+        }
         args
     }
 
@@ -191,6 +214,7 @@ impl Linker for SamLinker {
         extra: &LinkExtraArgs,
     ) -> Result<PathBuf> {
         std::fs::create_dir_all(output_dir)?;
+        std::fs::write(output_dir.join(HEAP_END_SCRIPT_NAME), HEAP_END_SCRIPT)?;
         let elf_path = output_dir.join("firmware.elf");
 
         let args = self.link_command(objects, archives, output_dir, extra);
@@ -306,6 +330,16 @@ mod tests {
             false,
         );
         crate::assert_archive_group(&linker);
+    }
+
+    #[test]
+    fn heap_end_alias_is_only_for_scripts_without_underscore_end() {
+        assert!(needs_heap_end_alias(
+            ".heap : { __end__ = .; PROVIDE(end = .); }"
+        ));
+        assert!(!needs_heap_end_alias("__end__ = .; _end = . ;"));
+        assert!(!needs_heap_end_alias(". = ALIGN(4); _end = . ;"));
+        assert!(!needs_heap_end_alias("__bss_end__ = .;"));
     }
 
     #[test]

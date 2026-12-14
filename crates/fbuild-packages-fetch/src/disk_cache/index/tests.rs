@@ -621,3 +621,47 @@ fn test_is_corruption_error_classification() {
     assert!(!CacheIndex::is_corruption_error(&readonly));
     assert!(!CacheIndex::is_corruption_error(&cantopen));
 }
+
+#[test]
+fn test_record_returns_written_entry_even_if_evicted() {
+    let idx = CacheIndex::open_in_memory().unwrap();
+    // A trigger removes the row before a separate lookup can see it.
+    idx.conn
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER evict_insert AFTER INSERT ON entries
+             WHEN NEW.version = 'insert'
+             BEGIN DELETE FROM entries WHERE id = NEW.id; END;
+             CREATE TRIGGER evict_update AFTER UPDATE ON entries
+             WHEN NEW.version = 'update'
+             BEGIN DELETE FROM entries WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+
+    let kind = Kind::Packages;
+    let url = "https://example.com/package.tar.gz";
+    for version in ["insert", "update"] {
+        if version == "update" {
+            idx.record_install(kind, url, version, "previous", 1)
+                .unwrap();
+        }
+        let archive = idx
+            .record_archive(kind, url, version, "archive", 100, "sha")
+            .unwrap();
+        assert_eq!(archive.archive_path.as_deref(), Some("archive"));
+        assert_eq!(archive.archive_bytes, Some(100));
+        assert!(idx.lookup(kind, url, version).unwrap().is_none());
+
+        if version == "update" {
+            idx.record_archive(kind, url, version, "previous", 1, "old")
+                .unwrap();
+        }
+        let install = idx
+            .record_install(kind, url, version, "install", 200)
+            .unwrap();
+        assert_eq!(install.installed_path.as_deref(), Some("install"));
+        assert_eq!(install.installed_bytes, Some(200));
+        assert!(idx.lookup(kind, url, version).unwrap().is_none());
+    }
+}

@@ -19,11 +19,15 @@ pub mod teensy;
 
 #[cfg(test)]
 fn assert_archive_group(linker: &impl linker::Linker) {
-    use std::path::{Path, PathBuf};
+    use fbuild_core::path::NormalizedPath;
+    use std::path::Path;
 
     let args = linker.link_command(
-        &[PathBuf::from("sketch.o")],
-        &[PathBuf::from("lib_a.a"), PathBuf::from("lib_b.a")],
+        &[NormalizedPath::new("sketch.o").into_path_buf()],
+        &[
+            NormalizedPath::new("lib_a.a").into_path_buf(),
+            NormalizedPath::new("lib_b.a").into_path_buf(),
+        ],
         Path::new("out"),
         &linker::LinkExtraArgs {
             libs: vec!["-luser".to_owned()],

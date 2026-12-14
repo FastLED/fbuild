@@ -202,8 +202,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: Set up uv
         uses: astral-sh/setup-uv@v3
-        with:
-          python-version: "3.12"
       # Workspace tests also link the embedded-Python test target, even
       # when its tests are ignored. Use the same managed interpreter on
       # hosted runners and locally instead of relying on host dev packages.
@@ -337,8 +335,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: Set up uv
         uses: astral-sh/setup-uv@v3
-        with:
-          python-version: "3.12"
       # Own build-cache store: this job cross-links two release targets and
       # must not compete with (or poison) the test job's cache generation.
       - name: Provision cold-build disk capacity
@@ -386,13 +382,12 @@ jobs:
     # PYO3_PYTHON libdir into the test binaries' RUNPATH (#1487).
     name: Python facade tests (ubuntu-latest)
     runs-on: ${{ needs.pool-python-facade.result == 'success' && fromJSON(needs.pool-python-facade.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
-    # 35 min, not 20: cold merge-group refs never restore a warm build cache
-    # (`save-cache` skips non-default refs), so `Setup soldr` (`soldr-cook` in
-    # dev profile) runs ~18-20 min on the Dell pool before the test step starts
-    # (2026-12-11 merge-group runs 48704522642, 48712567825, 48712945732, and
-    # 48719148944 were all killed at the old 20-min cap, ejecting otherwise
-    # green PRs from the merge queue). 35 still bounds a wedged job.
-    timeout-minutes: 35
+    # 45 min (FastLED/fbuild#2397): on a cold Dell cache, `soldr cook` +
+    # building and running the facade test target takes ~38 min (run
+    # 48729650850); hitting the old 20-min cap cancelled the job before
+    # build-cache could save, trapping subsequent merge-queue runs in a
+    # cold-cache timeout loop.
+    timeout-minutes: 45
     env:
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
       SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
@@ -418,8 +413,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: Set up uv
         uses: astral-sh/setup-uv@v3
-        with:
-          python-version: "3.10"
+      # Export PYO3_PYTHON/PYTHONHOME before Setup soldr so `soldr cook`
+      # compiles pyo3 crates against the same Python 3.10 interpreter used by
+      # the facade tests (FastLED/fbuild#2397).
+      - name: Select facade test interpreter
+        run: |
+          uv python install 3.10
+          PYO3_PYTHON="$(uv python find --managed-python 3.10)"
+          echo "PYO3_PYTHON=$PYO3_PYTHON" >> "$GITHUB_ENV"
+          PYTHONHOME="$("$PYO3_PYTHON" -c 'import sys; print(sys.prefix)')"
+          echo "PYTHONHOME=$PYTHONHOME" >> "$GITHUB_ENV"
       - name: Setup soldr
         uses: forge-ci/setup-soldr@v0
         with:
@@ -438,13 +441,6 @@ jobs:
           prebuild-deps-flags: ""
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           linker: platform-default
-      - name: Run embedded-CPython facade tests
-        run: |
-          uv python install 3.10
-          PYO3_PYTHON="$(uv python find 3.10)"
-          echo "PYO3_PYTHON=$PYO3_PYTHON" >> "$GITHUB_ENV"
-          PYTHONHOME="$("$PYO3_PYTHON" -c 'import sys; print(sys.prefix)')"
-          echo "PYTHONHOME=$PYTHONHOME" >> "$GITHUB_ENV"
       - name: Test (python facades, --ignored)
         id: tests
         run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-python --test python_facades -- --ignored

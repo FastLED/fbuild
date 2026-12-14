@@ -41,7 +41,13 @@ pub struct IncludeRef {
 enum State {
     Code,
     LineComment,
-    BlockComment,
+    /// Inside `/* ... */` — remembers whether only whitespace and/or block
+    /// comments preceded the `/*` on its starting line, so the comment closes
+    /// back into "still at line start in code" (C++ translation phase 3 turns a
+    /// comment into a single space). Mirrors `active::LexState`.
+    BlockComment {
+        opened_at_line_start: bool,
+    },
     /// Inside `"..."` — `\` escapes the next byte.
     StringLit,
     /// Inside `'...'` — `\` escapes the next byte.
@@ -149,7 +155,13 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
             }
             line += 1;
             line_start = i + 1;
-            at_line_start_in_code = state == State::Code;
+            at_line_start_in_code = match state {
+                State::Code => true,
+                State::BlockComment {
+                    opened_at_line_start,
+                } => opened_at_line_start,
+                _ => false,
+            };
             i += 1;
             continue;
         }
@@ -158,9 +170,12 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
             State::LineComment => {
                 i += 1;
             }
-            State::BlockComment => {
+            State::BlockComment {
+                opened_at_line_start,
+            } => {
                 if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
                     state = State::Code;
+                    at_line_start_in_code = opened_at_line_start;
                     i += 2;
                 } else {
                     i += 1;
@@ -203,9 +218,10 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
                     continue;
                 }
                 if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-                    state = State::BlockComment;
+                    state = State::BlockComment {
+                        opened_at_line_start: at_line_start_in_code,
+                    };
                     i += 2;
-                    at_line_start_in_code = false;
                     continue;
                 }
                 if matches!(b, b'R' | b'L' | b'u' | b'U') {
@@ -394,6 +410,40 @@ pub(crate) fn raw_string_close_len(bytes: &[u8], i: usize, delim: &[u8]) -> Opti
     }
 }
 
+/// Skip horizontal whitespace and single-line `/* ... */` comments.
+///
+/// C++ translation phase 3 replaces a comment with a single space, so
+/// `# /* c */ include <x.h>` and `#include /* c */ <x.h>` are valid directives
+/// (FastLED/fbuild#2350). A comment containing a newline is deliberately not
+/// skipped: this scanner tracks `line`/`line_start` in its caller and a
+/// directive never spans a logical line.
+fn skip_directive_blanks(bytes: &[u8], mut p: usize) -> usize {
+    loop {
+        while p < bytes.len() && is_horizontal_ws(bytes[p]) {
+            p += 1;
+        }
+        if p + 1 >= bytes.len() || bytes[p] != b'/' || bytes[p + 1] != b'*' {
+            return p;
+        }
+        let mut k = p + 2;
+        let mut after_close = None;
+        while k + 1 < bytes.len() {
+            if bytes[k] == b'\n' {
+                return p;
+            }
+            if bytes[k] == b'*' && bytes[k + 1] == b'/' {
+                after_close = Some(k + 2);
+                break;
+            }
+            k += 1;
+        }
+        match after_close {
+            Some(after) => p = after,
+            None => return p,
+        }
+    }
+}
+
 /// Try to parse a `#include` directive starting at `bytes[hash_pos] = '#'`.
 /// Returns `(IncludeRef, bytes_consumed_from_hash_pos)` or `None` if this is
 /// some other preprocessor directive.
@@ -403,17 +453,11 @@ fn try_parse_include(
     line: u32,
     line_start: usize,
 ) -> Option<(IncludeRef, usize)> {
-    let mut p = hash_pos + 1;
-    while p < bytes.len() && is_horizontal_ws(bytes[p]) {
-        p += 1;
-    }
+    let mut p = skip_directive_blanks(bytes, hash_pos + 1);
     if p + 7 > bytes.len() || &bytes[p..p + 7] != b"include" {
         return None;
     }
-    p += 7;
-    while p < bytes.len() && is_horizontal_ws(bytes[p]) {
-        p += 1;
-    }
+    p = skip_directive_blanks(bytes, p + 7);
     if p >= bytes.len() {
         return None;
     }

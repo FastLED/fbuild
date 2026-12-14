@@ -32,6 +32,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v3
+        with:
+          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).
+          version: "0.13.15"
       - id: select
         env:
           EVENT: ${{ github.event_name }}
