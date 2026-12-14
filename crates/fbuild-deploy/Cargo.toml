@@ -17,6 +17,7 @@ default = ["espflash-native"]
 espflash-native = ["dep:espflash", "dep:md-5"]
 
 [dependencies]
+reqwest = { workspace = true }
 fbuild-core = { path = "../fbuild-core" }
 fbuild-config = { path = "../fbuild-config" }
 fbuild-packages = { path = "../fbuild-packages" }

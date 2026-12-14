@@ -306,6 +306,21 @@ pub enum Commands {
     },
     /// Deploy firmware to device
     Deploy {
+        /// Upload the ESP application via FastLED HTTP OTA (e.g. http://lights.local).
+        /// Plain HTTP exposes credentials and firmware. Use only on a trusted LAN.
+        #[arg(long, value_name = "URL", conflicts_with_all = [
+            "port", "monitor", "qemu", "platformio", "lease_id", "lease_wait",
+            "transport", "protocol", "to", "target", "emulator", "baud_rate",
+            "output_dir", "timeout", "admin", "no_admin", "expect", "halt_on_error",
+            "halt_on_success", "no_probe_rs", "skip_flash_size_preflight",
+        ])]
+        ota: Option<String>,
+        /// HTTP Basic username (default: admin). Prompt for a password on HTTP 401.
+        #[arg(long, requires = "ota")]
+        ota_user: Option<String>,
+        /// Read one password line from stdin. An empty line explicitly selects a blank password.
+        #[arg(long, requires = "ota")]
+        ota_password_stdin: bool,
         project_dir: Option<String>,
         #[arg(short = 'e', long)]
         environment: Option<String>,

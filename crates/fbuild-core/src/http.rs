@@ -49,6 +49,17 @@ pub fn registry_user_agent() -> String {
     format!("PlatformIO/6.2.0 (fbuild/{})", env!("CARGO_PKG_VERSION"))
 }
 
+/// Direct device connections must never forward credentials or firmware to a proxy
+/// or follow a redirect to another endpoint.
+pub fn device_client() -> reqwest::Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(120))
+        .build()
+}
+
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
 /// Process-shared async [`reqwest::Client`]. Lazily built on first call.

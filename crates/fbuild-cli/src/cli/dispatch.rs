@@ -316,9 +316,13 @@ pub async fn async_main() {
                     prebuilt_policy,
                 )
                 .await
+                .map(|_| ())
             }
         }
         Some(Commands::Deploy {
+            ota,
+            ota_user,
+            ota_password_stdin,
             project_dir,
             environment,
             port,
@@ -359,7 +363,23 @@ pub async fn async_main() {
                 environment.as_deref(),
                 !skip_build,
             );
-            if platformio {
+            if let Some(url) = ota {
+                super::ota::deploy(
+                    url,
+                    ota_user,
+                    ota_password_stdin,
+                    project_dir,
+                    environment,
+                    clean,
+                    clean_all,
+                    verbose,
+                    no_timestamp,
+                    skip_build,
+                    shrink_mode,
+                    prebuilt_policy,
+                )
+                .await
+            } else if platformio {
                 pio_deploy(
                     &project_dir,
                     environment.as_deref(),
