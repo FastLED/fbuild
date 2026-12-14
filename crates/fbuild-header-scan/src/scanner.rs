@@ -11,7 +11,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::active::{active_source, defined_macro_names_logical};
+use crate::active::{
+    active_source, defined_macro_definitions_logical, defined_macro_names_logical,
+};
+use crate::condition::parse_integer_literal;
 
 /// Whether an include used `<...>` (system / search-path) or `"..."` (quoted /
 /// same-directory-first).
@@ -267,11 +270,76 @@ fn scan_logical(src: &str) -> Vec<IncludeRef> {
 
 /// Extract includes reachable through active preprocessor branches.
 ///
+/// Every macro name the reachable corpus `#define`s, plus the value of those
+/// whose every textual definition agrees on one integer literal.
+///
+/// A *name* alone leaves a guard undecidable: the walker visits each file once
+/// in BFS order, which is not preprocessor order, so a header-defined macro
+/// cannot be threaded to the guard that reads it (see [`Decision`]). A *value*
+/// that every definition agrees on is a different claim — there is no
+/// conflicting definition anywhere in the corpus to flip it, so the guard is
+/// decidable and the false-positive scan can be pruned (FastLED/fbuild#2426).
+/// A name defined with two different bodies stays a name only.
+#[derive(Debug, Default, Clone)]
+pub struct DefinedMacros {
+    names: HashSet<String>,
+    literals: HashMap<String, i64>,
+}
+
+impl DefinedMacros {
+    /// Collect `(name, body)` pairs, keeping only unanimously literal values.
+    pub fn from_definitions(defs: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut names = HashSet::new();
+        let mut agreed: HashMap<String, Option<i64>> = HashMap::new();
+        let mut conflicted: HashSet<String> = HashSet::new();
+        for (name, body) in defs {
+            let value = parse_integer_literal(&body);
+            match agreed.get(&name) {
+                None => {
+                    agreed.insert(name.clone(), value);
+                }
+                Some(previous) if *previous == value => {}
+                Some(_) => {
+                    conflicted.insert(name.clone());
+                }
+            }
+            names.insert(name);
+        }
+        let literals = agreed
+            .into_iter()
+            .filter(|(name, _)| !conflicted.contains(name))
+            .filter_map(|(name, value)| value.map(|value| (name, value)))
+            .collect();
+        Self { names, literals }
+    }
+
+    /// Names only, for callers that need the undecidable-name set alone.
+    pub fn from_names(names: HashSet<String>) -> Self {
+        Self {
+            names,
+            literals: HashMap::new(),
+        }
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    /// The agreed literal value of `name`, when the whole corpus agrees.
+    pub fn literal(&self, name: &str) -> Option<i64> {
+        self.literals.get(name).copied()
+    }
+
+    pub fn names(&self) -> &HashSet<String> {
+        &self.names
+    }
+}
+
 /// `defines` represents the compiler command line. Macros introduced by an
 /// active `#define` in the same file apply to subsequent lines, matching the
 /// part of preprocessing relevant to library discovery.
 pub fn scan_active(src: &str, defines: &HashMap<String, String>) -> Vec<IncludeRef> {
-    scan_active_with_known(src, defines, &HashSet::new())
+    scan_active_with_known(src, defines, &DefinedMacros::default())
 }
 
 /// [`scan_active`] told which macro names the wider corpus defines.
@@ -283,7 +351,7 @@ pub fn scan_active(src: &str, defines: &HashMap<String, String>) -> Vec<IncludeR
 pub fn scan_active_with_known(
     src: &str,
     defines: &HashMap<String, String>,
-    defined_somewhere: &HashSet<String>,
+    defined_somewhere: &DefinedMacros,
 ) -> Vec<IncludeRef> {
     let source = LogicalSource::new(src);
     let mut macros = defines.clone();
@@ -299,6 +367,12 @@ pub fn scan_active_with_known(
 /// Deliberately textual: the point is to know what the corpus *could* define,
 /// so conditionals must not filter it. Directives inside block comments and
 /// raw string literals are ignored.
+/// Every `(name, body)` a source `#define`s, in any branch.
+pub fn defined_macro_definitions(src: &str) -> Vec<(String, String)> {
+    let source = LogicalSource::new(src);
+    defined_macro_definitions_logical(&source.text)
+}
+
 pub fn defined_macro_names(src: &str) -> Vec<String> {
     let source = LogicalSource::new(src);
     defined_macro_names_logical(&source.text)
@@ -309,7 +383,7 @@ pub fn defined_macro_names(src: &str) -> Vec<String> {
 /// The LDF uses this for sketch translation units so a sketch-local feature
 /// define remains visible when its included headers are scanned.
 pub fn active_defines(src: &str, defines: &HashMap<String, String>) -> HashMap<String, String> {
-    active_defines_with_known(src, defines, &HashSet::new())
+    active_defines_with_known(src, defines, &DefinedMacros::default())
 }
 
 /// Return active source-local defines while treating macros defined elsewhere
@@ -317,7 +391,7 @@ pub fn active_defines(src: &str, defines: &HashMap<String, String>) -> HashMap<S
 pub fn active_defines_with_known(
     src: &str,
     defines: &HashMap<String, String>,
-    defined_somewhere: &HashSet<String>,
+    defined_somewhere: &DefinedMacros,
 ) -> HashMap<String, String> {
     let source = LogicalSource::new(src);
     let mut macros = defines.clone();

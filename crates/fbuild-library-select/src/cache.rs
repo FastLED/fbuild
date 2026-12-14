@@ -41,7 +41,10 @@ pub const SCANNER_VERSION: u32 = 4;
 
 /// Bump when the resolver's 2-pass LDF semantics change (seed expansion,
 /// attribution, convergence rule, etc.).
-pub const LDF_MODE_VERSION: u32 = 7;
+/// Bumped for FastLED/fbuild#2426: a guard on a header-defined macro whose
+/// whole corpus agrees on one integer literal is now decided instead of
+/// scanned, which changes which libraries a walk selects for the same source.
+pub const LDF_MODE_VERSION: u32 = 8;
 
 /// Namespace for the library-selection file cache.
 pub const NAMESPACE: &str = "library-selection";

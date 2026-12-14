@@ -6,7 +6,9 @@
 //! cycle-safe recursive expansion of object-like macros.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+use crate::scanner::DefinedMacros;
 
 /// Maximum depth of nested object-like macro expansions before conservatively
 /// yielding [`ExprVal::Unknown`].
@@ -80,7 +82,7 @@ struct EvalContext<'a> {
     /// This separates "the project never defines this" from "the project
     /// defines this somewhere the walk could not thread to us". Only the second
     /// is undecidable; the first is honestly false.
-    defined_somewhere: &'a HashSet<String>,
+    defined_somewhere: &'a DefinedMacros,
     /// Object-like macro names currently being expanded (blue-paint cycle guard).
     active_macros: Vec<&'a str>,
     /// Set when the expression consulted any macro at all, which separates
@@ -91,7 +93,7 @@ struct EvalContext<'a> {
 pub(crate) fn eval_decision(
     input: &str,
     macros: &HashMap<String, String>,
-    defined_somewhere: &HashSet<String>,
+    defined_somewhere: &DefinedMacros,
 ) -> Decision {
     if input.trim().is_empty() {
         return Decision::LiteralFalse;
@@ -389,6 +391,15 @@ impl<'src, 'ctx, 'env> ConditionParser<'src, 'ctx, 'env> {
         if let Some((key, body)) = self.ctx.macros.get_key_value(token) {
             return self.eval_macro(key.as_str(), body.as_str());
         }
+        // A header-defined macro whose every textual definition in the corpus
+        // carries the same integer literal is settled, not undecidable: no
+        // conflicting definition exists to flip it. This is what keeps a
+        // project-local `#if APP_HAS_WIFI` (defined `0` in an included header)
+        // from selecting a library that only compiles on the other variant
+        // (FastLED/fbuild#2426).
+        if let Some(value) = self.ctx.defined_somewhere.literal(token) {
+            return ExprVal::Known(value);
+        }
         if self.ctx.defined_somewhere.contains(token) {
             ExprVal::Unknown
         } else {
@@ -619,6 +630,25 @@ fn safe_shl(lhs: i64, rhs: i64) -> Option<i64> {
 fn safe_shr(lhs: i64, rhs: i64) -> Option<i64> {
     let shift = u32::try_from(rhs).ok()?;
     lhs.checked_shr(shift)
+}
+
+/// Parse a whole `#define` body as one integer literal, if it is one.
+///
+/// Deliberately strict: a body with any operator, identifier or extra token is
+/// not a literal, so it contributes no settled value. Surrounding parentheses
+/// are stripped because `#define X (0)` is the same value as `#define X 0`.
+pub(crate) fn parse_integer_literal(raw: &str) -> Option<i64> {
+    let mut text = raw.trim();
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        text = inner.trim();
+    }
+    if text.is_empty() || text.split_whitespace().count() != 1 {
+        return None;
+    }
+    parse_number(text)
 }
 
 fn parse_number(raw: &str) -> Option<i64> {

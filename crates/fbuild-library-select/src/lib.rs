@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use fbuild_header_scan::{
-    WalkState, active_defines_with_known, collect_defined_macro_names_with, walk_with_state,
-    walk_with_state_active_known,
+    DefinedMacros, WalkState, active_defines_with_known, collect_defined_macros_with,
+    walk_with_state, walk_with_state_active_known,
 };
 use fbuild_packages::library::FrameworkLibrary;
 use serde::{Deserialize, Serialize};
@@ -161,7 +161,7 @@ pub fn resolve_with_stats_active_declared(
         }
     }
     let mut state = WalkState::new();
-    let defined_somewhere = collect_defined_macro_names_with(seeds, &full_search_paths, &mut state);
+    let defined_somewhere = collect_defined_macros_with(seeds, &full_search_paths, &mut state);
     let effective_defines = seed_defines(seeds, defines, &defined_somewhere);
     resolve_with_state(
         seeds,
@@ -232,7 +232,7 @@ pub fn external_declared_deps(declared: &[String], libraries: &[FrameworkLibrary
 fn seed_defines(
     seeds: &[PathBuf],
     compiler_defines: &HashMap<String, String>,
-    defined_somewhere: &std::collections::HashSet<String>,
+    defined_somewhere: &DefinedMacros,
 ) -> HashMap<String, String> {
     let mut defines = compiler_defines.clone();
     let mut ordered_seeds = seeds.to_vec();
@@ -286,7 +286,7 @@ fn resolve_with_state(
     defines: Option<&HashMap<String, String>>,
     declared: &[String],
     mut state: WalkState,
-    defined_somewhere: Option<std::collections::HashSet<String>>,
+    defined_somewhere: Option<DefinedMacros>,
 ) -> (Selection, ResolveStats) {
     let mut selected: BTreeSet<usize> = BTreeSet::new();
     let mut all_included: BTreeSet<PathBuf> = BTreeSet::new();
@@ -357,7 +357,7 @@ fn resolve_with_state(
     // scans every arm.
     let defined_somewhere = match (defines, defined_somewhere) {
         (Some(_), Some(known)) => known,
-        (Some(_), None) => collect_defined_macro_names_with(seeds, &full_search_paths, &mut state),
+        (Some(_), None) => collect_defined_macros_with(seeds, &full_search_paths, &mut state),
         (None, _) => Default::default(),
     };
 

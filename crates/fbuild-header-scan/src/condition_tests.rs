@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{active_defines, scan_active, scan_active_with_known};
+use crate::condition::{Decision, eval_decision};
+use crate::{DefinedMacros, active_defines, scan_active, scan_active_with_known};
 
 fn paths(src: &str, defines: &HashMap<String, String>) -> Vec<String> {
     scan_active(src, defines)
@@ -13,7 +14,7 @@ fn paths(src: &str, defines: &HashMap<String, String>) -> Vec<String> {
 
 fn paths_with_known(src: &str, defines: &HashMap<String, String>, known: &[&str]) -> Vec<String> {
     let known_set: HashSet<String> = known.iter().map(|s| (*s).to_string()).collect();
-    scan_active_with_known(src, defines, &known_set)
+    scan_active_with_known(src, defines, &DefinedMacros::from_names(known_set))
         .into_iter()
         .map(|r| r.path)
         .collect()
@@ -392,4 +393,56 @@ fn cxx14_hex_literals_with_separators_in_if_conditions() {
 #endif
 ";
     assert_eq!(paths(src, &HashMap::new()), vec!["hex.h"]);
+}
+
+/// FastLED/fbuild#2426: a guard on a macro a *header* defines is normally
+/// undecidable (the walk cannot thread header defines to the guard). When every
+/// textual definition in the corpus agrees on one integer literal there is no
+/// conflicting definition left to flip it, so the guard is decidable.
+#[test]
+fn unanimous_corpus_literal_decides_a_header_defined_guard() {
+    let macros = HashMap::new();
+    let disabled = DefinedMacros::from_definitions([("APP_HAS_WIFI".to_string(), "0".to_string())]);
+    assert_eq!(
+        eval_decision("APP_HAS_WIFI", &macros, &disabled),
+        Decision::False
+    );
+
+    // The same name defined `1` everywhere takes the branch.
+    let enabled = DefinedMacros::from_definitions([("APP_HAS_WIFI".to_string(), "1".to_string())]);
+    assert_eq!(
+        eval_decision("APP_HAS_WIFI", &macros, &enabled),
+        Decision::True
+    );
+
+    // Parenthesised and suffixed literals are the same value.
+    let parenthesised = DefinedMacros::from_definitions([
+        ("APP_HAS_WIFI".to_string(), "(0)".to_string()),
+        ("APP_HAS_WIFI".to_string(), "0u".to_string()),
+    ]);
+    assert_eq!(parenthesised.literal("APP_HAS_WIFI"), Some(0));
+
+    // Two different bodies stay undecidable: a guard cannot be pruned on a
+    // value half the corpus contradicts.
+    let conflicted = DefinedMacros::from_definitions([
+        ("APP_HAS_WIFI".to_string(), "0".to_string()),
+        ("APP_HAS_WIFI".to_string(), "1".to_string()),
+    ]);
+    assert_eq!(conflicted.literal("APP_HAS_WIFI"), None);
+    assert_eq!(
+        eval_decision("APP_HAS_WIFI", &macros, &conflicted),
+        Decision::Unknown
+    );
+
+    // A body that is not one integer literal contributes no value, so the
+    // guard keeps scanning both arms (false positives are acceptable).
+    let derived = DefinedMacros::from_definitions([(
+        "FL_WIFI_AVAILABLE".to_string(),
+        "defined(FL_IS_RP2350)".to_string(),
+    )]);
+    assert_eq!(derived.literal("FL_WIFI_AVAILABLE"), None);
+    assert_eq!(
+        eval_decision("FL_WIFI_AVAILABLE", &macros, &derived),
+        Decision::Unknown
+    );
 }

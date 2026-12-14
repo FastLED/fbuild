@@ -7,11 +7,12 @@
 //! block comments before, around, and inside directive lines are handled cleanly.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::condition::{Decision, eval_decision};
 use crate::scanner::{
-    is_digit_separator, is_horizontal_ws, parse_raw_string_open, raw_string_close_len,
+    DefinedMacros, is_digit_separator, is_horizontal_ws, parse_raw_string_open,
+    raw_string_close_len,
 };
 
 /// Multi-line lexical state carried across logical line boundaries.
@@ -270,6 +271,30 @@ fn skip_quoted_literal(bytes: &[u8], start: usize, end: usize, quote: u8) -> usi
 
 /// Every macro name `#define`d in logical source `src`, ignoring block comments
 /// and raw string literals while scanning all conditional branches.
+/// Every `#define` in any branch of `src`, as its name and raw body.
+///
+/// Textual for the same reason as [`defined_macro_names_logical`]: the point
+/// is what the corpus *could* define, so conditionals must not filter it.
+pub(crate) fn defined_macro_definitions_logical(src: &str) -> Vec<(String, String)> {
+    let mut lexer = LineLexer::new();
+    let mut defs = Vec::new();
+    for line in src.split_inclusive('\n') {
+        let Some(directive) = lexer.scan_line(line) else {
+            continue;
+        };
+        let (name, rest) = split_directive(&directive);
+        if name != "define" {
+            continue;
+        }
+        let (macro_name, body) = split_directive(rest);
+        let macro_name = macro_name.split('(').next().unwrap_or("");
+        if !macro_name.is_empty() {
+            defs.push((macro_name.to_string(), body.trim().to_string()));
+        }
+    }
+    defs
+}
+
 pub(crate) fn defined_macro_names_logical(src: &str) -> Vec<String> {
     let mut lexer = LineLexer::new();
     let mut names = Vec::new();
@@ -366,7 +391,7 @@ fn self_include_guard(src: &str) -> Option<String> {
 struct ActiveEvaluator<'a> {
     self_guard: Option<String>,
     macros: &'a mut HashMap<String, String>,
-    defined_somewhere: &'a HashSet<String>,
+    defined_somewhere: &'a DefinedMacros,
     stack: Vec<Conditional>,
     /// Keeps lines for the include scan.
     scan: bool,
@@ -378,7 +403,7 @@ impl<'a> ActiveEvaluator<'a> {
     fn new(
         self_guard: Option<String>,
         macros: &'a mut HashMap<String, String>,
-        defined_somewhere: &'a HashSet<String>,
+        defined_somewhere: &'a DefinedMacros,
     ) -> Self {
         Self {
             self_guard,
@@ -515,7 +540,7 @@ impl<'a> ActiveEvaluator<'a> {
 pub(crate) fn active_source(
     src: &str,
     macros: &mut HashMap<String, String>,
-    defined_somewhere: &HashSet<String>,
+    defined_somewhere: &DefinedMacros,
 ) -> String {
     let mut eval = ActiveEvaluator::new(self_include_guard(src), macros, defined_somewhere);
     let mut lexer = LineLexer::new();
@@ -595,7 +620,7 @@ fn emit_dropped_line(
 /// [`Decision`].
 fn decide_defined(
     macros: &HashMap<String, String>,
-    defined_somewhere: &HashSet<String>,
+    defined_somewhere: &DefinedMacros,
     name: &str,
     negated: bool,
 ) -> Decision {

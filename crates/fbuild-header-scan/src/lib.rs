@@ -12,12 +12,13 @@ mod scanner;
 mod walker;
 
 pub use scanner::{
-    IncludeKind, IncludeRef, Span, active_defines, active_defines_with_known, defined_macro_names,
-    scan, scan_active, scan_active_with_known,
+    DefinedMacros, IncludeKind, IncludeRef, Span, active_defines, active_defines_with_known,
+    defined_macro_definitions, defined_macro_names, scan, scan_active, scan_active_with_known,
 };
 pub use walker::{
-    WalkResult, WalkState, collect_defined_macro_names, collect_defined_macro_names_with, walk,
-    walk_active, walk_with_state, walk_with_state_active, walk_with_state_active_known,
+    WalkResult, WalkState, collect_defined_macro_names, collect_defined_macro_names_with,
+    collect_defined_macros_with, walk, walk_active, walk_with_state, walk_with_state_active,
+    walk_with_state_active_known,
 };
 
 /// Bumped whenever the scanner output shape changes. Mixed into cache keys so a
