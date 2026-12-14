@@ -341,24 +341,30 @@ mod tests {
         }
         std::fs::write(entry.join(".seed-complete"), &key).unwrap();
 
+        let executable = fbuild_core::platform::executable::current_image().unwrap();
+        let args = [
+            executable.to_str().unwrap(),
+            "--exact",
+            "toolchain::teensy_arm::tests::teensy_toolchain_uses_shared_seed",
+        ];
         for slot in ["slot-a", "slot-b"] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "toolchain::teensy_arm::tests::teensy_toolchain_uses_shared_seed",
-                ])
-                .env("FBUILD_TEST_TEENSY_SEEDED_ROOT", &root)
-                .env("FBUILD_PACKAGE_SEED_DIR", &seed)
-                .env_remove("FBUILD_PACKAGE_SEED_PUBLISH_DIR")
-                .env("FBUILD_CACHE_DIR", fixture.path().join(slot))
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            let cache = fixture.path().join(slot);
+            let env = [
+                ("FBUILD_TEST_TEENSY_SEEDED_ROOT", root.to_str().unwrap()),
+                ("FBUILD_PACKAGE_SEED_DIR", seed.to_str().unwrap()),
+                ("FBUILD_PACKAGE_SEED_PUBLISH_DIR", ""),
+                ("FBUILD_CACHE_DIR", cache.to_str().unwrap()),
+            ];
+            let output = fbuild_core::subprocess::run_command(
+                &args,
+                None,
+                Some(&env),
+                Some(std::time::Duration::from_secs(30)),
+            )
+            .await
+            .unwrap();
+            assert!(output.success(), "{}\n{}", output.stdout, output.stderr);
+            assert!(output.stdout.contains("1 passed"));
         }
     }
 
