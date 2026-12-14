@@ -72,9 +72,9 @@ impl Esp32Deployer {
 
     /// Write a single image to a single flash offset (`fbuild uploadfs`).
     ///
-    /// Returns [`RegionFlashResult`] rather than [`DeploymentResult`]: this is
+    /// Returns [`RegionFlashResult`] rather than [`crate::DeploymentResult`]: this is
     /// one region of a project's flash, not a firmware deploy, so there is no
-    /// [`DeployOutcome`] to report and no trusted-hash bookkeeping to update.
+    /// [`crate::DeployOutcome`] to report and no trusted-hash bookkeeping to update.
     pub async fn flash_region(
         &self,
         image: &Path,
