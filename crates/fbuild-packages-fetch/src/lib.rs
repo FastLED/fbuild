@@ -26,6 +26,7 @@ pub mod submodules;
 
 mod ape_perms;
 mod install_lock;
+mod shared_seed;
 mod touch;
 
 pub use cache::Cache;
@@ -265,6 +266,7 @@ pub struct PackageBase {
     /// (`esp32s3`). `None` keeps the plain single-archive behaviour.
     pub(crate) slice_chip: Option<String>,
     compact_windows_install: bool,
+    shared_seed: Option<shared_seed::SharedSeed>,
     /// Stands in for a published slice under `cfg(test)`, where the mirror
     /// manifest is never loaded.
     #[cfg(test)]
@@ -309,6 +311,7 @@ impl PackageBase {
             cache_subdir,
             disk_cache,
             compact_windows_install: false,
+            shared_seed: None,
             submodules: submodules::SubmodulePlan::default(),
             slice_chip: None,
             #[cfg(test)]
@@ -339,6 +342,7 @@ impl PackageBase {
             cache_subdir,
             disk_cache,
             compact_windows_install: false,
+            shared_seed: None,
             submodules: submodules::SubmodulePlan::default(),
             slice_chip: None,
             #[cfg(test)]
@@ -403,6 +407,12 @@ impl PackageBase {
     ///
     /// On a cache hit, bumps the LRU timestamp in the DiskCache index.
     pub fn is_cached(&self) -> bool {
+        if let Some(entry) = self.seed_entry() {
+            let hit = entry.lookup().is_some();
+            if hit || entry.publishing() {
+                return hit;
+            }
+        }
         let complete = self
             .installed_dirs()
             .iter()
@@ -476,11 +486,21 @@ impl PackageBase {
         Box::pin(self.staged_install_impl(validate))
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
     async fn staged_install_impl(
         &self,
         validate: BoxedValidate<'_>,
     ) -> fbuild_core::Result<PathBuf> {
+        if let Some(entry) = self.seed_entry() {
+            if let Some(hit) = entry.lookup() {
+                return Ok(hit.into_path_buf());
+            }
+            if entry.publishing() {
+                return entry
+                    .publish(self, validate)
+                    .await
+                    .map(|path| path.into_path_buf());
+            }
+        }
         let install_path = self.install_path();
         // A slice ships one chip, so it installs into its own chip-scoped
         // directory; a whole archive keeps the shared path every chip uses.
@@ -544,52 +564,8 @@ impl PackageBase {
             fbuild_core::FbuildError::PackageError(format!("failed to create staging dir: {}", e))
         })?;
 
-        // Download (a published chip slice when one exists) with progress.
-        let (archive_path, from_slice) = self.acquire_archive(&staging_path).await?;
-
-        // Verify checksum. A slice was already verified against its own
-        // published digest; `self.checksum` pins the whole archive, so applying
-        // it here rejects every slice (FastLED/fbuild#1944).
-        if let Some(expected) = self.checksum.as_ref().filter(|_| !from_slice) {
-            install_status::publish_install_status(install_status::status(
-                &self.name,
-                Some(&self.version),
-                InstallPhase::Verifying,
-                InstallRole::Installer,
-                format!("verifying {} {}", self.name, self.version),
-                None::<String>,
-            ));
-            downloader::verify_checksum(&archive_path, expected)?;
-        }
-
-        // Extract
-        install_status::publish_install_status(install_status::status(
-            &self.name,
-            Some(&self.version),
-            InstallPhase::Extracting,
-            InstallRole::Installer,
-            format!("extracting {} {}", self.name, self.version),
-            None::<String>,
-        ));
-        tracing::info!("extracting {} v{}", self.name, self.version);
-        self.extract_install_archive(&archive_path, &staging_path)?;
-
-        // Remove the archive after extraction
-        let _ = std::fs::remove_file(&archive_path);
-
-        // A core whose archive dropped its submodules extracts to something
-        // that looks complete. Catch it here rather than letting the compiler
-        // report a missing header from inside the core (FastLED/fbuild#1380,
-        // #1400), after filling or excusing what the package's plan covers.
-        submodules::prepare_submodules(&self.name, &self.url, &staging_path, &self.submodules)
+        self.extract_and_validate(staging_path.as_path(), validate)
             .await?;
-
-        // Zip entries without Unix attributes extract as 0644; restore the
-        // exec bit on APE host tools so one `tool.com` runs on every host.
-        ape_perms::mark_fresh(&staging_path)?;
-
-        // Validate
-        validate(&staging_path)?;
 
         // Atomic commit: rename staging → final
         fbuild_core::platform::fs::replace_file(&staging_path, &target_path).map_err(|e| {
@@ -617,6 +593,59 @@ impl PackageBase {
         ));
         tracing::info!("installed {} v{}", self.name, self.version);
         Ok(target_path)
+    }
+
+    async fn extract_and_validate(
+        &self,
+        staging_path: &Path,
+        validate: BoxedValidate<'_>,
+    ) -> fbuild_core::Result<()> {
+        // Download (a published chip slice when one exists) with progress.
+        let (archive_path, from_slice) = self.acquire_archive(staging_path).await?;
+
+        // Verify checksum. A slice was already verified against its own
+        // published digest; `self.checksum` pins the whole archive, so applying
+        // it here rejects every slice (FastLED/fbuild#1944).
+        if let Some(expected) = self.checksum.as_ref().filter(|_| !from_slice) {
+            install_status::publish_install_status(install_status::status(
+                &self.name,
+                Some(&self.version),
+                InstallPhase::Verifying,
+                InstallRole::Installer,
+                format!("verifying {} {}", self.name, self.version),
+                None::<String>,
+            ));
+            downloader::verify_checksum(&archive_path, expected)?;
+        }
+
+        // Extract
+        install_status::publish_install_status(install_status::status(
+            &self.name,
+            Some(&self.version),
+            InstallPhase::Extracting,
+            InstallRole::Installer,
+            format!("extracting {} {}", self.name, self.version),
+            None::<String>,
+        ));
+        tracing::info!("extracting {} v{}", self.name, self.version);
+        self.extract_install_archive(&archive_path, staging_path)?;
+
+        // Remove the archive after extraction
+        let _ = std::fs::remove_file(&archive_path);
+
+        // A core whose archive dropped its submodules extracts to something
+        // that looks complete. Catch it here rather than letting the compiler
+        // report a missing header from inside the core (FastLED/fbuild#1380,
+        // #1400), after filling or excusing what the package's plan covers.
+        submodules::prepare_submodules(&self.name, &self.url, staging_path, &self.submodules)
+            .await?;
+
+        // Zip entries without Unix attributes extract as 0644; restore the
+        // exec bit on APE host tools so one `tool.com` runs on every host.
+        ape_perms::mark_fresh(staging_path)?;
+
+        // Validate
+        validate(staging_path)
     }
 
     pub fn get_info(&self) -> PackageInfo {
@@ -676,7 +705,7 @@ mod toolchain_gcc_ar_tests {
         url
     }
 
-    fn zip_bytes(entry_name: &str, content: &[u8]) -> Vec<u8> {
+    pub(super) fn zip_bytes(entry_name: &str, content: &[u8]) -> Vec<u8> {
         use std::io::{Cursor, Write};
         use zip::write::SimpleFileOptions;
 

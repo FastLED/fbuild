@@ -39,7 +39,8 @@ impl ArmToolchain {
                 checksum,
                 CacheSubdir::Toolchains,
                 project_dir,
-            ),
+            )
+            .with_shared_seed(Self::validate),
             install_dir: None,
             unsupported_host,
         }
@@ -77,7 +78,7 @@ impl ArmToolchain {
     fn resolved_dir(&self) -> PathBuf {
         self.install_dir
             .clone()
-            .unwrap_or_else(|| find_bin_root(&self.base.install_path()))
+            .unwrap_or_else(|| find_bin_root(self.base.installed_path().as_path()))
     }
 
     /// Validate that the toolchain installation has all required files.
@@ -132,7 +133,7 @@ impl crate::Package for ArmToolchain {
         if !self.base.is_cached() {
             return false;
         }
-        let root = find_bin_root(&self.base.install_path());
+        let root = find_bin_root(self.base.installed_path().as_path());
         tool_binary(&root.join("bin"), "arm-none-eabi-gcc").exists()
     }
 
