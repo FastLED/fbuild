@@ -87,6 +87,25 @@ fbuild deploy --monitor
 fbuild deploy --monitor="--timeout 60 --halt-on-success \"TEST PASSED\""
 ```
 
+For an ESP32 running FastLED HTTP OTA on a trusted LAN, use the device URL.
+Provision the board over USB first with two OTA app slots and OTA metadata.
+Keep Wi-Fi and the updater in each new sketch so the next update can reach it.
+
+```bash
+fbuild deploy -e esp32c6 --ota http://lights.local
+fbuild deploy -e esp32c6 --skip-build --ota http://lights.local --ota-password-stdin < password.txt
+```
+
+The CLI checks the update page, uploads the application binary to `/update`,
+then checks that the service returns. FastLED requires the username `admin`
+(the default). Use `--ota-user` for a compatible server with a different user.
+A 401 triggers a masked prompt in a terminal. Open endpoints need no password.
+For automation, supply one line via stdin, including an explicit blank line for
+a blank password. Plain HTTP sends credentials and firmware unencrypted.
+Use HTTPS when the device supports it. A successful reconnect establishes
+reachability only. Check a build-specific indicator to confirm the new version.
+If the device stays offline, recover over USB.
+
 Common options include `--port`, `--clean`, `--monitor`, `--timeout`,
 `--halt-on-error`, `--halt-on-success`, `--expect`, `--no-timestamp`,
 `--skip-build`, `--baud`, `--to device|emu|emulator`, `--emulator`,
