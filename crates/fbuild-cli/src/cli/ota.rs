@@ -24,6 +24,10 @@ pub async fn deploy(
     shrink_mode: fbuild_build::shrink::ShrinkMode,
     prebuilt_policy: fbuild_build::prebuilt::PrebuiltPolicy,
 ) -> Result<()> {
+    let link = super::link::deploy_session(&url).await?;
+    if link.is_some() && (ota_password_stdin || ota_user.is_some()) {
+        return Err(FbuildError::Other("Named devices use fbuild login. Use --ota-user and --ota-password-stdin only with HTTP URLs".into()));
+    }
     let password = if ota_password_stdin {
         let mut line = String::new();
         if io::stdin().read_line(&mut line)? == 0 {
@@ -66,9 +70,13 @@ pub async fn deploy(
         project_dir,
         environment,
         artifact,
-        url,
+        url: url
+            .strip_prefix("https://fastled.dev/@")
+            .map(|suffix| format!("@{suffix}"))
+            .unwrap_or(url),
         user: ota_user,
         password,
+        link,
     };
     let client =
         fbuild_core::http::device_client().map_err(|e| FbuildError::DaemonError(e.to_string()))?;
@@ -80,7 +88,7 @@ pub async fn deploy(
             .timeout(Duration::from_secs(210))
             .send()
     };
-    output::progress("Deploying firmware over HTTP OTA...");
+    output::progress("Deploying firmware over Wi-Fi...");
     let mut response = send(&req).await.map_err(daemon_error)?;
     // Only the anonymous preflight can return 401. Never retry a firmware POST.
     if response.status() == reqwest::StatusCode::UNAUTHORIZED && req.password.is_none() {

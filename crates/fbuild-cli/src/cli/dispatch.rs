@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::{daemon_client, lib_select, mcp, output, update_check};
 
-use super::args::{BloatCmd, Cli, Commands, IdeAction, resolve_project_dir, rewrite_args};
+use super::args::{BloatCmd, Commands, IdeAction, resolve_project_dir, rewrite_args};
 use super::bloat_lookup::run_bloat_lookup;
 use super::boards::run_boards;
 use super::bringup::run_bringup;
@@ -46,33 +46,7 @@ use super::symbols_cmd::run_symbols;
 use super::sync_cmd::run_sync_cmd;
 use super::usb_recovery::run_hidden_helper;
 
-/// Parse argv, naming the stamped build id in the long `--version` output
-/// (FastLED/fbuild#1742).
-///
-/// `-V` keeps printing the bare workspace version, so scripts that parse it are
-/// unaffected; only the long form gains the `+git.<commit>` build metadata.
-/// The value is attached here rather than through a `#[command(version)]`
-/// literal because it is computed by `fbuild-core`'s build script.
-fn parse_cli<I, T>(args: I) -> Cli
-where
-    I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
-{
-    use clap::{CommandFactory, FromArgMatches};
-    // clap's `long_version` borrows for the process lifetime and the workspace
-    // does not enable clap's `string` feature, so the computed id is leaked
-    // instead of widening a dependency feature for one startup string.
-    let long_version: &'static str =
-        Box::leak(fbuild_core::build_id::long_version().into_boxed_str());
-    let matches = Cli::command()
-        .long_version(long_version)
-        .get_matches_from(args);
-    match Cli::from_arg_matches(&matches) {
-        Ok(cli) => cli,
-        Err(error) => error.exit(),
-    }
-}
-
+use super::args::parse_cli;
 #[expect(
     clippy::cognitive_complexity,
     clippy::too_many_lines,
@@ -171,6 +145,9 @@ pub async fn async_main() {
     let global_policies = GlobalBuildPolicies::from_cli(&cli);
 
     let result = match cli.command {
+        Some(Commands::Login) => super::link::login().await,
+        Some(Commands::Logout) => super::link::logout().await,
+        Some(Commands::Link { action }) => super::link::run(action).await,
         Some(Commands::Symbols {
             input,
             map,

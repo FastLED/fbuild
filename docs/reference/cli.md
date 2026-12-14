@@ -87,6 +87,39 @@ fbuild deploy --monitor
 fbuild deploy --monitor="--timeout 60 --halt-on-success \"TEST PASSED\""
 ```
 
+#### FastLED Link (pilot)
+
+Use a controller with the Link updater, Wi-Fi provisioning and two OTA slots.
+Sign in at the GitHub verification page shown by the CLI. Each sign-in lasts
+seven days. Pair once by transferring the one-time code to the controller
+through a trusted physical connection within ten minutes.
+
+```bash
+fbuild login
+fbuild link pair kitchen
+fbuild link list
+fbuild deploy -e esp32c6 --ota kitchen
+fbuild deploy -e esp32c6 --ota @zach/kitchen
+fbuild deploy -e esp32c6 --ota fastled.dev/@zach/kitchen
+fbuild logout
+```
+
+Replace `zach` with your own GitHub login. Signing out leaves controllers
+paired. Use `fbuild link unpair kitchen` to revoke a controller. The default
+origin is `https://fastled.dev`. For a pilot or self-hosted service, set
+`FBUILD_LINK_URL` to the trusted HTTPS origin before login and keep that
+setting for subsequent commands. The private dashboard is at `/link`.
+
+By default the daemon offers the image on TCP port 8131 on its private
+IPv4 interface. LAN transfers use an unguessable URL over plaintext HTTP.
+Only use this mode on a trusted LAN. Set `FBUILD_LINK_RELAY=1` for HTTPS
+relay only. An unreachable listener also allows the device to request a
+relay. Success requires the device to report a different boot identifier
+and the expected SHA-256 of the running application within three minutes.
+An ordinary HTTP OTA sketch needs a Link client before it can receive jobs.
+
+#### Direct HTTP OTA
+
 For an ESP32 running FastLED HTTP OTA on a trusted LAN, use the device URL.
 Provision the board over USB first with two OTA app slots and OTA metadata.
 Keep Wi-Fi and the updater in each new sketch so the next update can reach it.
