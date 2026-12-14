@@ -29,7 +29,7 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2; exit}')
 test -n "$identity"
 for tool in "$helpers"/fbuild*; do
-  lipo -verify_arch arm64 "$tool"
+  lipo "$tool" -verify_arch arm64
   codesign --force --timestamp --options runtime --sign "$identity" "$tool"
 done
 codesign --force --timestamp --options runtime --sign "$identity" "$app"
