@@ -1045,6 +1045,25 @@ impl SharedSerialManager {
         reason: String,
         preempted_by: String,
     ) -> fbuild_core::Result<()> {
+        struct PreemptionRollback<'a> {
+            manager: &'a SharedSerialManager,
+            port: &'a str,
+            armed: bool,
+        }
+
+        impl Drop for PreemptionRollback<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.manager.clear_preemption_sync(self.port);
+                }
+            }
+        }
+
+        let mut rollback = PreemptionRollback {
+            manager: self,
+            port,
+            armed: true,
+        };
         self.deploy_preempted_keys
             .insert(port.to_string(), session_key.clone());
         self.deploy_pending_ports.insert(port.to_string(), ());
@@ -1056,15 +1075,9 @@ impl SharedSerialManager {
                 preempted_by,
             });
         }
-        if let Err(error) = self
-            .close_port_if_generation(&session_key, "deploy_preemption", generation)
-            .await
-        {
-            self.deploy_preempted_keys.remove(port);
-            self.deploy_pending_ports.remove(port);
-            self.preemption.clear(&session_key).await;
-            return Err(error);
-        }
+        self.close_port_if_generation(&session_key, "deploy_preemption", generation)
+            .await?;
+        rollback.armed = false;
         Ok(())
     }
 
