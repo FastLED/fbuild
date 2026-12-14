@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::{daemon_client, lib_select, mcp, output, update_check};
 
-use super::args::{BloatCmd, Cli, Commands, IdeAction, resolve_project_dir, rewrite_args};
+use super::args::{BloatCmd, Commands, IdeAction, resolve_project_dir, rewrite_args};
 use super::bloat_lookup::run_bloat_lookup;
 use super::boards::run_boards;
 use super::bringup::run_bringup;
@@ -46,33 +46,7 @@ use super::symbols_cmd::run_symbols;
 use super::sync_cmd::run_sync_cmd;
 use super::usb_recovery::run_hidden_helper;
 
-/// Parse argv, naming the stamped build id in the long `--version` output
-/// (FastLED/fbuild#1742).
-///
-/// `-V` keeps printing the bare workspace version, so scripts that parse it are
-/// unaffected; only the long form gains the `+git.<commit>` build metadata.
-/// The value is attached here rather than through a `#[command(version)]`
-/// literal because it is computed by `fbuild-core`'s build script.
-fn parse_cli<I, T>(args: I) -> Cli
-where
-    I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
-{
-    use clap::{CommandFactory, FromArgMatches};
-    // clap's `long_version` borrows for the process lifetime and the workspace
-    // does not enable clap's `string` feature, so the computed id is leaked
-    // instead of widening a dependency feature for one startup string.
-    let long_version: &'static str =
-        Box::leak(fbuild_core::build_id::long_version().into_boxed_str());
-    let matches = Cli::command()
-        .long_version(long_version)
-        .get_matches_from(args);
-    match Cli::from_arg_matches(&matches) {
-        Ok(cli) => cli,
-        Err(error) => error.exit(),
-    }
-}
-
+use super::args::parse_cli;
 #[expect(
     clippy::cognitive_complexity,
     clippy::too_many_lines,
@@ -171,6 +145,9 @@ pub async fn async_main() {
     let global_policies = GlobalBuildPolicies::from_cli(&cli);
 
     let result = match cli.command {
+        Some(Commands::Login) => super::link::login().await,
+        Some(Commands::Logout) => super::link::logout().await,
+        Some(Commands::Link { action }) => super::link::run(action).await,
         Some(Commands::Symbols {
             input,
             map,
@@ -316,9 +293,13 @@ pub async fn async_main() {
                     prebuilt_policy,
                 )
                 .await
+                .map(|_| ())
             }
         }
         Some(Commands::Deploy {
+            ota,
+            ota_user,
+            ota_password_stdin,
             project_dir,
             environment,
             port,
@@ -359,7 +340,23 @@ pub async fn async_main() {
                 environment.as_deref(),
                 !skip_build,
             );
-            if platformio {
+            if let Some(url) = ota {
+                super::ota::deploy(
+                    url,
+                    ota_user,
+                    ota_password_stdin,
+                    project_dir,
+                    environment,
+                    clean,
+                    clean_all,
+                    verbose,
+                    no_timestamp,
+                    skip_build,
+                    shrink_mode,
+                    prebuilt_policy,
+                )
+                .await
+            } else if platformio {
                 pio_deploy(
                     &project_dir,
                     environment.as_deref(),
@@ -853,6 +850,8 @@ pub async fn async_main() {
                 diag_stage2,
                 sketches,
                 pio_env: std::collections::HashMap::new(),
+                shrink: Default::default(),
+                prebuilt_libs: Default::default(),
             })
             .await
         }
@@ -860,8 +859,8 @@ pub async fn async_main() {
             board,
             libs,
             project_conf,
-            shrink: _,
-            no_shrink: _,
+            shrink,
+            no_shrink,
             keep_build_dir: _keep_build_dir,
             build_dir,
             framework_jobs,
@@ -872,15 +871,11 @@ pub async fn async_main() {
             diag_stage2,
             sketches,
         }) => {
-            if let Some(bd) = &build_dir {
-                output::warn(format!(
-                    "--build-dir {} is accepted for pio ci compatibility but not yet honored; outputs go to {}/...",
-                    bd,
-                    fbuild_paths::get_project_build_root(std::path::Path::new(".")).display()
-                ));
-            }
+            super::compile_many::report_ci_build_dir(build_dir.as_deref());
             let normalized = normalize_ci_sketches(&sketches);
-            let pio_env = build_ci_pio_env(&libs, project_conf.as_deref()).await;
+            let project = normalized.first().map_or(".", String::as_str);
+            let (shrink, prebuilt_libs) =
+                global_policies.resolve_and_report(shrink, no_shrink, project, None, true);
             run_compile_many(CompileManyArgs {
                 board,
                 framework_jobs,
@@ -890,7 +885,9 @@ pub async fn async_main() {
                 verbose,
                 diag_stage2,
                 sketches: normalized,
-                pio_env,
+                pio_env: build_ci_pio_env(&libs, project_conf.as_deref()).await,
+                shrink,
+                prebuilt_libs,
             })
             .await
         }

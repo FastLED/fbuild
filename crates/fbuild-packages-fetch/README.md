@@ -152,3 +152,34 @@ index for tests in this and dependent crates.
   (`platformio_registry::INDEX_MISS_HINT`).
 
 A failed fetch reports the attempt count and time spent, and names any mirrors tried.
+
+## Linux installed-package seed (FastLED/fbuild#2474)
+
+Set `FBUILD_PACKAGE_SEED_DIR` to an absolute path mounted read-only in each
+runner. Keep `FBUILD_CACHE_DIR` independently writable in each slot. ARM GNU
+and the CMSIS and CMSIS-Atmel packages can use the seed when their archive
+has a pinned SHA-256. A valid hit returns the installed tree directly.
+An absent entry, identity mismatch, or failed package layout check falls
+back to the slot's regular download and verified install. The slot does
+not put shared packages into its SQLite index or manage their eviction.
+
+To populate the seed, run a trusted Linux fbuild process on the matching
+architecture with `FBUILD_PACKAGE_SEED_PUBLISH_DIR` set to the writable
+seed root and `FBUILD_CACHE_DIR` outside that root. Start a fresh daemon
+with these variables and build a project that selects the desired
+packages. The publisher verifies and extracts the pinned archive, checks
+the package layout, and atomically renames the completed directory into
+`installed-v1/<key>` on the same filesystem. The key binds the install
+layout, package kind, name and release, host OS and architecture, and
+archive SHA-256. The completion marker binds the directory to that key.
+Existing valid entries are reused, and a retry replaces interrupted
+staging. Publication creates only seed files and publisher locks in that
+root. Keep Zccache and other mutable data outside it.
+
+Give the publisher exclusive write access and use permissions that let
+the readers traverse the published directories. Expose the seed only
+through read-only mounts to jobs, without the publish variable. The
+seed's integrity depends on that trust boundary. The reader checks the
+completion marker and package layout without rescanning every extracted
+file. Remove corrupt entries and retire old keys after readers have
+finished using them.

@@ -27,7 +27,8 @@ impl CmsisFramework {
                 Some(CMSIS_CHECKSUM),
                 CacheSubdir::Platforms,
                 project_dir,
-            ),
+            )
+            .with_shared_seed(Self::validate),
         }
     }
 
@@ -87,12 +88,12 @@ impl CmsisFramework {
 
     /// Get the CMSIS Core include directory (contains core_cm4.h, etc.).
     pub fn get_core_include_dir(&self) -> PathBuf {
-        Self::core_include_at(&self.base.install_path())
+        Self::core_include_at(self.base.installed_path().as_path())
     }
 
     /// Get the CMSIS DSP include directory.
     pub fn get_dsp_include_dir(&self) -> PathBuf {
-        let root = self.base.install_path();
+        let root = self.base.installed_path().into_path_buf();
         if Self::is_legacy_layout(&root) {
             root.join("CMSIS/Include")
         } else {
@@ -102,7 +103,7 @@ impl CmsisFramework {
 
     /// Get the GCC CMSIS-DSP library directory.
     pub fn get_gcc_library_dir(&self) -> PathBuf {
-        let root = self.base.install_path();
+        let root = self.base.installed_path().into_path_buf();
         if Self::is_legacy_layout(&root) {
             root.join("CMSIS/Lib/GCC")
         } else {
@@ -115,18 +116,17 @@ impl CmsisFramework {
 impl crate::Package for CmsisFramework {
     async fn ensure_installed(&self) -> fbuild_core::Result<PathBuf> {
         if self.is_installed() {
-            return Ok(self.base.install_path());
+            return Ok(self.base.installed_path().into_path_buf());
         }
 
-        self.base.staged_install(Self::validate).await?;
-        Ok(self.base.install_path())
+        self.base.staged_install(Self::validate).await
     }
 
     fn is_installed(&self) -> bool {
         if !self.base.is_cached() {
             return false;
         }
-        Self::core_include_at(&self.base.install_path())
+        Self::core_include_at(self.base.installed_path().as_path())
             .join("core_cm4.h")
             .exists()
     }

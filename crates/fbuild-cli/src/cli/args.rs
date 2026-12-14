@@ -147,6 +147,15 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Sign in with GitHub for seven days.
+    Login,
+    /// Revoke this FastLED Link sign-in.
+    Logout,
+    /// Manage FastLED Link controllers.
+    Link {
+        #[command(subcommand)]
+        action: super::link::Action,
+    },
     /// Fine-grained per-symbol bloat analysis of an ELF or project.
     ///
     /// `<input>` may be either an ELF file or a project directory; when
@@ -306,6 +315,21 @@ pub enum Commands {
     },
     /// Deploy firmware to device
     Deploy {
+        /// Upload the ESP application via FastLED Link (kitchen, @user/kitchen, fastled.dev/@user/kitchen) or HTTP OTA (http://lights.local).
+        /// Plain HTTP exposes credentials and firmware. Use only on a trusted LAN.
+        #[arg(long, value_name = "URL", conflicts_with_all = [
+            "port", "monitor", "qemu", "platformio", "lease_id", "lease_wait",
+            "transport", "protocol", "to", "target", "emulator", "baud_rate",
+            "output_dir", "timeout", "admin", "no_admin", "expect", "halt_on_error",
+            "halt_on_success", "no_probe_rs", "skip_flash_size_preflight",
+        ])]
+        ota: Option<String>,
+        /// HTTP Basic username (default: admin). Prompt for a password on HTTP 401.
+        #[arg(long, requires = "ota")]
+        ota_user: Option<String>,
+        /// Read one password line from stdin. An empty line explicitly selects a blank password.
+        #[arg(long, requires = "ota")]
+        ota_password_stdin: bool,
         project_dir: Option<String>,
         #[arg(short = 'e', long)]
         environment: Option<String>,
@@ -1419,4 +1443,31 @@ pub fn rewrite_args() -> Vec<String> {
         }
     }
     args
+}
+
+/// Parse argv, naming the stamped build id in the long `--version` output
+/// (FastLED/fbuild#1742).
+///
+/// `-V` keeps printing the bare workspace version, so scripts that parse it are
+/// unaffected; only the long form gains the `+git.<commit>` build metadata.
+/// The value is attached here rather than through a `#[command(version)]`
+/// literal because it is computed by `fbuild-core`'s build script.
+pub(super) fn parse_cli<I, T>(args: I) -> Cli
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::{CommandFactory, FromArgMatches};
+    // clap's `long_version` borrows for the process lifetime and the workspace
+    // does not enable clap's `string` feature, so the computed id is leaked
+    // instead of widening a dependency feature for one startup string.
+    let long_version: &'static str =
+        Box::leak(fbuild_core::build_id::long_version().into_boxed_str());
+    let matches = Cli::command()
+        .long_version(long_version)
+        .get_matches_from(args);
+    match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    }
 }

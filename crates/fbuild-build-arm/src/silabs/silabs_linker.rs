@@ -96,24 +96,25 @@ impl Linker for SilabsLinker {
             args.push(obj.to_string_lossy().to_string());
         }
 
-        // Core objects passed directly (not archived) for LTO compatibility
-        for archive in archives {
-            args.push(archive.to_string_lossy().to_string());
-        }
-
+        let mut libraries = Vec::new();
         if let Some(gsdk) = &self.precompiled_gsdk {
-            args.push("-Wl,--whole-archive".to_string());
-            args.push(gsdk.to_string_lossy().to_string());
-            args.push("-Wl,--no-whole-archive".to_string());
+            libraries.push("-Wl,--whole-archive".to_owned());
+            libraries.push(gsdk.to_string_lossy().into_owned());
+            libraries.push("-Wl,--no-whole-archive".to_owned());
         }
-
-        args.push("-Wl,--start-group".to_string());
-        args.extend(self.mcu_config.linker_libs.iter().cloned());
-        args.extend(extra.libs.iter().cloned());
-        for archive in &self.precompiled_libs {
-            args.push(archive.to_string_lossy().to_string());
-        }
-        args.push("-Wl,--end-group".to_string());
+        libraries.extend(
+            self.mcu_config
+                .linker_libs
+                .iter()
+                .chain(&extra.libs)
+                .cloned(),
+        );
+        libraries.extend(
+            self.precompiled_libs
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
+        crate::linker::LinkerBase::append_archive_group(&mut args, archives, libraries);
         args
     }
 
@@ -214,6 +215,45 @@ impl Linker for SilabsLinker {
 mod tests {
     use super::*;
     use crate::silabs::mcu_config::get_silabs_config_for_mcu;
+
+    #[test]
+    fn archives_and_libraries_share_one_group() {
+        let linker = SilabsLinker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/silabs/efr32mg24.ld"),
+            Some(PathBuf::from("libgsdk.a")),
+            vec![PathBuf::from("libprecompiled.a")],
+            get_silabs_config_for_mcu("efr32mg24").unwrap(),
+            BuildProfile::Release,
+            Some(1572864),
+            Some(262144),
+            false,
+        );
+        let args = linker.link_command(
+            &[PathBuf::from("sketch.o")],
+            &[PathBuf::from("lib_a.a"), PathBuf::from("lib_b.a")],
+            Path::new("out"),
+            &LinkExtraArgs::default(),
+        );
+        let start = "-Wl,--start-group";
+        let end = "-Wl,--end-group";
+        assert_eq!(args.iter().filter(|arg| *arg == start).count(), 1);
+        assert_eq!(args.iter().filter(|arg| *arg == end).count(), 1);
+        let start = args.iter().position(|arg| arg == start).unwrap();
+        let end = args.iter().position(|arg| arg == end).unwrap();
+        for input in ["lib_a.a", "lib_b.a", "-lm", "libprecompiled.a"] {
+            assert!(
+                args[start + 1..end].iter().any(|arg| arg == input),
+                "{args:?}"
+            );
+        }
+        assert!(args.windows(3).any(|window| {
+            window == ["-Wl,--whole-archive", "libgsdk.a", "-Wl,--no-whole-archive"]
+        }));
+    }
 
     #[test]
     fn test_silabs_linker_creation() {

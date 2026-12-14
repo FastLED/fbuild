@@ -537,6 +537,16 @@ pub async fn deploy(
                         &deploy_board_overrides,
                         Some(deploy_project.as_path()),
                     );
+
+                    // FastLED/fbuild#2389: an artifact whose flash payload
+                    // exceeds this board's flash region is rejected here,
+                    // before any flasher is spawned — a partially written
+                    // image boots into garbage and reads as a dead board.
+                    fbuild_deploy::size_check::preflight_artifact_for_board(
+                        &deploy_fw,
+                        &board_config,
+                        skip_flash_size_preflight,
+                    )?;
                     // Load MCU config to get flash offsets and esptool defaults.
                     // Fail loudly on an unknown MCU instead of silently falling
                     // back to esp32's `0x1000` bootloader offset — that offset is
@@ -827,6 +837,16 @@ pub async fn deploy(
                         &deploy_board_overrides,
                         Some(deploy_project.as_path()),
                     );
+
+                    // FastLED/fbuild#2389: an artifact whose flash payload
+                    // exceeds this board's flash region is rejected here,
+                    // before any flasher is spawned — a partially written
+                    // image boots into garbage and reads as a dead board.
+                    fbuild_deploy::size_check::preflight_artifact_for_board(
+                        &deploy_fw,
+                        &board_config,
+                        skip_flash_size_preflight,
+                    )?;
                     let esptool = fbuild_build::esp8266::mcu_config::get_esp8266_config()?.esptool;
                     let esptool_params = fbuild_deploy::esp32::EsptoolParams {
                         flash_mode: board_config
@@ -890,6 +910,16 @@ pub async fn deploy(
                         &deploy_board_overrides,
                         Some(deploy_project.as_path()),
                     );
+
+                    // FastLED/fbuild#2389: an artifact whose flash payload
+                    // exceeds this board's flash region is rejected here,
+                    // before any flasher is spawned — a partially written
+                    // image boots into garbage and reads as a dead board.
+                    fbuild_deploy::size_check::preflight_artifact_for_board(
+                        &deploy_fw,
+                        &board_config,
+                        skip_flash_size_preflight,
+                    )?;
                     let avr_config = fbuild_build::avr::mcu_config::get_avr_config()?;
                     let avrdude_params = fbuild_deploy::avr::AvrdudeParams {
                         default_programmer: avr_config.avrdude.default_programmer.clone(),
@@ -922,6 +952,16 @@ pub async fn deploy(
                         &deploy_board_overrides,
                         Some(deploy_project.as_path()),
                     );
+
+                    // FastLED/fbuild#2389: an artifact whose flash payload
+                    // exceeds this board's flash region is rejected here,
+                    // before any flasher is spawned — a partially written
+                    // image boots into garbage and reads as a dead board.
+                    fbuild_deploy::size_check::preflight_artifact_for_board(
+                        &deploy_fw,
+                        &board_config,
+                        skip_flash_size_preflight,
+                    )?;
                     let loader_params = fbuild_deploy::teensy::TeensyLoaderParams::default();
                     let loader_path = find_teensy_loader_cli(deploy_caller_path.as_deref())
                         .map(fbuild_core::path::NormalizedPath::into_path_buf);
@@ -943,6 +983,16 @@ pub async fn deploy(
                         &deploy_board_overrides,
                         Some(deploy_project.as_path()),
                     );
+
+                    // FastLED/fbuild#2389: an artifact whose flash payload
+                    // exceeds this board's flash region is rejected here,
+                    // before any flasher is spawned — a partially written
+                    // image boots into garbage and reads as a dead board.
+                    fbuild_deploy::size_check::preflight_artifact_for_board(
+                        &deploy_fw,
+                        &board_config,
+                        skip_flash_size_preflight,
+                    )?;
                     let rp2040_transport =
                         fbuild_deploy::rp2040::parse_rp2040_transport(req.transport.as_deref())?;
                     Box::new(

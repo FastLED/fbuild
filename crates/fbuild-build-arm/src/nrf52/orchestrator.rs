@@ -12,7 +12,8 @@
 //! 9. Link (with linker script)
 //! 10. Convert to hex + report size
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fbuild_core::path::NormalizedPath;
@@ -171,6 +172,28 @@ fn nrf52_core_include_dirs(core_dir: &Path, linker_script: &Path) -> Vec<std::pa
     include_dirs
 }
 
+fn default_ldscript_for_mcu(mcu: &str) -> &'static str {
+    let mcu = mcu.to_ascii_lowercase();
+    if mcu.starts_with("nrf52832") {
+        "nrf52832_s132_v6.ld"
+    } else if mcu.starts_with("nrf52833") {
+        "nrf52833_s140_v7.ld"
+    } else {
+        "nrf52840_s140_v6.ld"
+    }
+}
+
+fn tinyusb_source_dir(framework_dir: &Path, defines: &HashMap<String, String>) -> Option<PathBuf> {
+    if !defines.contains_key("USE_TINYUSB") {
+        return None;
+    }
+    let dir = framework_dir
+        .join("libraries")
+        .join("Adafruit_TinyUSB_Arduino")
+        .join("src");
+    dir.is_dir().then_some(dir)
+}
+
 #[async_trait::async_trait]
 impl BuildOrchestrator for Nrf52Orchestrator {
     fn platform(&self) -> Platform {
@@ -212,7 +235,7 @@ impl BuildOrchestrator for Nrf52Orchestrator {
             .board
             .ldscript
             .as_deref()
-            .unwrap_or("nrf52840_s140_v6.ld");
+            .unwrap_or_else(|| default_ldscript_for_mcu(&ctx.board.mcu));
         // Resolve the linker script up front so the fingerprint reflects the
         // file that will actually be linked. With the PIO -> Adafruit alias
         // (e.g. nrf52_xxaa.ld -> nrf52840_s140_v{N}.ld) the resolved name can
@@ -295,15 +318,23 @@ impl BuildOrchestrator for Nrf52Orchestrator {
         )?;
         super::core_select::retain_mcu_system_source(&mut sources.core_sources, &ctx.board.mcu);
 
+        let mcu_lower = ctx.board.mcu.to_lowercase();
+        let mut mcu_config = super::mcu_config::get_nrf52_config_for_mcu(&mcu_lower)?;
+        // The embedded JSON carries Adafruit's heap wraps; Seeed's fork of the
+        // core defines only half of them (FastLED/fbuild#2425).
+        super::core_select::retain_core_heap_wraps(
+            &mut mcu_config.linker_flags,
+            super::core_select::selected_framework(&ctx.board)?,
+        );
+        let mut defines = ctx.board.get_defines();
+        defines.extend(mcu_config.defines_map());
+
         // Add TinyUSB sources (USB CDC Serial support for nRF52840).
         // Compile arduino/ wrapper, device and host stacks, USB classes, and
         // the nRF5x port. Newer published TinyUSB configs enable host-side
         // endpoint helpers from tusb.c even for device-oriented sketches.
-        let tinyusb_root = framework_dir
-            .join("libraries")
-            .join("Adafruit_TinyUSB_Arduino")
-            .join("src");
-        if tinyusb_root.exists() {
+        let tinyusb_src = tinyusb_source_dir(&framework_dir, &defines);
+        if let Some(tinyusb_root) = &tinyusb_src {
             for subdir in &[
                 "arduino",
                 "device",
@@ -357,16 +388,6 @@ impl BuildOrchestrator for Nrf52Orchestrator {
         );
 
         // 6. Build include dirs + compiler
-        let mcu_lower = ctx.board.mcu.to_lowercase();
-        let mut mcu_config = super::mcu_config::get_nrf52_config_for_mcu(&mcu_lower)?;
-        // The embedded JSON carries Adafruit's heap wraps; Seeed's fork of the
-        // core defines only half of them (FastLED/fbuild#2425).
-        super::core_select::retain_core_heap_wraps(
-            &mut mcu_config.linker_flags,
-            super::core_select::selected_framework(&ctx.board)?,
-        );
-        let mut defines = ctx.board.get_defines();
-        defines.extend(mcu_config.defines_map());
         // Reuse the alias-resolved core_dir/variant_dir computed at step 5.
         // BoardConfig::get_include_paths joins variants/<self.variant> literally
         // and would emit a non-existent path like variants/nRF52DK/ when the
@@ -386,13 +407,9 @@ impl BuildOrchestrator for Nrf52Orchestrator {
         include_dirs.push(cmsis.get_dsp_include_dir());
         include_dirs.extend(nrf52_core_include_dirs(&core_dir, &linker_script_path));
         // TinyUSB includes (USB CDC Serial support for nRF52840)
-        let tinyusb_src = framework_dir
-            .join("libraries")
-            .join("Adafruit_TinyUSB_Arduino")
-            .join("src");
-        if tinyusb_src.exists() {
+        if let Some(tinyusb_src) = tinyusb_src {
             include_dirs.push(tinyusb_src.join("arduino"));
-            include_dirs.push(tinyusb_src.clone());
+            include_dirs.push(tinyusb_src);
         }
         // Framework library includes (SPI, Wire, etc.)
         let framework_libs_dir = framework_dir.join("libraries");
@@ -415,7 +432,7 @@ impl BuildOrchestrator for Nrf52Orchestrator {
         // libraries contribute, so an unreached one (`Bluefruit52Lib`,
         // `Adafruit_LittleFS`, ...) never shadows a core header or bloats the
         // build. `Adafruit_TinyUSB_Arduino` is excluded inside the selector:
-        // the TinyUSB block above already compiles it unconditionally.
+        // the TinyUSB block above owns compilation when USE_TINYUSB is defined.
         framework_libs::warn_unsupported_ldf_mode(
             ctx.config
                 .get_lib_ldf_mode(&params.env_name)
@@ -597,6 +614,33 @@ pub fn is_nrf52_project(project_dir: &Path, env_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_linker_script_matches_the_mcu_memory_layout() {
+        for (mcu, script) in [
+            ("nrf52832", "nrf52832_s132_v6.ld"),
+            ("NRF52833", "nrf52833_s140_v7.ld"),
+            ("nrf52840", "nrf52840_s140_v6.ld"),
+        ] {
+            assert_eq!(default_ldscript_for_mcu(mcu), script);
+        }
+    }
+
+    #[test]
+    fn bundled_tinyusb_requires_use_tinyusb() {
+        let framework = tempfile::tempdir().unwrap();
+        let tinyusb = framework
+            .path()
+            .join("libraries/Adafruit_TinyUSB_Arduino/src");
+        std::fs::create_dir_all(&tinyusb).unwrap();
+        let mut defines = HashMap::new();
+        assert_eq!(tinyusb_source_dir(framework.path(), &defines), None);
+        defines.insert("USE_TINYUSB".to_owned(), "1".to_owned());
+        assert_eq!(
+            tinyusb_source_dir(framework.path(), &defines),
+            Some(tinyusb)
+        );
+    }
 
     #[test]
     fn test_nrf52_orchestrator_platform() {

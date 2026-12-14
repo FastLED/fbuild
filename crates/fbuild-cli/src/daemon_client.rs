@@ -4,12 +4,17 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock};
 
+use futures::StreamExt;
 use running_process::broker::adopt::{AdoptError, AsyncBrokerSession, OwnedConnectRequest};
 use running_process::broker::client::RefusalKind;
 use serde::Serialize;
 
+#[cfg(test)]
+mod tests;
+
 mod identity;
 mod liveness;
+mod ndjson;
 mod restart_diag;
 mod startup_log;
 mod types;
@@ -35,6 +40,42 @@ const RESET_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// Percent-encode a port name for use in a URL path segment.
 fn encode_port(port: &str) -> String {
     port.replace('%', "%25").replace('/', "%2F")
+}
+
+/// Apply one decoded stream event: echo its log/status line and capture a
+/// `result` event as the operation's answer.
+fn apply_stream_event(event: StreamEvent, final_response: &mut Option<OperationResponse>) {
+    match event.event_type.as_str() {
+        "log" => {
+            if let Some(msg) = event.message {
+                if msg.starts_with("WARNING:") {
+                    crate::output::visible_warning(msg);
+                } else {
+                    println!("{}", msg);
+                }
+            }
+        }
+        "status" => {
+            if let Some(msg) = stream_status_message(&event) {
+                eprintln!("{}", msg);
+            }
+        }
+        "result" => {
+            *final_response = Some(OperationResponse {
+                usb_recovery: None,
+                success: event.success.unwrap_or(false),
+                request_id: event.request_id.unwrap_or_default(),
+                message: event.message.unwrap_or_default(),
+                exit_code: event.exit_code.unwrap_or(1),
+                output_file: event.output_file,
+                output_dir: event.output_dir,
+                launch_url: None,
+                stdout: None,
+                stderr: None,
+            });
+        }
+        _ => {}
+    }
 }
 
 fn stream_status_message(event: &StreamEvent) -> Option<String> {
@@ -467,69 +508,7 @@ impl DaemonClient {
             )));
         }
 
-        use futures::StreamExt;
-        let mut stream = resp.bytes_stream();
-        let mut buffer = String::new();
-        let mut final_response: Option<OperationResponse> = None;
-
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| {
-                fbuild_core::FbuildError::DaemonError(format!(
-                    "lost connection to daemon mid-build ({}); the daemon \
-                     process may have died — check {}{}",
-                    e,
-                    fbuild_paths::get_daemon_log_file().display(),
-                    daemon_loss_note()
-                ))
-            })?;
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-            // Process complete lines
-            while let Some(newline_pos) = buffer.find('\n') {
-                let line = buffer[..newline_pos].to_string();
-                buffer = buffer[newline_pos + 1..].to_string();
-
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-
-                if let Ok(event) = serde_json::from_str::<StreamEvent>(line) {
-                    match event.event_type.as_str() {
-                        "log" => {
-                            if let Some(msg) = event.message {
-                                if msg.starts_with("WARNING:") {
-                                    crate::output::visible_warning(msg);
-                                } else {
-                                    println!("{}", msg);
-                                }
-                            }
-                        }
-                        "status" => {
-                            if let Some(msg) = stream_status_message(&event) {
-                                eprintln!("{}", msg);
-                            }
-                        }
-                        "result" => {
-                            final_response = Some(OperationResponse {
-                                usb_recovery: None,
-                                success: event.success.unwrap_or(false),
-                                request_id: event.request_id.unwrap_or_default(),
-                                message: event.message.unwrap_or_default(),
-                                exit_code: event.exit_code.unwrap_or(1),
-                                output_file: event.output_file,
-                                output_dir: event.output_dir,
-                                launch_url: None,
-                                stdout: None,
-                                stderr: None,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
+        let final_response = consume_event_stream(resp.bytes_stream()).await?;
         final_response.ok_or_else(|| {
             fbuild_core::FbuildError::DaemonError("stream ended without a result event".to_string())
         })
@@ -1679,5 +1658,46 @@ async fn spawn_daemon_process() -> fbuild_core::Result<u32> {
     })
 }
 
-#[cfg(test)]
-mod tests;
+/// Decode the daemon's NDJSON event stream: print each log/status line and
+/// return the final `result` event, when the daemon sent one.
+///
+/// Bytes are buffered until a whole line is present, so a multi-byte
+/// character split across two reads decodes intact and an unterminated
+/// stream fails at the `ndjson::MAX_LINE_BYTES` ceiling instead of growing without
+/// bound (FastLED/fbuild#2371).
+pub(crate) async fn consume_event_stream<S, B, E>(
+    mut stream: S,
+) -> fbuild_core::Result<Option<OperationResponse>>
+where
+    S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    let mut buffer = ndjson::LineBuffer::new();
+    let mut final_response: Option<OperationResponse> = None;
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            fbuild_core::FbuildError::DaemonError(format!(
+                "lost connection to daemon mid-build ({}); the daemon \
+                 process may have died — check {}{}",
+                e,
+                fbuild_paths::get_daemon_log_file().display(),
+                daemon_loss_note()
+            ))
+        })?;
+        buffer.push(chunk.as_ref())?;
+
+        while let Some(line) = buffer.next_line() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_str::<StreamEvent>(line) {
+                apply_stream_event(event, &mut final_response);
+            }
+        }
+    }
+
+    Ok(final_response)
+}
