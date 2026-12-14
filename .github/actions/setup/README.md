@@ -123,7 +123,7 @@ Use `steps.<id>.outputs.zccache-store-path` inside workflow expressions. The sam
 | `board` | `""` | Split mode: name in the build-payload cache key. Defaults to `environments` joined with `_`. |
 | `cache-key-extra` | `""` | String baked into the cache key. Use `hashFiles(...)` over your graph inputs so edits invalidate stale artifacts. |
 | `cache-version` | `v1` | Manual cache bump. Increment when you want to force-invalidate across your matrix. |
-| `cache-dir` | `$RUNNER_TEMP/fbuild-cache` | Override if you need a different cache root. |
+| `cache-dir` | Inherited `FBUILD_CACHE_DIR` or `$RUNNER_TEMP/fbuild-cache` | Override if you need a different cache root. |
 | `install-cache-key-extra` | `""` | Extra string for the **install** cache (separate from the build artifact cache). Pass `hashFiles('pyproject.toml')` so a fbuild pin bump invalidates the cached binary. The install cache is intentionally board/platform-independent so every job in a matrix shares it. |
 
 ## Outputs
@@ -148,7 +148,7 @@ Use `steps.<id>.outputs.zccache-store-path` inside workflow expressions. The sam
 5. Installs fbuild from PyPI at the requested version (skipped on install-cache hit). Install uses `pip install --target=$RUNNER_TEMP/fbuild-install` so the cached directory is the entire install surface.
 6. Activates the install dir by appending `bin/` (POSIX) and `Scripts/` (Windows) to `$GITHUB_PATH` and prepending `PYTHONPATH`.
 7. **Computes the installed fbuild's content hash** (sha256 of its dist-info `RECORD`) and bakes it into the **build artifact** cache key. This guarantees the artifact cache is tied to the exact fbuild you're running, not just the PyPI version string, so `latest` is safe and a re-released wheel won't poison the cache.
-8. Restores (and on job-end, saves) the fbuild build artifact cache via `actions/cache@v5`. With `save: false` it only restores. In `cache-mode: split` this step is replaced by the packages and build-payload caches described in [Split caches](#split-caches-cache-mode-split).
+8. Restores (and on job-end, saves) the fbuild build artifact cache via `actions/cache@v5`. With `save: false` it only restores. In `cache-mode: split` this step is replaced by the packages and build-payload caches described in [Split caches](#split-caches-cache-mode-split). When the action uses an inherited `FBUILD_CACHE_DIR`, the runner manages that directory and the action skips artifact cache restores and saves. Wheel caching still follows the action inputs.
 
 ### Why hash-pinning matters
 

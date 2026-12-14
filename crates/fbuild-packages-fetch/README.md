@@ -156,8 +156,8 @@ A failed fetch reports the attempt count and time spent, and names any mirrors t
 ## Linux installed-package seed (FastLED/fbuild#2474)
 
 Set `FBUILD_PACKAGE_SEED_DIR` to an absolute path mounted read-only in each
-runner. Keep `FBUILD_CACHE_DIR` independently writable in each slot. ARM GNU
-and the CMSIS and CMSIS-Atmel packages can use the seed when their archive
+runner. Keep `FBUILD_CACHE_DIR` independently writable in each slot. ARM GNU,
+Teensy ARM GCC, CMSIS and CMSIS-Atmel can use the seed when their archive
 has a pinned SHA-256. A valid hit returns the installed tree directly.
 An absent entry, identity mismatch, or failed package layout check falls
 back to the slot's regular download and verified install. The slot does

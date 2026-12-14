@@ -1,5 +1,8 @@
-"""The public setup action's restore-only input applies to install caches too."""
+"""Test the public setup action's cache selection and install policy."""
 
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -133,3 +136,66 @@ class SetupActionInstallFreshnessTests(unittest.TestCase):
             "steps.fbuild-install-cache.outputs.cache-hit != 'true'", condition
         )
         self.assertIn("steps.resolve-paths.outputs.pip-spec == 'fbuild'", condition)
+
+
+class SetupActionRunnerCacheTests(unittest.TestCase):
+    def test_cache_directory_precedence_and_ownership(self):
+        action = (
+            Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        )
+        steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+        resolve = next(step for step in steps if step.get("id") == "resolve-paths")
+        for runner_path, override_path, expected_path, ownership in (
+            ("runner cache", "", "runner cache", "true"),
+            ("", "", "fbuild-cache", "false"),
+            ("runner cache", "override cache", "override cache", "false"),
+            ("", "override cache", "override cache", "false"),
+        ):
+            with self.subTest(runner_cache=runner_path, override=override_path):
+                with tempfile.TemporaryDirectory() as directory:
+                    base = Path(directory)
+                    output = base / "output"
+                    github_env = base / "env"
+                    env = {
+                        **os.environ,
+                        "RUNNER_TEMP": directory,
+                        "GITHUB_OUTPUT": str(output),
+                        "GITHUB_ENV": str(github_env),
+                        "FBUILD_CACHE_DIR": str(base / runner_path)
+                        if runner_path
+                        else "",
+                        "FBUILD_CACHE_DIR_INPUT": str(base / override_path)
+                        if override_path
+                        else "",
+                    }
+                    script = resolve["run"].replace(
+                        "${{ inputs.fbuild-version }}", "latest"
+                    )
+                    subprocess.run(["bash", "-c", script], env=env, check=True)
+                    expected = base / expected_path
+                    self.assertTrue(expected.is_dir())
+                    self.assertIn(
+                        f"FBUILD_CACHE_DIR={expected}\n", github_env.read_text()
+                    )
+                    self.assertIn(f"cache-dir={expected}\n", output.read_text())
+                    self.assertIn(
+                        f"runner-managed-cache={ownership}\n",
+                        output.read_text(),
+                    )
+
+    def test_actions_cache_skips_runner_managed_artifacts(self):
+        action = (
+            Path(__file__).resolve().parents[1] / ".github/actions/setup/action.yml"
+        )
+        steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+        cache_steps = [
+            step for step in steps if step.get("uses", "").startswith("actions/cache")
+        ]
+        self.assertTrue(cache_steps)
+        for step in cache_steps:
+            with self.subTest(step=step["name"]):
+                guard = "steps.resolve-paths.outputs.runner-managed-cache != 'true'"
+                if "install" in step["name"].lower():
+                    self.assertNotIn(guard, step["if"])
+                else:
+                    self.assertIn(guard, step["if"])

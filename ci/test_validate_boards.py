@@ -191,6 +191,14 @@ class ExtractTests(unittest.TestCase):
 # --- upstream lookup --------------------------------------------------------
 
 
+class PioPlatformsDirTests(unittest.TestCase):
+    def test_uses_runner_platformio_core_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "platformio-cache"
+            with mock.patch.dict("os.environ", {"PLATFORMIO_CORE_DIR": str(core)}):
+                self.assertEqual(vb.pio_platforms_dir(), core / "platforms")
+
+
 class FindPioBoardTests(unittest.TestCase):
     def test_finds_base_platform_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

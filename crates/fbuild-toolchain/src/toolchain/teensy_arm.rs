@@ -30,7 +30,8 @@ impl TeensyArmToolchain {
                 Some(package.checksum),
                 CacheSubdir::Toolchains,
                 project_dir,
-            ),
+            )
+            .with_shared_seed(Self::validate),
             install_dir: None,
         }
     }
@@ -64,7 +65,7 @@ impl TeensyArmToolchain {
     fn resolved_dir(&self) -> PathBuf {
         self.install_dir
             .clone()
-            .unwrap_or_else(|| find_bin_root(&self.base.install_path()))
+            .unwrap_or_else(|| find_bin_root(&self.base.installed_path()))
     }
 
     fn validate(install_dir: &Path) -> fbuild_core::Result<()> {
@@ -108,7 +109,7 @@ impl crate::Package for TeensyArmToolchain {
         if !self.base.is_cached() {
             return false;
         }
-        let root = find_bin_root(&self.base.install_path());
+        let root = find_bin_root(&self.base.installed_path());
         tool_binary(&root.join("bin"), "arm-none-eabi-gcc").exists()
     }
 
@@ -295,6 +296,79 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let tc = TeensyArmToolchain::with_cache_root(tmp.path(), &tmp.path().join("cache"));
         assert!(!tc.is_installed());
+    }
+
+    #[tokio::test]
+    async fn teensy_toolchain_uses_shared_seed() {
+        use fbuild_core::platform::host;
+        use sha2::{Digest, Sha256};
+
+        if !host::is_linux() {
+            return;
+        }
+
+        // Isolate per-slot cache and seed settings from the other tests.
+        if let Some(expected_root) = std::env::var_os("FBUILD_TEST_TEENSY_SEEDED_ROOT") {
+            let project = tempfile::tempdir().unwrap();
+            let toolchain = TeensyArmToolchain::new(project.path());
+            let root = PathBuf::from(expected_root);
+            assert!(toolchain.is_installed());
+            assert_eq!(toolchain.ensure_installed().await.unwrap(), root);
+            assert_eq!(toolchain.get_gcc_path(), root.join("bin/arm-none-eabi-gcc"));
+            assert!(!toolchain.base.install_path().exists());
+            return;
+        }
+
+        // Recreate the documented installed-v1 fixture without fetching GCC.
+        let mut hash = Sha256::new();
+        for field in [
+            "installed-v1",
+            "toolchains",
+            TEENSY_ARM_TOOLCHAIN_NAME,
+            TEENSY_ARM_TOOLCHAIN_VERSION,
+            host::os_name(),
+            host::arch_name(),
+            platform_package().checksum,
+        ] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        let key = format!("{:x}", hash.finalize());
+        let fixture = tempfile::tempdir().unwrap();
+        let seed = fixture.path().join("seed");
+        let entry = seed.join("installed-v1").join(&key);
+        let root = entry.join("gcc-arm-none-eabi-11.3.1");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        for tool in REQUIRED_TOOLS {
+            std::fs::write(root.join("bin").join(tool), b"fixture").unwrap();
+        }
+        std::fs::write(entry.join(".seed-complete"), &key).unwrap();
+
+        let executable = fbuild_core::platform::executable::current_image().unwrap();
+        let args = [
+            executable.to_str().unwrap(),
+            "--exact",
+            "toolchain::teensy_arm::tests::teensy_toolchain_uses_shared_seed",
+        ];
+        for slot in ["slot-a", "slot-b"] {
+            let cache = fixture.path().join(slot);
+            let env = [
+                ("FBUILD_TEST_TEENSY_SEEDED_ROOT", root.to_str().unwrap()),
+                ("FBUILD_PACKAGE_SEED_DIR", seed.to_str().unwrap()),
+                ("FBUILD_PACKAGE_SEED_PUBLISH_DIR", ""),
+                ("FBUILD_CACHE_DIR", cache.to_str().unwrap()),
+            ];
+            let output = fbuild_core::subprocess::run_command(
+                &args,
+                None,
+                Some(&env),
+                Some(std::time::Duration::from_secs(30)),
+            )
+            .await
+            .unwrap();
+            assert!(output.success(), "{}\n{}", output.stdout, output.stderr);
+            assert!(output.stdout.contains("1 passed"));
+        }
     }
 
     #[test]

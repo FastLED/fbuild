@@ -47,7 +47,7 @@ inputs:
     required: false
     default: "v1"
   cache-dir:
-    description: "Override the cache directory. Default: $RUNNER_TEMP/fbuild-cache (runner-stable, survives across steps of the same job)."
+    description: "Override the cache directory. Otherwise use an inherited FBUILD_CACHE_DIR without archiving it, or default to $RUNNER_TEMP/fbuild-cache."
     required: false
     default: ""
   install-cache-key-extra:
@@ -92,11 +92,17 @@ runs:
     - name: Resolve cache directories and fbuild install target
       id: resolve-paths
       shell: bash
+      env:
+        FBUILD_CACHE_DIR_INPUT: ${{ inputs.cache-dir }}
       run: |
         set -euo pipefail
 
-        if [ -n "${{ inputs.cache-dir }}" ]; then
-          CACHE_DIR="${{ inputs.cache-dir }}"
+        RUNNER_MANAGED_CACHE=false
+        if [ -n "$FBUILD_CACHE_DIR_INPUT" ]; then
+          CACHE_DIR="$FBUILD_CACHE_DIR_INPUT"
+        elif [ -n "${FBUILD_CACHE_DIR:-}" ]; then
+          CACHE_DIR="$FBUILD_CACHE_DIR"
+          RUNNER_MANAGED_CACHE=true
         else
           CACHE_DIR="${RUNNER_TEMP}/fbuild-cache"
         fi
@@ -112,6 +118,7 @@ runs:
         echo "FBUILD_CACHE_DIR=$CACHE_DIR" >> "$GITHUB_ENV"
         echo "ZCCACHE_DIR=$ZCCACHE_DIR" >> "$GITHUB_ENV"
         echo "cache-dir=$CACHE_DIR" >> "$GITHUB_OUTPUT"
+        echo "runner-managed-cache=$RUNNER_MANAGED_CACHE" >> "$GITHUB_OUTPUT"
         echo "zccache-store-path=$ZCCACHE_DIR" >> "$GITHUB_OUTPUT"
         echo "install-dir=$INSTALL_DIR" >> "$GITHUB_OUTPUT"
 
@@ -230,7 +237,7 @@ runs:
     # ── Combined mode (default): one FBUILD_CACHE_DIR entry per key ─────────
 
     - name: Restore fbuild cache
-      if: ${{ inputs.cache == 'true' && inputs.cache-mode != 'split' && inputs.save == 'true' }}
+      if: ${{ inputs.cache == 'true' && steps.resolve-paths.outputs.runner-managed-cache != 'true' && inputs.cache-mode != 'split' && inputs.save == 'true' }}
       id: fbuild-cache
       uses: actions/cache@v5
       with:
@@ -246,7 +253,7 @@ runs:
           fbuild-${{ inputs.cache-version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.fbuild-hash.outputs.fbuild-hash }}-
 
     - name: Restore fbuild cache (no save)
-      if: ${{ inputs.cache == 'true' && inputs.cache-mode != 'split' && inputs.save != 'true' }}
+      if: ${{ inputs.cache == 'true' && steps.resolve-paths.outputs.runner-managed-cache != 'true' && inputs.cache-mode != 'split' && inputs.save != 'true' }}
       id: fbuild-cache-restore-only
       uses: actions/cache/restore@v5
       with:
@@ -297,7 +304,7 @@ runs:
         echo "Platform family: ${family}; board payload key: ${board}"
 
     - name: Restore fbuild packages cache
-      if: ${{ inputs.cache == 'true' && inputs.cache-mode == 'split' }}
+      if: ${{ inputs.cache == 'true' && steps.resolve-paths.outputs.runner-managed-cache != 'true' && inputs.cache-mode == 'split' }}
       id: packages-restore
       uses: actions/cache/restore@v5
       with:
@@ -336,7 +343,7 @@ runs:
         echo "packages-key=${FBUILD_PACKAGES_KEY_PREFIX}${hash}" >> "$GITHUB_OUTPUT"
 
     - name: Save fbuild packages cache
-      if: ${{ inputs.cache == 'true' && inputs.cache-mode == 'split' && inputs.save == 'true' && steps.packages-restore.outputs.cache-matched-key != steps.split-install.outputs.packages-key }}
+      if: ${{ inputs.cache == 'true' && steps.resolve-paths.outputs.runner-managed-cache != 'true' && inputs.cache-mode == 'split' && inputs.save == 'true' && steps.packages-restore.outputs.cache-matched-key != steps.split-install.outputs.packages-key }}
       uses: actions/cache/save@v5
       with:
         path: |
@@ -350,7 +357,7 @@ runs:
         key: ${{ steps.split-install.outputs.packages-key }}
 
     - name: Restore fbuild build-payload cache
-      if: ${{ inputs.cache == 'true' && inputs.cache-mode == 'split' && inputs.save == 'true' }}
+      if: ${{ inputs.cache == 'true' && steps.resolve-paths.outputs.runner-managed-cache != 'true' && inputs.cache-mode == 'split' && inputs.save == 'true' }}
       id: build-cache
       uses: actions/cache@v5
       with:
@@ -364,7 +371,7 @@ runs:
           fbuild-build-${{ inputs.cache-version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.fbuild-hash.outputs.fbuild-hash }}-${{ steps.split-plan.outputs.board }}-
 
     - name: Restore fbuild build-payload cache (no save)
-      if: ${{ inputs.cache == 'true' && inputs.cache-mode == 'split' && inputs.save != 'true' }}
+      if: ${{ inputs.cache == 'true' && steps.resolve-paths.outputs.runner-managed-cache != 'true' && inputs.cache-mode == 'split' && inputs.save != 'true' }}
       id: build-cache-restore-only
       uses: actions/cache/restore@v5
       with:
