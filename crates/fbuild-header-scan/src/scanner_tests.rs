@@ -392,7 +392,7 @@ fn guards_on_unknown_macros_scan_every_arm() {
     let refs = scan_active_with_known(
         "#if defined(FL_IS_SAMD21) || defined(FL_IS_SAMD51)\n#include <SPI.h>\n#endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(
@@ -409,7 +409,7 @@ fn ifdef_on_an_unknown_macro_is_undecidable() {
     let refs = scan_active_with_known(
         "#ifdef FL_IS_ARM\n#include <arm.h>\n#else\n#include <other.h>\n#endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert!(paths.contains(&"arm.h"), "{paths:?}");
@@ -424,7 +424,7 @@ fn defines_inside_undecidable_branches_do_not_leak() {
     let refs = scan_active_with_known(
         "#ifdef UNKNOWN_MACRO\n#define PICKED 1\n#endif\n#if PICKED\n#include <picked.h>\n#else\n#include <other.h>\n#endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     // `PICKED` never became known, so the second guard is undecidable too
@@ -459,7 +459,7 @@ fn a_files_own_include_guard_does_not_poison_the_rest_of_it() {
     let refs = scan_active_with_known(
         "#ifndef FOO_H\n#define FOO_H\n#define LOCAL_FEATURE 1\n#ifdef LOCAL_FEATURE\n#include <wanted.h>\n#else\n#include <unwanted.h>\n#endif\n#endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(
@@ -477,7 +477,7 @@ fn a_non_guard_ifndef_is_still_undecidable() {
     let refs = scan_active_with_known(
         "#include <always.h>\n#ifndef SOME_FEATURE\n#include <fallback.h>\n#else\n#include <feature.h>\n#endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert!(paths.contains(&"fallback.h"), "{paths:?}");
@@ -493,7 +493,7 @@ fn has_include_is_undecidable_and_its_argument_is_consumed() {
     let refs = scan_active_with_known(
         "#if __has_include(<SPI.h>)\n#include <SPI.h>\n#endif\n",
         &HashMap::new(),
-        &HashSet::new(),
+        &DefinedMacros::default(),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(paths, vec!["SPI.h"], "{paths:?}");
@@ -509,7 +509,7 @@ fn continued_sd_guard_keeps_real_backend_include() {
          #endif
 ",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     assert_eq!(
         refs.len(),
@@ -563,7 +563,7 @@ fn a_false_operand_settles_and_despite_an_undecidable_one() {
     let refs = scan_active_with_known(
         "#if defined(OPT_IN) && FL_HAS_INCLUDE(<SPI.h>)\n#include <SPI.h>\n#else\n#include <fake.h>\n#endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(
@@ -583,7 +583,7 @@ fn an_undecidable_operand_governs_once_the_others_are_satisfied() {
     let refs = scan_active_with_known(
         "#if defined(OPT_IN) && FL_HAS_INCLUDE(<SPI.h>)\n#include <SPI.h>\n#else\n#include <fake.h>\n#endif\n",
         &defines,
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert!(paths.contains(&"SPI.h"), "{paths:?}");
@@ -599,7 +599,7 @@ fn a_true_operand_settles_or_despite_an_undecidable_one() {
     let refs = scan_active_with_known(
         "#if defined(SURE) || defined(MAYBE)\n#include <taken.h>\n#else\n#include <dead.h>\n#endif\n",
         &defines,
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(paths, vec!["taken.h"], "{paths:?}");
@@ -629,7 +629,7 @@ fn nested_unknown_fastled_guards_remain_visible() {
          #endif\n\
          #endif\n",
         &HashMap::new(),
-        &known,
+        &DefinedMacros::from_names(known.clone()),
     );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert!(paths.contains(&"LittleFS.h"), "{paths:?}");
@@ -832,7 +832,11 @@ fn active_scan_self_include_guard_ignores_leading_block_comment() {
                #include <unwanted.h>\n\
                #endif\n\
                #endif\n";
-    let refs = scan_active_with_known(src, &HashMap::new(), &known);
+    let refs = scan_active_with_known(
+        src,
+        &HashMap::new(),
+        &DefinedMacros::from_names(known.clone()),
+    );
     let paths: Vec<&str> = refs.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(paths, vec!["wanted.h"], "got {refs:?}");
 }

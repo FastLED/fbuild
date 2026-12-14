@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::scanner::{
-    IncludeKind, IncludeRef, defined_macro_names, scan, scan_active, scan_active_with_known,
+    DefinedMacros, IncludeKind, IncludeRef, defined_macro_definitions, scan, scan_active,
+    scan_active_with_known,
 };
 
 /// Result of a walk. `reached` and `unresolved` are sorted for deterministic
@@ -254,7 +255,7 @@ pub fn walk_with_state_active_known(
     seeds: &[PathBuf],
     search_paths: &[PathBuf],
     defines: &HashMap<String, String>,
-    defined_somewhere: &HashSet<String>,
+    defined_somewhere: &DefinedMacros,
     state: &mut WalkState,
 ) -> WalkResult {
     walk_with_state_scanner(seeds, search_paths, state, &|src| {
@@ -280,6 +281,20 @@ pub fn collect_defined_macro_names_with(
     search_paths: &[PathBuf],
     state: &mut WalkState,
 ) -> HashSet<String> {
+    collect_defined_macros_with(seeds, search_paths, state)
+        .names()
+        .clone()
+}
+
+/// [`collect_defined_macro_names_with`] plus the values the corpus agrees on.
+///
+/// See [`DefinedMacros`]: names alone leave a guard undecidable, a unanimously
+/// literal body settles it.
+pub fn collect_defined_macros_with(
+    seeds: &[PathBuf],
+    search_paths: &[PathBuf],
+    state: &mut WalkState,
+) -> DefinedMacros {
     let mut textual = WalkState {
         resolver: std::mem::take(&mut state.resolver),
         ..WalkState::default()
@@ -287,19 +302,16 @@ pub fn collect_defined_macro_names_with(
     let result = walk_with_state(seeds, search_paths, &mut textual);
     state.resolver = textual.resolver;
     // Parallel, like the walk's own reads: thousands of files on FastLED.
-    result
+    let defs = result
         .reached
         .par_iter()
         .filter_map(|path| std::fs::read_to_string(path).ok())
-        .map(|src| {
-            defined_macro_names(&src)
-                .into_iter()
-                .collect::<HashSet<_>>()
-        })
-        .reduce(HashSet::new, |mut all, names| {
-            all.extend(names);
+        .map(|src| defined_macro_definitions(&src))
+        .reduce(Vec::new, |mut all, defs| {
+            all.extend(defs);
             all
-        })
+        });
+    DefinedMacros::from_definitions(defs)
 }
 
 fn walk_with_state_scanner<F>(
@@ -628,6 +640,64 @@ mod tests {
             res.reached
                 .contains(&std::fs::canonicalize(inc.join("up.h")).unwrap())
         );
+    }
+
+    /// FastLED/fbuild#2426 through the real entry point: a sketch guards
+    /// `#include <WiFi.h>` behind a macro a *header* defines `0`, and the
+    /// library selector's walk must not reach the header. The control arms
+    /// (defined `1`, defined differently in two files) prove the walk is still
+    /// generous when the corpus does not agree.
+    #[test]
+    fn w35_guarded_include_follows_the_corpus_agreed_literal() {
+        let tmp = tempdir();
+        let main = tmp.path().join("main.cpp");
+        let config = tmp.path().join("config.h");
+        let wifi = tmp.path().join("WiFi.h");
+        write(
+            &main,
+            "#include \"config.h\"\n#if APP_HAS_WIFI\n#include \"WiFi.h\"\n#endif\n",
+        );
+        write(&wifi, "// WiFiS3\n");
+        let search = [tmp.path().to_path_buf()];
+
+        for (body, expect_reached) in [
+            ("#define APP_HAS_WIFI 0\n", false),
+            ("#define APP_HAS_WIFI 1\n", true),
+        ] {
+            write(&config, body);
+            let mut state = WalkState::new();
+            let defined =
+                collect_defined_macros_with(std::slice::from_ref(&main), &search, &mut state);
+            let res = walk_with_state_active_known(
+                std::slice::from_ref(&main),
+                &search,
+                &HashMap::new(),
+                &defined,
+                &mut state,
+            );
+            assert_eq!(
+                res.reached.iter().any(|p| p.ends_with("WiFi.h")),
+                expect_reached,
+                "body {body:?} reached {:?}",
+                res.reached
+            );
+        }
+
+        // Two files disagreeing on the value: undecidable, so the include is
+        // scanned (false positives are acceptable, false negatives are not).
+        let overriding = tmp.path().join("override.h");
+        write(&config, "#define APP_HAS_WIFI 0\n#include \"override.h\"\n");
+        write(&overriding, "#define APP_HAS_WIFI 1\n");
+        let mut state = WalkState::new();
+        let defined = collect_defined_macros_with(std::slice::from_ref(&main), &search, &mut state);
+        let res = walk_with_state_active_known(
+            std::slice::from_ref(&main),
+            &search,
+            &HashMap::new(),
+            &defined,
+            &mut state,
+        );
+        assert!(res.reached.iter().any(|p| p.ends_with("WiFi.h")));
     }
 
     #[test]
