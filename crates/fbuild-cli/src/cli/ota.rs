@@ -1,46 +1,12 @@
-//! HTTP OTA credentials stay in this process, out of daemon requests and logs.
-use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
-
+//! FastLED OTA client. Credentials are sent only to the local daemon.
+use crate::{daemon_client, output};
 use fbuild_core::{FbuildError, Result};
-use fbuild_deploy::ota::{Target, read_image};
+use fbuild_daemon::handlers::operations::OtaRequest;
+use std::io::{self, IsTerminal};
+use std::time::Duration;
 
-use crate::output;
-
-async fn connect(url: &str, user: Option<String>, stdin: bool) -> Result<Target> {
-    let password = if stdin {
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line)? == 0 {
-            return Err(FbuildError::Other(
-                "Expected a password line on stdin".into(),
-            ));
-        }
-        Some(line.trim_end_matches(['\r', '\n']).to_owned())
-    } else {
-        None
-    };
-    let mut target = Target::new(url, user, password)?;
-    target
-        .authenticate(|| {
-            if !io::stdin().is_terminal() {
-                return Err(FbuildError::Other(
-                    "OTA authentication required. Use --ota-password-stdin".into(),
-                ));
-            }
-            Ok(rpassword::prompt_password("OTA password: ")?)
-        })
-        .await?;
-    Ok(target)
-}
-
-async fn upload(target: Target, path: PathBuf) -> Result<()> {
-    let image = read_image(&path).await?;
-    output::progress(format!("Uploading {} bytes via HTTP OTA...", image.len()));
-    target.upload(image).await?;
-    output::progress("Upload accepted. Waiting for the OTA service to return...");
-    target.wait_for_reconnect().await?;
-    output::result("OTA service reachable. FastLED does not report a firmware version.");
-    Ok(())
+fn daemon_error(err: reqwest::Error) -> FbuildError {
+    FbuildError::DaemonError(err.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -58,31 +24,83 @@ pub async fn deploy(
     shrink_mode: fbuild_build::shrink::ShrinkMode,
     prebuilt_policy: fbuild_build::prebuilt::PrebuiltPolicy,
 ) -> Result<()> {
-    let device = connect(&url, ota_user, ota_password_stdin).await?;
-    let image = if skip_build {
-        fbuild_deploy::ota::existing_image(Path::new(&project_dir), environment.as_deref())?
+    let password = if ota_password_stdin {
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line)? == 0 {
+            return Err(FbuildError::Other(
+                "Expected a password line on stdin".into(),
+            ));
+        }
+        Some(line.trim_end_matches(['\r', '\n']).to_owned())
     } else {
-        super::build::run_build(
-            project_dir,
-            environment,
-            clean,
-            clean_all,
-            verbose,
-            None,
-            false,
-            true,
-            false,
-            None,
-            None,
-            no_timestamp,
-            None,
-            false,
-            shrink_mode,
-            prebuilt_policy,
-        )
-        .await?
-        .ok_or_else(|| fbuild_core::FbuildError::Other("Build returned no OTA application".into()))?
-        .into()
+        None
     };
-    upload(device, image).await
+    let artifact = if skip_build {
+        daemon_client::ensure_daemon_running().await?;
+        None
+    } else {
+        Some(
+            super::build::run_build(
+                project_dir.clone(),
+                environment.clone(),
+                clean,
+                clean_all,
+                verbose,
+                None,
+                false,
+                true,
+                false,
+                None,
+                None,
+                no_timestamp,
+                None,
+                false,
+                shrink_mode,
+                prebuilt_policy,
+            )
+            .await?
+            .ok_or_else(|| FbuildError::Other("Build returned no OTA application".into()))?,
+        )
+    };
+    let mut req = OtaRequest {
+        project_dir,
+        environment,
+        artifact,
+        url,
+        user: ota_user,
+        password,
+    };
+    let client =
+        fbuild_core::http::device_client().map_err(|e| FbuildError::DaemonError(e.to_string()))?;
+    let endpoint = format!("{}/api/deploy/ota", fbuild_paths::get_daemon_url());
+    let send = |req: &OtaRequest| {
+        client
+            .post(&endpoint)
+            .json(req)
+            .timeout(Duration::from_secs(210))
+            .send()
+    };
+    output::progress("Deploying firmware over HTTP OTA...");
+    let mut response = send(&req).await.map_err(daemon_error)?;
+    // Only the anonymous preflight can return 401. Never retry a firmware POST.
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED && req.password.is_none() {
+        if !io::stdin().is_terminal() {
+            return Err(FbuildError::Other(
+                "OTA authentication required. Use --ota-password-stdin".into(),
+            ));
+        }
+        req.password = Some(rpassword::prompt_password("OTA password: ")?);
+        response = send(&req).await.map_err(daemon_error)?;
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(FbuildError::DaemonError(
+            "This daemon lacks HTTP OTA support. Update the daemon alongside the CLI.".into(),
+        ));
+    }
+    let result: daemon_client::OperationResponse = response.json().await.map_err(daemon_error)?;
+    if !result.success {
+        return Err(FbuildError::DeployFailed(result.message));
+    }
+    output::result(result.message);
+    Ok(())
 }

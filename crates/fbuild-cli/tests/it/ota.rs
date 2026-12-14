@@ -1,13 +1,18 @@
-//! Exercise the actual deploy command against a FastLED-style HTTP endpoint.
+//! Exercise the OTA transport against a FastLED-style HTTP endpoint.
+use fbuild_deploy::ota::Target;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
-#[test]
-fn ota_uploads_application_with_basic_auth_and_checks_reconnect() {
+#[tokio::test]
+async fn ota_uploads_application_with_basic_auth_and_checks_reconnect() {
     let project = tempfile::tempdir().unwrap();
-    let dir = project.path().join(".fbuild/build/esp32c6/release");
+    let dir = fbuild_paths::BuildLayout::new(
+        project.path().into(),
+        "esp32c6".into(),
+        fbuild_core::BuildProfile::Release,
+    )
+    .resolve();
     std::fs::create_dir_all(&dir).unwrap();
     let firmware = [0xe9; 128];
     std::fs::write(dir.join("firmware.bin"), firmware).unwrap();
@@ -37,37 +42,22 @@ fn ota_uploads_application_with_basic_auth_and_checks_reconnect() {
                 .unwrap();
         }
     });
-    // allow-direct-spawn: integration test invokes the fbuild CLI under test.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fbuild"))
-        .current_dir(project.path())
-        .args([
-            "deploy",
-            "-e",
-            "esp32c6",
-            "--skip-build",
-            "--ota",
-            &url,
-            "--ota-password-stdin",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"test\r\n").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let device = Target::new(&url, None, Some("test".into())).unwrap();
+    assert!(device.authenticate().await.unwrap());
+    let path = fbuild_deploy::ota::existing_image(project.path(), Some("esp32c6")).unwrap();
+    let image = fbuild_deploy::ota::read_image(&path).await.unwrap();
+    device.upload(image).await.unwrap();
+    device.wait_for_reconnect().await.unwrap();
     server.join().unwrap();
 }
 
 #[tokio::test]
 async fn ota_does_not_retry_a_rejected_password_or_follow_redirects() {
-    use fbuild_deploy::ota::Target;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     for status in ["401 Unauthorized", "307 Temporary Redirect"] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let mut device = Target::new(&url, None, Some("sensitive".into())).unwrap();
+        let device = Target::new(&url, None, Some("sensitive".into())).unwrap();
         let server = async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut data = Vec::new();
@@ -79,7 +69,7 @@ async fn ota_does_not_retry_a_rejected_password_or_follow_redirects() {
                 format!("HTTP/1.1 {status}\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n");
             socket.write_all(reply.as_bytes()).await.unwrap();
         };
-        let (result, ()) = tokio::join!(device.authenticate(|| panic!("already supplied")), server);
+        let (result, ()) = tokio::join!(device.authenticate(), server);
         let message = result.unwrap_err().to_string();
         assert!(message.contains(&status[..3]), "{message}");
         assert!(!message.contains("sensitive"));

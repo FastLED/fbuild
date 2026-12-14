@@ -1,5 +1,6 @@
 //! FastLED HTTP OTA. The CLI keeps credentials local and uses the daemon for builds.
-use std::path::{Path, PathBuf};
+use fbuild_core::path::NormalizedPath;
+use std::path::Path;
 use std::time::Duration;
 
 use fbuild_core::{FbuildError, Result};
@@ -65,16 +66,15 @@ impl Target {
     }
 
     /// Check authentication before sending any firmware. Never replay an update.
-    pub async fn authenticate(&mut self, prompt: impl FnOnce() -> Result<String>) -> Result<()> {
-        let mut status = self.probe().await?;
+    pub async fn authenticate(&self) -> Result<bool> {
+        let status = self.probe().await?;
         if status == StatusCode::UNAUTHORIZED && self.password.is_none() {
-            self.password = Some(prompt()?);
-            status = self.probe().await?;
+            return Ok(false);
         }
         if !status.is_success() {
             return Err(error(format!("OTA preflight failed: HTTP {status}")));
         }
-        Ok(())
+        Ok(true)
     }
 
     pub async fn upload(&self, image: Vec<u8>) -> Result<()> {
@@ -113,7 +113,7 @@ impl Target {
     }
 }
 
-pub fn existing_image(project: &Path, environment: Option<&str>) -> Result<PathBuf> {
+pub fn existing_image(project: &Path, environment: Option<&str>) -> Result<NormalizedPath> {
     let config;
     let env = match environment {
         Some(name) => name,
@@ -124,23 +124,25 @@ pub fn existing_image(project: &Path, environment: Option<&str>) -> Result<PathB
                 .ok_or_else(|| error("Specify the OTA environment with -e"))?
         }
     };
-    fbuild_paths::find_firmware(project, env, Some("firmware.bin")).ok_or_else(|| {
-        error(format!(
-            "No firmware.bin for {env}. Build before using --skip-build"
-        ))
-    })
+    fbuild_paths::find_firmware(project, env, Some("firmware.bin"))
+        .map(NormalizedPath::from)
+        .ok_or_else(|| {
+            error(format!(
+                "No firmware.bin for {env}. Build before using --skip-build"
+            ))
+        })
 }
 
 pub async fn read_image(path: &Path) -> Result<Vec<u8>> {
     if path.extension().is_none_or(|ext| ext != "bin") {
         return Err(error("OTA requires an ESP application .bin file"));
     }
-    let image = tokio::fs::read(path).await?;
+    let image = fbuild_core::fs::read(path).await?;
     if image.len() < 24 || image[0] != 0xe9 {
         return Err(error("Invalid ESP application image"));
     }
     for name in ["partitions.bin", "partition-table.bin"] {
-        match tokio::fs::read(path.with_file_name(name)).await {
+        match fbuild_core::fs::read(path.with_file_name(name)).await {
             Ok(table) => {
                 validate_slots(&table, image.len())?;
                 break;
