@@ -346,7 +346,7 @@ pub fn check_artifact_fits_flash(
 /// board's flash region, before any external flasher is spawned.
 ///
 /// Thin wrapper over [`check_artifact_fits_flash`] that takes the *loaded*
-/// [`BoardConfig`] the deployer will flash with, so a caller cannot pass a
+/// `BoardConfig` the deployer will flash with, so a caller cannot pass a
 /// different board name / ceiling than the one the flash tool is configured
 /// from (FastLED/fbuild#2389).
 ///
