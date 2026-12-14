@@ -298,11 +298,14 @@ mod tests {
         assert!(!tc.is_installed());
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn teensy_toolchain_uses_shared_seed() {
         use fbuild_core::platform::host;
         use sha2::{Digest, Sha256};
+
+        if !host::is_linux() {
+            return;
+        }
 
         // Isolate per-slot cache and seed settings from the other tests.
         if let Some(expected_root) = std::env::var_os("FBUILD_TEST_TEENSY_SEEDED_ROOT") {
