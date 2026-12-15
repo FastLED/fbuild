@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use self::parser::{parse_ini, resolve_all_envs, substitute_vars};
-pub use self::values::parse_flags;
+pub use self::values::{parse_flags, parse_upload_flags};
 use self::values::{parse_lib_deps, parse_list_values, parse_path_list, strip_inline_comment};
 use self::variables::SysEnvLookup;
 use crate::pio_env::PioEnvOverrides;
@@ -223,6 +223,23 @@ impl PlatformIOConfig {
         let config = self.get_env_config(env_name)?;
         match config.get("build_src_flags") {
             Some(flags) => Ok(parse_flags(flags)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Get upload_flags for an environment (extra flasher arguments).
+    ///
+    /// Priority:
+    /// 1. `PLATFORMIO_UPLOAD_FLAGS` forwarded override
+    /// 2. `upload_flags`
+    pub fn get_upload_flags(&self, env_name: &str) -> fbuild_core::Result<Vec<String>> {
+        if let Some(flags) = self.overrides.get_upload_flags() {
+            return Ok(parse_upload_flags(flags));
+        }
+
+        let config = self.get_env_config(env_name)?;
+        match config.get("upload_flags") {
+            Some(flags) => Ok(parse_upload_flags(flags)),
             None => Ok(Vec::new()),
         }
     }

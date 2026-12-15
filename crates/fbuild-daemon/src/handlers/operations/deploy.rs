@@ -21,6 +21,23 @@ use std::sync::Arc;
 #[cfg(feature = "espflash-native")]
 use super::common::{native_verify_enabled, native_write_enabled};
 
+/// Extra `avrdude` flags for an AVR deploy (FastLED/fbuild#2335).
+///
+/// The forwarded `PLATFORMIO_UPLOAD_FLAGS` wins over the environment's
+/// `upload_flags` key, mirroring the `build_flags` precedence.
+fn avr_upload_flags(
+    pio_env: &std::collections::BTreeMap<String, String>,
+    config: &fbuild_config::PlatformIOConfig,
+    env_name: &str,
+) -> fbuild_core::Result<Vec<String>> {
+    if let Some(flags) =
+        fbuild_config::PioEnvOverrides::from_map(pio_env.clone()).get_upload_flags()
+    {
+        return Ok(fbuild_config::ini_parser::parse_upload_flags(flags));
+    }
+    config.get_upload_flags(env_name)
+}
+
 /// POST /api/deploy
 #[expect(
     clippy::cognitive_complexity,
@@ -926,6 +943,7 @@ pub async fn deploy(
                         default_baud: avr_config.avrdude.default_baud.to_string(),
                         timeout_secs: avr_config.avrdude.timeout_secs,
                     };
+                    let upload_flags = avr_upload_flags(&req.pio_env, &config, &env_name)?;
                     let deployer = fbuild_deploy::avr::AvrDeployer::from_board_config(
                     &board_config,
                     &avrdude_params,
@@ -933,7 +951,8 @@ pub async fn deploy(
                 )
                 // avrdude falls back to a bare name; resolve it against
                 // the requesting CLI's PATH, not the daemon's (#1234).
-                .with_caller_path(deploy_caller_path.clone());
+                .with_caller_path(deploy_caller_path.clone())
+                .with_upload_flags(upload_flags);
                     let deployer = if let Some(baud) = baud_override {
                         deployer.with_baud_rate(&baud.to_string())
                     } else {
@@ -1708,6 +1727,35 @@ mod tests {
             let req: DeployRequest = serde_json::from_str(&json).unwrap();
             assert_eq!(deployer_caller_path(&req), None, "skip_build={skip_build}");
         }
+    }
+
+    /// FastLED/fbuild#2335: the AVR deployer receives the project's upload
+    /// flags, with `PLATFORMIO_UPLOAD_FLAGS` winning over `upload_flags`.
+    #[test]
+    fn avr_upload_flags_prefers_forwarded_env_then_ini() {
+        use std::io::Write;
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut ini = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        write!(
+            ini,
+            "[env:mega]\nplatform = atmelavr\nboard = megaatmega2560\nframework = arduino\nupload_flags = -e\n"
+        )
+        .unwrap();
+        ini.flush().unwrap();
+        let config = fbuild_config::PlatformIOConfig::from_path(ini.path()).unwrap();
+        let empty = std::collections::BTreeMap::new();
+        assert_eq!(
+            avr_upload_flags(&empty, &config, "mega").unwrap(),
+            vec!["-e"]
+        );
+        let forwarded = std::collections::BTreeMap::from([(
+            "PLATFORMIO_UPLOAD_FLAGS".to_string(),
+            "-V".to_string(),
+        )]);
+        assert_eq!(
+            avr_upload_flags(&forwarded, &config, "mega").unwrap(),
+            vec!["-V"]
+        );
     }
 
     #[test]

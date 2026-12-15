@@ -46,6 +46,10 @@ pub struct AvrDeployer {
     /// long-lived daemon's boot-time PATH (FastLED/fbuild#1234). `None`
     /// keeps legacy daemon-env behavior.
     caller_path: Option<String>,
+    /// Extra `avrdude` flags from the project's `upload_flags` (or the
+    /// forwarded `PLATFORMIO_UPLOAD_FLAGS`), appended to the generated
+    /// command verbatim (FastLED/fbuild#2335).
+    upload_flags: Vec<String>,
 }
 
 impl AvrDeployer {
@@ -65,6 +69,7 @@ impl AvrDeployer {
             timeout_secs,
             verbose,
             caller_path: None,
+            upload_flags: Vec::new(),
         }
     }
 
@@ -99,6 +104,14 @@ impl AvrDeployer {
         self
     }
 
+    /// Append extra `avrdude` flags (the project's `upload_flags` key, or the
+    /// forwarded `PLATFORMIO_UPLOAD_FLAGS`) to the generated command.
+    /// Additive: no flags keeps the exact argv from FastLED/fbuild#2335.
+    pub fn with_upload_flags(mut self, flags: Vec<String>) -> Self {
+        self.upload_flags = flags;
+        self
+    }
+
     /// The complete `avrdude` argument vector for one flash write.
     ///
     /// Extracted from [`Deployer::deploy`] so the generated command can be
@@ -123,6 +136,7 @@ impl AvrDeployer {
         if is_serial_bootloader(&self.programmer) {
             args.push("-D".to_string());
         }
+        args.extend(self.upload_flags.iter().cloned());
         args.push(format!("-U{}", flash_arg));
         args
     }
@@ -267,6 +281,31 @@ mod tests {
                 "-PCOM10",
                 "-b115200",
                 "-D",
+                "-Uflash:w:firmware.hex:i",
+            ]
+        );
+    }
+
+    /// FastLED/fbuild#2335 (second half): project `upload_flags` reach the
+    /// generated command verbatim, before `-U`, with no other argument
+    /// reordered.
+    #[test]
+    fn generated_command_appends_upload_flags_before_the_write() {
+        let deployer = AvrDeployer::new("atmega2560", "wiring", "115200", 60, None, false)
+            .with_upload_flags(vec!["-e".to_string(), "-V".to_string()]);
+        let args = deployer.avrdude_args("COM10", Path::new("firmware.hex"));
+        assert_eq!(
+            args,
+            vec![
+                "avrdude",
+                "-v",
+                "-patmega2560",
+                "-cwiring",
+                "-PCOM10",
+                "-b115200",
+                "-D",
+                "-e",
+                "-V",
                 "-Uflash:w:firmware.hex:i",
             ]
         );
