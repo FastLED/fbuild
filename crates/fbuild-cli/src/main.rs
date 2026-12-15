@@ -8,6 +8,10 @@ mod sync;
 mod update_check;
 
 fn main() {
+    // FastLED/fbuild#2392: this image also serves kernal-api's `posix_spawn`
+    // helper for embedded zccache compiler launches, and must claim that role
+    // before any thread exists (ahead of the stack trampoline below).
+    fbuild_core::platform::process::run_embedded_compiler_spawn_helper_if_requested();
     // FastLED/fbuild#1742: this binary's commit stamp, installed before
     // anything (including the busybox daemon dispatch below) reads it.
     let _ = fbuild_core::build_id::STAMP.set(fbuild_core::build_stamp!());

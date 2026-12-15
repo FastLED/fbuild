@@ -24,6 +24,10 @@ prost = { workspace = true }
 # `platform::process`. Its source and revision intentionally match zccache's
 # copy so exported-symbol ownership remains unique. See FastLED/fbuild#32.
 running-process = { workspace = true }
+# kernal-api's `posix_spawn` helper for embedded zccache compiler launches,
+# delegated by `platform::process` (FastLED/fbuild#2392). Same identity as the
+# one zccache resolves, so no duplicate native symbols.
+kernal-api = { workspace = true }
 # Async helpers for the Tokio integration in `platform::process` —
 # we need the `process` feature so `tokio::process::Command` is in scope.
 # Also drives the async `subprocess::run_command*` surface introduced

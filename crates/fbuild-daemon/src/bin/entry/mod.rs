@@ -67,6 +67,11 @@ struct Args {
 /// Called by the `fbuild-daemon` binary shim today, and by `fbuild`'s
 /// `argv[0]` multicall dispatch once one image ships (FastLED/fbuild#1851).
 pub fn run() -> i32 {
+    // FastLED/fbuild#2392: this image also serves kernal-api's `posix_spawn`
+    // helper, which embedded zccache uses for compiler launches. It must claim
+    // the process before any thread exists; in a non-helper process it returns
+    // immediately.
+    fbuild_core::platform::process::run_embedded_compiler_spawn_helper_if_requested();
     // FastLED/fbuild#2209: this image doubles as the daemon's spawn helper.
     if let Some(code) = fbuild_core::platform::process::run_spawn_helper_if_requested() {
         return code;
@@ -191,6 +196,12 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     }
     // FastLED/fbuild#2209: a small helper, not this daemon, forks contained children.
     fbuild_core::platform::process::enable_spawn_helper();
+    // FastLED/fbuild#2392: give embedded zccache the same small-helper launch
+    // path for compiler spawns — the #2209 helper above only covers the
+    // subprocesses fbuild itself starts. A failure falls back to in-process.
+    if let Err(e) = fbuild_core::platform::process::enable_embedded_compiler_spawn_helper() {
+        eprintln!("warning: failed to enable the embedded compiler spawn helper: {e}");
+    }
 
     // APE (cosmocc) host tools: keep extracted loaders under fbuild's own cache.
     fbuild_core::platform::ape::set_default_cache_root(fbuild_paths::get_cache_root().join("ape"));
