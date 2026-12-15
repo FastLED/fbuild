@@ -97,6 +97,7 @@ jobs:
     with:
       ref: ${{ github.sha }}
       glibc_floor: true
+      run_checks: false
   board_plan:
     name: Select boards for changed paths
     if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')

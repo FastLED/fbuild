@@ -324,6 +324,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         for job_id, step in uv_steps:
             with self.subTest(job=job_id, step=step.get("name")):
                 self.assertNotIn("python-version", step.get("with") or {})
+
     def test_dylint_job_cooks_dev_profile_dependencies(self):
         """dylint.yml's lint job runs in the dev profile (#2398).
 
@@ -448,6 +449,37 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIs(True, floor["with"]["glibc_floor"])
         self.assertIn("glibc_floor", minimal["ci-summary"]["needs"])
         self.assertIn("glibc_floor", minimal["queue-cache-janitor"]["needs"])
+
+    def test_glibc_floor_lane_disables_the_shared_ubuntu_checks(self):
+        """A push must not run the Ubuntu checks twice in one ci-minimal run.
+
+        ci-minimal calls check-ubuntu.yml twice on push/dispatch: the `linux`
+        lane with `glibc_floor: false` and the `glibc_floor` lane with true.
+        Both lanes entered `check` and `python-facade-tests` with the same
+        `lease-job`, so push:main ran both jobs twice and the two lanes asked
+        for the SAME lease id -- one lane then waited behind its own sibling
+        (FastLED/fbuild#2409). The release lane keeps only the glibc
+        cross-link; `run_checks: false` is a literal caller binding so the
+        replay proof can still resolve the skipped jobs (GATE-001).
+        """
+        minimal = self.load("ci-minimal.yml")["jobs"]
+        ubuntu = self.load("check-ubuntu.yml")
+        self.assertIs(False, minimal["linux"]["with"]["glibc_floor"])
+        self.assertNotIn("run_checks", minimal["linux"]["with"])
+        self.assertIs(True, minimal["glibc_floor"]["with"]["glibc_floor"])
+        self.assertIs(False, minimal["glibc_floor"]["with"]["run_checks"])
+        on = ubuntu[True]
+        for trigger in ("workflow_dispatch", "workflow_call"):
+            declared = on[trigger]["inputs"]["run_checks"]
+            self.assertEqual("boolean", declared["type"])
+            self.assertIs(True, declared["default"])
+        for job_name in ("pool", "check", "pool-python-facade", "python-facade-tests"):
+            condition = ubuntu["jobs"][job_name].get("if", "")
+            self.assertIn("inputs.run_checks", condition, job_name)
+        # The floor lane keeps its own guarded jobs: the release cross-link
+        # still runs on the glibc_floor call.
+        self.assertIn("inputs.glibc_floor", ubuntu["jobs"]["glibc-floor"]["if"])
+        self.assertIn("inputs.glibc_floor", ubuntu["jobs"]["pool-glibc-floor"]["if"])
 
     def test_dylint_concurrency_distinguishes_each_call_site(self):
         """A ci-full PR calls dylint.yml twice in ONE run: the lanes must differ.

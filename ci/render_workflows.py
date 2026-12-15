@@ -380,7 +380,7 @@ def render_pr_boards() -> str:
         "      - uses: astral-sh/setup-uv@v3\n"
         "        with:\n"
         "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"
-        "          version: \"0.13.15\"\n"
+        '          version: "0.13.15"\n'
         "      - id: select\n"
         "        env:\n"
         "          BASE: ${{ github.event.pull_request.base.sha }}\n"
@@ -468,7 +468,7 @@ def render_reuse_decision() -> str:
         "      - uses: astral-sh/setup-uv@v3\n"
         "        with:\n"
         "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"
-        "          version: \"0.13.15\"\n"
+        '          version: "0.13.15"\n'
         "        continue-on-error: true\n"
         f"        timeout-minutes: {uv_t}\n"
         "      - name: Reuse decision (GEN-021, shadow)\n"
@@ -539,6 +539,9 @@ def render_glibc_floor_call() -> str:
         "    with:\n"
         "      ref: ${{ github.sha }}\n"
         "      glibc_floor: true\n"
+        # FastLED/fbuild#2409: the `linux` lane already ran the shared checks
+        # with `glibc_floor: false`; this lane adds only the release cross-link.
+        "      run_checks: false\n"
     )
 
 
@@ -1133,7 +1136,7 @@ def render_nightly(boards: list[dict]) -> str:
         "      - uses: astral-sh/setup-uv@v3\n"
         "        with:\n"
         "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"
-        "          version: \"0.13.15\"\n"
+        '          version: "0.13.15"\n'
         "      - id: select\n"
         "        env:\n"
         "          EVENT: ${{ github.event_name }}\n"

@@ -11,6 +11,10 @@ on:
         description: Run the release glibc cross-link check
         type: boolean
         default: true
+      run_checks:
+        description: Run the shared Ubuntu check and Python facade jobs
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       ref:
@@ -23,6 +27,17 @@ on:
       glibc_floor:
         # The release cross-link below. ci-minimal turns it off on the PR and
         # merge-queue path and on for push to main.
+        type: boolean
+        required: false
+        default: true
+      # FastLED/fbuild#2409: ci-minimal calls this workflow twice on push and
+      # dispatch -- the `linux` lane (glibc_floor: false) and the release
+      # `glibc_floor` lane (true). Without this guard BOTH lanes ran `check`
+      # and `python-facade-tests` with the same `lease-job`, so every push ran
+      # the Ubuntu checks twice and the two lanes collided on one Signal lease
+      # id. The release lane passes `run_checks: false`.
+      run_checks:
+        description: Run the shared Ubuntu check and Python facade jobs
         type: boolean
         required: false
         default: true
@@ -70,7 +85,8 @@ jobs:
   pool:
     name: Select runner
     if: >-
-      vars.FORGE_POOL_LABELS != ''
+      inputs.run_checks
+      && vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
           || github.event_name == 'merge_group'
           || github.event_name == 'workflow_dispatch'
@@ -134,7 +150,8 @@ jobs:
   pool-python-facade:
     name: Select runner (python-facade-tests)
     if: >-
-      vars.FORGE_POOL_LABELS != ''
+      inputs.run_checks
+      && vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
           || github.event_name == 'merge_group'
           || github.event_name == 'workflow_dispatch'
@@ -167,7 +184,9 @@ jobs:
     needs: pool
     # A skipped or failed selector means hosted. Read its output only after
     # it succeeded: act hands a skipped job's outputs on unevaluated.
-    if: ${{ !cancelled() }}
+    # FastLED/fbuild#2409: the glibc release lane calls with run_checks: false
+    # so it runs only the cross-link, not a second copy of these checks.
+    if: ${{ !cancelled() && inputs.run_checks }}
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     # 60 min (matching glibc-floor and dylint), not 45: on cold cache /
     # Cargo.lock repins (e.g. zccache 1.15.29), `Setup soldr` (`soldr-cook`)
@@ -373,7 +392,7 @@ jobs:
 
   python-facade-tests:
     needs: pool-python-facade
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.run_checks }}
     # FastLED/fbuild#1485 §5.2/§6: the embedded-CPython AT-P integration
     # tests need libpython at link and run time, so they're `#[ignore]`d
     # out of the default `soldr cargo test --workspace` sweep above and run
