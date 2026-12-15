@@ -21,12 +21,16 @@ fn launcher_path_accepts_windows_spelling() {
 }
 
 #[test]
-fn forwarded_daemon_env_preserves_fbuild_and_zccache_durability_only() {
+fn forwarded_daemon_env_preserves_fbuild_and_allowlisted_zccache_controls() {
     let forwarded = forwarded_daemon_env([
         ("FBUILD_DEV_MODE".into(), "1".into()),
         ("fbuild_cache_dir".into(), "/tmp/cache".into()),
         ("ZCCACHE_DURABILITY".into(), "none".into()),
         ("zccache_durability".into(), "none".into()),
+        ("ZCCACHE_MODE".into(), "reflink".into()),
+        ("ZCCACHE_LOCK_WATCHDOG".into(), "off".into()),
+        ("ZCCACHE_CACHE_DIR".into(), "/elsewhere".into()),
+        ("ZCCACHE_SCOPE".into(), "soldr".into()),
         ("CLUD_SESSION".into(), "drop-me".into()),
         ("RUNNING_PROCESS_BROKER".into(), "drop-me".into()),
         ("UNRELATED".into(), "drop-me".into()),
@@ -42,6 +46,8 @@ fn forwarded_daemon_env_preserves_fbuild_and_zccache_durability_only() {
             "fbuild_cache_dir=/tmp/cache",
             "ZCCACHE_DURABILITY=none",
             "zccache_durability=none",
+            "ZCCACHE_MODE=reflink",
+            "ZCCACHE_LOCK_WATCHDOG=off",
         ]
     );
 }

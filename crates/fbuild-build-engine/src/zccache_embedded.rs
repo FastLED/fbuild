@@ -127,6 +127,30 @@ pub const ZCCACHE_MODE_ENV: &str = "ZCCACHE_MODE";
 /// skips checkpoint fsync barriers on disposable CI caches — FastLED/fbuild#2391).
 pub const ZCCACHE_DURABILITY_ENV: &str = "ZCCACHE_DURABILITY";
 
+/// fbuild's spelling of that override. `FBUILD_*` variables survive the
+/// scrubbed environment the CLI spawns the daemon with (FastLED/fbuild#2392).
+pub const FBUILD_ZCCACHE_DURABILITY_ENV: &str = "FBUILD_ZCCACHE_DURABILITY";
+
+/// Checkpoint-sync value to apply to the embedded service, or `None` to leave
+/// zccache's own resolution alone (FastLED/fbuild#2392).
+///
+/// Precedence mirrors the compile cap: an explicit `ZCCACHE_DURABILITY` is
+/// respected as-is because zccache itself consumes it when the service starts;
+/// only the `FBUILD_ZCCACHE_DURABILITY` spelling needs applying here. Unset
+/// (or empty) keeps zccache's default, `checkpoint`.
+pub fn checkpoint_sync_for(
+    zccache_value: Option<&str>,
+    fbuild_value: Option<&str>,
+) -> Option<bool> {
+    if zccache_value.is_some_and(|value| !value.trim().is_empty()) {
+        return None;
+    }
+    fbuild_value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| zccache::core::durability::checkpoint_sync_for(Some(value)))
+}
+
 /// Delivery mode to set on the embedded service, or `None` to leave zccache's
 /// default alone (FastLED/fbuild#1565).
 ///
@@ -172,6 +196,23 @@ fn probe_delivery_tiers(dir: &Path) -> (bool, bool) {
         let _ = std::fs::remove_file(path);
     }
     result
+}
+
+/// Apply `FBUILD_ZCCACHE_DURABILITY` to a freshly started service, leaving an
+/// explicit `ZCCACHE_DURABILITY` alone (see [`checkpoint_sync_for`]).
+fn apply_checkpoint_durability_override(svc: &ZccacheService) {
+    let Some(checkpoint_sync) = checkpoint_sync_for(
+        std::env::var(ZCCACHE_DURABILITY_ENV).ok().as_deref(),
+        std::env::var(FBUILD_ZCCACHE_DURABILITY_ENV).ok().as_deref(),
+    ) else {
+        return;
+    };
+    tracing::info!(
+        checkpoint_sync,
+        %FBUILD_ZCCACHE_DURABILITY_ENV,
+        "zccache: applying fbuild checkpoint durability override"
+    );
+    svc.set_checkpoint_sync(checkpoint_sync);
 }
 
 impl FbuildZccacheService {
@@ -258,6 +299,7 @@ impl FbuildZccacheService {
             tracing::info!(%mode, reflink_ok, hardlink_ok, "zccache: explicit hit-delivery mode");
             svc.set_materialization_mode(Some(mode));
         }
+        apply_checkpoint_durability_override(&svc);
         if !svc.checkpoint_sync() {
             tracing::info!(
                 "zccache: checkpoint fsync barriers disabled ({ZCCACHE_DURABILITY_ENV}=none)"
@@ -549,6 +591,31 @@ mod compile_cap_tests {
             compile_cap_env_value(None, Some(""), 4).as_deref(),
             Some("4")
         );
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_sync_tests {
+    use super::checkpoint_sync_for;
+
+    #[test]
+    fn unset_leaves_zccache_alone() {
+        assert_eq!(checkpoint_sync_for(None, None), None);
+        assert_eq!(checkpoint_sync_for(Some(""), Some("  ")), None);
+    }
+
+    #[test]
+    fn explicit_zccache_value_is_left_alone() {
+        assert_eq!(checkpoint_sync_for(Some("none"), Some("checkpoint")), None);
+        assert_eq!(checkpoint_sync_for(Some("checkpoint"), Some("none")), None);
+    }
+
+    #[test]
+    fn fbuild_override_resolves_durability() {
+        assert_eq!(checkpoint_sync_for(None, Some("none")), Some(false));
+        assert_eq!(checkpoint_sync_for(None, Some(" none ")), Some(false));
+        assert_eq!(checkpoint_sync_for(None, Some("checkpoint")), Some(true));
+        assert_eq!(checkpoint_sync_for(None, Some("unknown")), Some(true));
     }
 }
 

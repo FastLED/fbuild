@@ -1,8 +1,11 @@
-//! FastLED/fbuild#2391: embedded zccache honors `ZCCACHE_DURABILITY=none`
-//! (and `FbuildZccacheService::set_checkpoint_sync`) so disposable CI caches
-//! skip checkpoint fsync barriers while still draining pending writes cleanly.
+//! FastLED/fbuild#2391 / #2392: embedded zccache honors `ZCCACHE_DURABILITY=none`
+//! and `FBUILD_ZCCACHE_DURABILITY` (and `FbuildZccacheService::set_checkpoint_sync`)
+//! so disposable CI caches skip checkpoint fsync barriers while still draining
+//! pending writes cleanly.
 
-use fbuild_build::zccache_embedded::{FbuildZccacheService, ZCCACHE_DURABILITY_ENV};
+use fbuild_build::zccache_embedded::{
+    FBUILD_ZCCACHE_DURABILITY_ENV, FbuildZccacheService, ZCCACHE_DURABILITY_ENV,
+};
 use zccache::embedded::ShutdownMode;
 
 struct RestoreEnv {
@@ -20,42 +23,79 @@ impl Drop for RestoreEnv {
     }
 }
 
-/// One test covering both default and `ZCCACHE_DURABILITY=none` so the
-/// process-global env mutation stays serialized under `crate::ENV_LOCK`.
+/// Both spellings are restored per test so the process-global environment
+/// mutation stays serialized under `crate::ENV_LOCK`.
+fn restore(key: &'static str) -> RestoreEnv {
+    RestoreEnv {
+        key,
+        previous: std::env::var_os(key),
+    }
+}
+
+async fn start_and_checkpoint_sync() -> bool {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let svc = FbuildZccacheService::start_in(dir.path().join("zccache"))
+        .await
+        .expect("embedded service should start");
+    let checkpoint_sync = svc.checkpoint_sync();
+    svc.shutdown(ShutdownMode::Graceful)
+        .await
+        .expect("service shutdown");
+    checkpoint_sync
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embedded_zccache_honors_zccache_durability_env() {
     let _env = crate::ENV_LOCK.lock().await;
-    let _restore = RestoreEnv {
-        key: ZCCACHE_DURABILITY_ENV,
-        previous: std::env::var_os(ZCCACHE_DURABILITY_ENV),
-    };
+    let _restore_zccache = restore(ZCCACHE_DURABILITY_ENV);
+    let _restore_fbuild = restore(FBUILD_ZCCACHE_DURABILITY_ENV);
 
     // SAFETY: every test in this binary holds crate::ENV_LOCK for its entire
     // body, so no peer test observes the process-wide environment change.
     unsafe { std::env::remove_var(ZCCACHE_DURABILITY_ENV) };
-    let default_dir = tempfile::TempDir::new().expect("default tempdir");
-    let default_svc = FbuildZccacheService::start_in(default_dir.path().join("zccache"))
-        .await
-        .expect("default embedded service should start");
+    unsafe { std::env::remove_var(FBUILD_ZCCACHE_DURABILITY_ENV) };
     assert!(
-        default_svc.checkpoint_sync(),
-        "checkpoint sync must default to enabled when {ZCCACHE_DURABILITY_ENV} is unset"
+        start_and_checkpoint_sync().await,
+        "checkpoint sync must default to enabled when neither durability var is set"
     );
-    default_svc
-        .shutdown(ShutdownMode::Graceful)
-        .await
-        .expect("default service shutdown");
 
     // SAFETY: same crate::ENV_LOCK guarantee.
     unsafe { std::env::set_var(ZCCACHE_DURABILITY_ENV, "none") };
-    let ci_dir = tempfile::TempDir::new().expect("ci tempdir");
-    let ci_svc = FbuildZccacheService::start_in(ci_dir.path().join("zccache"))
-        .await
-        .expect("embedded service with ZCCACHE_DURABILITY=none should start");
     assert!(
-        !ci_svc.checkpoint_sync(),
+        !start_and_checkpoint_sync().await,
         "{ZCCACHE_DURABILITY_ENV}=none must disable checkpoint fsync barriers"
     );
+
+    // fbuild's spelling survives the CLI's scrubbed daemon spawn (#2392).
+    unsafe { std::env::remove_var(ZCCACHE_DURABILITY_ENV) };
+    unsafe { std::env::set_var(FBUILD_ZCCACHE_DURABILITY_ENV, "none") };
+    assert!(
+        !start_and_checkpoint_sync().await,
+        "{FBUILD_ZCCACHE_DURABILITY_ENV}=none must disable checkpoint fsync barriers"
+    );
+
+    // An explicit ZCCACHE_* value outranks fbuild's spelling, matching the
+    // compile-cap precedence.
+    unsafe { std::env::set_var(ZCCACHE_DURABILITY_ENV, "checkpoint") };
+    assert!(
+        start_and_checkpoint_sync().await,
+        "{ZCCACHE_DURABILITY_ENV}=checkpoint must outrank {FBUILD_ZCCACHE_DURABILITY_ENV}=none"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_zccache_flushes_with_checkpoint_sync_disabled() {
+    let _env = crate::ENV_LOCK.lock().await;
+    let _restore_zccache = restore(ZCCACHE_DURABILITY_ENV);
+    let _restore_fbuild = restore(FBUILD_ZCCACHE_DURABILITY_ENV);
+
+    // SAFETY: same crate::ENV_LOCK guarantee.
+    unsafe { std::env::remove_var(FBUILD_ZCCACHE_DURABILITY_ENV) };
+    unsafe { std::env::set_var(ZCCACHE_DURABILITY_ENV, "none") };
+    let dir = tempfile::TempDir::new().expect("ci tempdir");
+    let ci_svc = FbuildZccacheService::start_in(dir.path().join("zccache"))
+        .await
+        .expect("embedded service with ZCCACHE_DURABILITY=none should start");
     ci_svc
         .flush()
         .await
