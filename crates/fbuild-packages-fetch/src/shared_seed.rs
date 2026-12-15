@@ -93,6 +93,18 @@ impl SeedEntry<'_> {
         matches!(self.seed.source, SeedSource::Publish(_))
     }
 
+    /// `lookup`, plus one info line naming the package served in place.
+    pub(crate) fn lookup_logged(&self, name: &str, version: &str) -> Option<NormalizedPath> {
+        let hit = self.lookup()?;
+        tracing::info!(
+            package = name,
+            version,
+            path = %hit.display(),
+            "using shared read-only package seed (no download, no extract)"
+        );
+        Some(hit)
+    }
+
     pub(crate) fn lookup(&self) -> Option<NormalizedPath> {
         match self.verify() {
             Ok(()) => Some(self.path.clone()),
