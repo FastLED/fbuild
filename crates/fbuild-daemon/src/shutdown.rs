@@ -88,9 +88,39 @@ pub async fn persist_and_clean_up() {
     // restart began cold (zackees/zccache#1652). Bounded so a slow flush
     // never outlasts the budgets of `fbuild daemon stop` / `kill` or the 10 s
     // a replacement daemon waits for the root-ownership lock.
+    // FastLED/fbuild#2392: drain through `flush_detailed()` so a deferred
+    // writeback that missed the budget names its phase and elapsed time
+    // (zccache 1.15.27+, forge-ci/zccache#2341/#2348) instead of only
+    // reporting that the whole flush timed out.
     if let Some(backend) = fbuild_build::compile_backend::get_global() {
-        match tokio::time::timeout(EXIT_FLUSH_BUDGET, backend.service().flush()).await {
-            Ok(Ok(())) => tracing::info!("zccache backend flushed"),
+        match tokio::time::timeout(EXIT_FLUSH_BUDGET, backend.service().flush_detailed()).await {
+            Ok(Ok(report)) => {
+                for step in &report.steps {
+                    tracing::info!(
+                        phase = %step.step,
+                        outcome = %step.outcome,
+                        elapsed_ms = step.elapsed_ms,
+                        "zccache exit flush phase"
+                    );
+                }
+                if report.is_complete() {
+                    tracing::info!(
+                        phases = report.steps.len(),
+                        phases_ms = report.steps_elapsed_ms(),
+                        artifact_entries = report.artifact_entries,
+                        metadata_entries = report.metadata_entries,
+                        "zccache backend flushed"
+                    );
+                } else {
+                    tracing::warn!(
+                        phases = report.steps.len(),
+                        phases_ms = report.steps_elapsed_ms(),
+                        pending_writes_drained = report.pending_writes_drained,
+                        index_writer_drained = report.index_writer_drained,
+                        "zccache backend flush on exit left deferred writes undrained"
+                    );
+                }
+            }
             Ok(Err(err)) => tracing::warn!("zccache backend flush on exit failed: {err}"),
             Err(_) => tracing::warn!(
                 "zccache backend flush on exit timed out after {}s",

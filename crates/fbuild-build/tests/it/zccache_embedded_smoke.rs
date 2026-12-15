@@ -332,3 +332,112 @@ async fn embedded_compilation_is_shared_across_project_dirs() {
         .await
         .expect("graceful shutdown should succeed");
 }
+
+/// FastLED/fbuild#2392: the daemon's exit path drains deferred writes through
+/// `FbuildZccacheService::flush_detailed()` so a phase that missed the
+/// `EXIT_FLUSH_BUDGET` names itself. This pins the telemetry contract:
+/// a flush after a cold compile reports every persistence phase as
+/// `completed` and drains the artifact/metadata counters, under BOTH
+/// `checkpoint_sync = true` (default) and `checkpoint_sync = false`
+/// (`ZCCACHE_DURABILITY=none`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_flush_detailed_reports_every_durability_phase() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let cache_root = tmp.path().join("zccache");
+    let source = tmp.path().join("flush.c");
+    let object = tmp
+        .path()
+        .join(if fbuild_core::platform::host::is_windows() {
+            "flush.obj"
+        } else {
+            "flush.o"
+        });
+    std::fs::write(&source, "int flush_probe(void) { return 5; }\n").expect("write source");
+
+    let svc = FbuildZccacheService::start_in(cache_root)
+        .await
+        .expect("embedded service should start");
+    let compiler = find_c_compiler();
+    let args = vec![
+        "-c".to_string(),
+        source.to_string_lossy().into_owned(),
+        "-o".to_string(),
+        object.to_string_lossy().into_owned(),
+    ];
+    let compile_env = fbuild_core::subprocess::compile_env_for_build(tmp.path())
+        .expect("prepare the hermetic compile environment used in production");
+
+    // Durability = none: the hot path must still drain every deferred write.
+    svc.set_checkpoint_sync(false);
+    assert!(
+        !svc.checkpoint_sync(),
+        "set_checkpoint_sync(false) must disable fsync barriers"
+    );
+
+    let cold = svc
+        .compile(
+            &compiler,
+            args.clone(),
+            tmp.path().to_path_buf(),
+            compile_env.clone(),
+        )
+        .await
+        .expect("cold embedded compile should succeed");
+    assert_eq!(
+        cold.exit_code,
+        0,
+        "cold compile stderr: {}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+
+    let no_fsync_flush = svc
+        .flush_detailed()
+        .await
+        .expect("flush_detailed must succeed under checkpoint_sync = false");
+    assert!(
+        no_fsync_flush.is_complete(),
+        "checkpoint_sync = false must still drain every phase: {no_fsync_flush:?}"
+    );
+    assert!(
+        !no_fsync_flush.steps.is_empty(),
+        "flush_detailed must report the persistence phases it ran: {no_fsync_flush:?}"
+    );
+    for step in &no_fsync_flush.steps {
+        assert_eq!(
+            step.outcome, "completed",
+            "phase {} reported {}: {no_fsync_flush:?}",
+            step.step, step.outcome
+        );
+    }
+    assert!(
+        no_fsync_flush.artifact_entries >= 1,
+        "a flush after a cold compile must drain the new artifact: {no_fsync_flush:?}"
+    );
+
+    // Durability = checkpoint (the default): same contract, fsync barriers on.
+    svc.set_checkpoint_sync(true);
+    assert!(
+        svc.checkpoint_sync(),
+        "checkpoint_sync must be re-enableable"
+    );
+
+    let fsync_flush = svc
+        .flush_detailed()
+        .await
+        .expect("flush_detailed must succeed under checkpoint_sync = true");
+    assert!(
+        fsync_flush.is_complete(),
+        "checkpoint_sync = true flush must drain every phase: {fsync_flush:?}"
+    );
+    assert!(
+        fsync_flush
+            .steps
+            .iter()
+            .all(|step| step.outcome == "completed"),
+        "no persistence phase may fail or time out: {fsync_flush:?}"
+    );
+
+    svc.shutdown(ShutdownMode::Graceful)
+        .await
+        .expect("graceful shutdown should succeed");
+}

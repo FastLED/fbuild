@@ -43,8 +43,8 @@ use std::sync::Arc;
 
 use zccache::audit::{AuditContext, AuditId, AuditMode};
 use zccache::embedded::{
-    AuditConfig, CompileRequest as ZccacheCompileRequest, HostIdentity, RuntimeHooks,
-    ServiceLimits, ShutdownMode, ZccacheConfig, ZccacheService,
+    AuditConfig, CompileRequest as ZccacheCompileRequest, DetailedFlushReport, FlushStepOutcome,
+    HostIdentity, RuntimeHooks, ServiceLimits, ShutdownMode, ZccacheConfig, ZccacheService,
 };
 use zccache::fingerprint::{TwoLayerCache, decision::CacheDecision, scan::walk_files};
 
@@ -77,6 +77,75 @@ pub enum EmbeddedServiceError {
     Compile(String),
     #[error("io while preparing zccache cache root: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// One deferred-write drain phase, as reported by
+/// [`FbuildZccacheService::flush_detailed`].
+///
+/// `outcome` keeps upstream's three-valued vocabulary as a plain string
+/// (`completed` / `failed: <error>` / `timed_out`) so callers outside this
+/// module never import a `zccache::*` type.
+#[derive(Debug, Clone)]
+pub struct FlushStepTelemetry {
+    pub step: String,
+    pub outcome: String,
+    /// Wall-clock milliseconds spent in this step.
+    pub elapsed_ms: u64,
+}
+
+/// Per-phase telemetry for one deferred-write drain
+/// ([`FbuildZccacheService::flush_detailed`], FastLED/fbuild#2392).
+///
+/// The upstream `DetailedFlushReport` is reduced here to a fbuild-owned
+/// shape, matching the [`EmbeddedServiceError`] convention of wrapping
+/// upstream types.
+#[derive(Debug, Clone)]
+pub struct FlushTelemetry {
+    /// Every queued artifact/metadata write drained.
+    pub pending_writes_drained: bool,
+    /// The depgraph/index writer drained.
+    pub index_writer_drained: bool,
+    /// Named persistence steps in the order the service ran them.
+    pub steps: Vec<FlushStepTelemetry>,
+    pub artifact_entries: u64,
+    pub metadata_entries: u64,
+}
+
+impl FlushTelemetry {
+    /// `true` only when every queued write, index update, and persistence
+    /// step completed — the upstream `DetailedFlushReport::is_complete` rule.
+    pub fn is_complete(&self) -> bool {
+        self.pending_writes_drained
+            && self.index_writer_drained
+            && self.steps.iter().all(|step| step.outcome == "completed")
+    }
+
+    /// Total wall time across the reported persistence steps.
+    pub fn steps_elapsed_ms(&self) -> u64 {
+        self.steps.iter().map(|step| step.elapsed_ms).sum()
+    }
+
+    fn from_report(report: DetailedFlushReport) -> Self {
+        Self {
+            pending_writes_drained: report.pending_writes_drained,
+            index_writer_drained: report.index_writer_drained,
+            steps: report
+                .steps
+                .into_iter()
+                .map(|step| FlushStepTelemetry {
+                    step: step.step,
+                    outcome: match step.outcome {
+                        FlushStepOutcome::Completed => "completed".to_string(),
+                        FlushStepOutcome::Failed(error) => format!("failed: {error}"),
+                        FlushStepOutcome::TimedOut => "timed_out".to_string(),
+                    },
+                    elapsed_ms: step.elapsed_ms,
+                })
+                .collect(),
+            artifact_entries: report.artifact_entries,
+            metadata_entries: report.metadata_entries,
+        }
+    }
 }
 
 /// Per-compile outcome surfaced to fbuild's wrapper-mode call sites
@@ -421,6 +490,19 @@ impl FbuildZccacheService {
             .flush()
             .await
             .map(|_| ())
+            .map_err(|e| EmbeddedServiceError::Flush(e.to_string()))
+    }
+
+    /// Drain pending writes and report every durability phase
+    /// (`ZccacheService::flush_detailed`, upstream forge-ci/zccache#2341 /
+    /// #2348). FastLED/fbuild#2392: the daemon's exit path logs one line per
+    /// phase so a deferred writeback that missed the
+    /// `EXIT_FLUSH_BUDGET` names the step instead of only "flush timed out".
+    pub async fn flush_detailed(&self) -> Result<FlushTelemetry, EmbeddedServiceError> {
+        self.inner
+            .flush_detailed()
+            .await
+            .map(FlushTelemetry::from_report)
             .map_err(|e| EmbeddedServiceError::Flush(e.to_string()))
     }
 
