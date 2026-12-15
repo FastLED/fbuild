@@ -33,6 +33,9 @@ mod tests_multiline_lists;
 #[cfg(test)]
 #[path = "tests_sysenv.rs"]
 mod tests_sysenv;
+#[cfg(test)]
+#[path = "tests_upload_flags.rs"]
+mod tests_upload_flags;
 mod values;
 mod variables;
 
