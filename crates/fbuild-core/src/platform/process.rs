@@ -269,6 +269,32 @@ pub fn spawn_helper_pid() -> Option<u32> {
     super::selected::process::spawn_helper_pid()
 }
 
+/// If this process was started as kernal-api's `posix_spawn` helper, run the
+/// helper loop and exit. Call first thing in `main`, before any thread exists
+/// (FastLED/fbuild#2392, upstream forge-ci/zccache#2374).
+///
+/// This is a *second*, independent helper: [`enable_spawn_helper`] covers the
+/// `running-process` spawns fbuild makes itself, while this one covers the
+/// compiler launches embedded zccache makes through `kernal_api`. Each is
+/// selected by its own environment marker, so both checks coexist.
+pub fn run_embedded_compiler_spawn_helper_if_requested() {
+    kernal_api::spawn_helper::run_if_requested();
+}
+
+/// Start kernal-api's `posix_spawn` helper from this executable so embedded
+/// zccache compiler launches do not `fork()` this (multi-threaded) process
+/// (FastLED/fbuild#2392). Idempotent; a no-op off Linux and when
+/// `KERNAL_API_SPAWN_HELPER_DISABLE=1`. A failure leaves those launches on the
+/// in-process path.
+pub fn enable_embedded_compiler_spawn_helper() -> std::io::Result<()> {
+    kernal_api::spawn_helper::enable_current_exe()
+}
+
+/// Pid of kernal-api's spawn helper while it is alive, or `None` when inactive.
+pub fn embedded_compiler_spawn_helper_pid() -> Option<u32> {
+    kernal_api::spawn_helper::helper_pid()
+}
+
 fn spawn_tokio_contained_here(
     command: &mut tokio::process::Command,
 ) -> std::io::Result<tokio::process::Child> {

@@ -106,3 +106,39 @@ fn exactly_one_running_process_identity_matching_the_workspace_pin() {
          re-run the FastLED/fbuild#1239 cascade (running-process -> zccache -> fbuild)."
     );
 }
+
+#[test]
+fn exactly_one_kernal_api_identity_matching_the_workspace_pin() {
+    // FastLED/fbuild#2392: fbuild now names `kernal-api` directly (its
+    // `posix_spawn` helper) beside the copy zccache 1.15.29 embeds. Two
+    // identities would resolve two spawn-helper protocol implementations into
+    // one process, so the same single-identity discipline as `running-process`
+    // applies to this pin.
+    let root = workspace_root();
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+    let cargo_toml =
+        std::fs::read_to_string(root.join("Cargo.toml")).expect("read workspace Cargo.toml");
+
+    let packages = locked_packages(&lock, "kernal-api");
+    assert_eq!(
+        packages.len(),
+        1,
+        "Cargo.lock must resolve exactly one `kernal-api` identity — multiple \
+         identities link duplicate spawn-helper implementations (FastLED/fbuild#2392). \
+         Resolved: {packages:?}"
+    );
+
+    let (version, source) = &packages[0];
+    let pin = workspace_pin(&cargo_toml, "kernal-api");
+    let matches = match &pin {
+        Pin::GitRev(rev) => source.contains(rev.as_str()),
+        Pin::ExactVersion(pinned) => source.starts_with("registry+") && version == pinned,
+    };
+    assert!(
+        matches,
+        "the locked kernal-api must be the workspace-pinned identity.\n  \
+         locked:  {version} @ {source}\n  \
+         pinned:  {pin:?}\n  \
+         Re-pin `kernal-api` in lockstep with `zccache` (FastLED/fbuild#2392)."
+    );
+}

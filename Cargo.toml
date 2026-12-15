@@ -234,6 +234,12 @@ running-process = { version = "=4.10.21", default-features = false, features = [
 # single-identity lockstep.
 zccache = { version = "=1.15.29", git = "https://github.com/forge-ci/zccache", rev = "22b12cdebf63d3339879749eb9eab4aa841f1fe2" }
 
+# kernal-api's `posix_spawn` helper (FastLED/fbuild#2392, upstream
+# forge-ci/zccache#2374): fbuild calls it directly so embedded zccache compiler
+# launches in the daemon avoid `fork()`-ing a many-threaded process. Same
+# version zccache 1.15.29 resolves, so the package identity stays single.
+kernal-api = { version = "=0.1.48" }
+
 [profile.dev]
 debug = "line-tables-only"
 # Cargo's dev defaults: opt-level = 0 for first-party (fast compile +
