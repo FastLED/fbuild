@@ -58,6 +58,36 @@ pub(super) fn strip_inline_comment(s: &str) -> String {
 ///   escaping a double quote stay literal (Windows paths) — the one
 ///   deliberate divergence from POSIX shlex.
 pub fn parse_flags(flags_str: &str) -> Vec<String> {
+    let result = tokenize_flags(flags_str);
+
+    // Normalize `-D FLAG` → `-DFLAG`
+    let mut normalized = Vec::new();
+    let mut i = 0;
+    while i < result.len() {
+        if result[i] == "-D" && i + 1 < result.len() {
+            normalized.push(format!("-D{}", result[i + 1]));
+            i += 2;
+        } else {
+            normalized.push(result[i].clone());
+            i += 1;
+        }
+    }
+
+    normalized
+}
+
+/// Parse an `upload_flags` / `PLATFORMIO_UPLOAD_FLAGS` string into a list.
+///
+/// Same shell-quoting tokenizer as [`parse_flags`] but WITHOUT the build-flag
+/// `-D FLAG` → `-DFLAG` normalization: for a flasher, `-D` is a standalone
+/// option (avrdude: disable automatic chip erase), so `-D -V` must stay two
+/// arguments (FastLED/fbuild#2335).
+pub fn parse_upload_flags(flags_str: &str) -> Vec<String> {
+    tokenize_flags(flags_str)
+}
+
+/// Shell-quote-aware tokenizer shared by the flag parsers.
+fn tokenize_flags(flags_str: &str) -> Vec<String> {
     let mut result = Vec::new();
 
     for line in flags_str.lines() {
@@ -101,20 +131,7 @@ pub fn parse_flags(flags_str: &str) -> Vec<String> {
         }
     }
 
-    // Normalize `-D FLAG` → `-DFLAG`
-    let mut normalized = Vec::new();
-    let mut i = 0;
-    while i < result.len() {
-        if result[i] == "-D" && i + 1 < result.len() {
-            normalized.push(format!("-D{}", result[i + 1]));
-            i += 2;
-        } else {
-            normalized.push(result[i].clone());
-            i += 1;
-        }
-    }
-
-    normalized
+    result
 }
 
 /// Parse library dependencies from a multi-line or comma-separated string.
