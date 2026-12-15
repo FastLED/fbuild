@@ -113,6 +113,30 @@ async fn wrong_identity_and_incomplete_seed_fall_back_to_verified_private_instal
     assert!(!entry.path.join("payload").exists());
 }
 
+#[tokio::test]
+async fn absent_seed_entry_falls_back_without_touching_the_seed_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = zip_bytes("payload", b"installed");
+    let digest = format!("{:x}", Sha256::digest(&archive));
+    let url = serve_once(archive).await;
+    let mut slot = package(
+        tmp.path(),
+        "private",
+        CacheSubdir::Toolchains,
+        &url,
+        &digest,
+    );
+    let seed_root = NormalizedPath::new(tmp.path()).join("seed");
+    slot.shared_seed = Some(SharedSeed {
+        source: SeedSource::Read(seed_root.clone()),
+        validate,
+    });
+    assert!(!slot.is_cached());
+    let installed = slot.staged_install(validate).await.unwrap();
+    assert_eq!(installed, slot.install_path());
+    assert!(!seed_root.exists(), "a read-only seed is never written");
+}
+
 #[test]
 fn digest_and_release_select_different_seed_keys() {
     let tmp = tempfile::tempdir().unwrap();

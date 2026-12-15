@@ -491,7 +491,7 @@ impl PackageBase {
         validate: BoxedValidate<'_>,
     ) -> fbuild_core::Result<PathBuf> {
         if let Some(entry) = self.seed_entry() {
-            if let Some(hit) = entry.lookup() {
+            if let Some(hit) = entry.lookup_logged(&self.name, &self.version) {
                 return Ok(hit.into_path_buf());
             }
             if entry.publishing() {
