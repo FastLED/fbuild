@@ -1509,12 +1509,32 @@ where
 /// (`"none"` skips fsync barriers on disposable CI caches; FastLED/fbuild#2391).
 pub(crate) const ZCCACHE_DURABILITY_ENV: &str = "ZCCACHE_DURABILITY";
 
+/// zccache's cache-hit delivery override (`reflink` / `link` / `copy`).
+/// Embedded zccache reads it when the service starts, so the CLI's scrubbed
+/// daemon spawn silently dropped it (FastLED/fbuild#2392).
+pub(crate) const ZCCACHE_MODE_ENV: &str = "ZCCACHE_MODE";
+
+/// zccache's lock-holder watchdog operator kill switch (`off`) — the
+/// `SOLDR_LOCK_WATCHDOG` counterpart for fbuild (FastLED/fbuild#1866).
+pub(crate) const ZCCACHE_LOCK_WATCHDOG_ENV: &str = "ZCCACHE_LOCK_WATCHDOG";
+
+/// The explicit operator controls that survive the CLI's scrubbed daemon
+/// spawn (FastLED/fbuild#2392). `ZCCACHE_CACHE_DIR` / `ZCCACHE_SCOPE` stay
+/// out deliberately: a caller's shell must not redirect the daemon's
+/// managed `<fbuild_root>/zccache/` store.
+const FORWARDED_ZCCACHE_CONTROLS: [&str; 3] = [
+    ZCCACHE_DURABILITY_ENV,
+    ZCCACHE_MODE_ENV,
+    ZCCACHE_LOCK_WATCHDOG_ENV,
+];
+
 /// Collect the explicit caller environment controls to forward into the
 /// scrubbed daemon environment.
 ///
-/// Preserves every `FBUILD_*` variable plus `ZCCACHE_DURABILITY` (matching
-/// case-insensitively for Windows parity) while excluding unrelated lineage
-/// markers inherited by the CLI (for example `CLUD_*` and `RUNNING_PROCESS_*`).
+/// Preserves every `FBUILD_*` variable plus the allowlisted zccache operator
+/// controls (matching case-insensitively for Windows parity) while excluding
+/// unrelated lineage markers inherited by the CLI (for example `CLUD_*` and
+/// `RUNNING_PROCESS_*`).
 fn forwarded_daemon_env<I>(environment: I) -> Vec<(OsString, OsString)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
@@ -1523,7 +1543,7 @@ where
         .into_iter()
         .filter(|(key, _)| {
             let upper = key.to_string_lossy().to_ascii_uppercase();
-            upper.starts_with("FBUILD_") || upper == ZCCACHE_DURABILITY_ENV
+            upper.starts_with("FBUILD_") || FORWARDED_ZCCACHE_CONTROLS.contains(&upper.as_str())
         })
         .collect()
 }
