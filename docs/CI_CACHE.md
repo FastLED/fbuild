@@ -139,6 +139,13 @@ outputs points at warm-path behavior instead.
   incompatible toolchains or path-embedded response files.
 - Keying only on `platformio.ini` can miss board JSON, lock file, or toolchain
   changes that should invalidate stale outputs.
+- A restored toolchain that is immediately re-downloaded means the key left the
+  pins out. `template_build.yml`'s toolchain cache hashes
+  `toolchain-cache-hash-files` (the family's pinning sources) alongside
+  `platformio.ini`, and its restore has no cross-key fallback for the same
+  reason the vendor package cache has none -- a ~1GB tree pinned to another
+  toolchain is a loss, not a warm start. FastLED/fbuild#2410 measured a 659 MB
+  restore in 94s followed by 830s of re-downloads on MGM240.
 - Omitting `fbuild-hash` can keep stale artifacts after an fbuild upgrade or dev
   build change.
 - Restoring zccache without `.fbuild/build` still helps compile reuse, but it

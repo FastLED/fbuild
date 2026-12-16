@@ -63,6 +63,7 @@
         "crates/fbuild-build-arm/src/silabs/**"
       ],
       "toolchain_cache": true,
+      "toolchain_cache_hash_files": "crates/fbuild-toolchain/src/toolchain/arm.rs,crates/fbuild-library/src/library/silabs_core.rs",
       "_toolchain_cache_why": "Measured 2026-09-29: cold MGM240 build 569s, almost all a ~480MB silabs-core download at a few MB/s. Every other family builds faster cold than restoring+saving its ~1GB toolchain cache (50 boards: 1738s cold vs 2248s cached)."
     },
     "renesas": {

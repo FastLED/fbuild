@@ -175,6 +175,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-apollo3_red.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-apollo3_thing_explorable.yml"
@@ -184,6 +185,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-apollo3_thing_explorable.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-atmega8.yml"
@@ -193,6 +195,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-atmega8.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-atmega8a.yml"
@@ -202,6 +205,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-atmega8a.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-attiny1604.yml"
@@ -211,6 +215,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-attiny1604.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-attiny1616.yml"
@@ -220,6 +225,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-attiny1616.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-attiny4313.yml"
@@ -229,6 +235,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-attiny4313.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-attiny85.yml"
@@ -238,6 +245,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-attiny85.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-attiny88.yml"
@@ -247,6 +255,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-attiny88.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-blackpill.yml"
@@ -256,6 +265,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-blackpill.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-bluepill.yml"
@@ -265,6 +275,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-bluepill.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32l103.yml"
@@ -274,6 +285,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32l103.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v003.yml"
@@ -283,6 +295,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v003.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v006.yml"
@@ -292,6 +305,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v006.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v103.yml"
@@ -301,6 +315,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v103.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v203.yml"
@@ -310,6 +325,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v203.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v208.yml"
@@ -319,6 +335,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v208.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v303.yml"
@@ -328,6 +345,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v303.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32v307.yml"
@@ -337,6 +355,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32v307.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-ch32x035.yml"
@@ -346,6 +365,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-ch32x035.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-clearcore.yml"
@@ -355,6 +375,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-clearcore.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: "~/.fbuild/prod/cache/platforms/www-ClearCore-1.7.4"
             package_cache_hash_files: "crates/fbuild-library/src/library/clearcore_core.rs"
           - workflow: "build-due.yml"
@@ -364,6 +385,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-due.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32c2.yml"
@@ -373,6 +395,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32c2.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32c3.yml"
@@ -382,6 +405,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32c3.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32c5.yml"
@@ -391,6 +415,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32c5.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32c6.yml"
@@ -400,6 +425,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32c6.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32dev.yml"
@@ -409,6 +435,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32dev.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32h2.yml"
@@ -418,6 +445,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32h2.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32p4.yml"
@@ -427,6 +455,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32p4.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32s2.yml"
@@ -436,6 +465,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32s2.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp32s3.yml"
@@ -445,6 +475,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp32s3.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-esp8266.yml"
@@ -454,6 +485,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-esp8266.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-giga-r1.yml"
@@ -463,6 +495,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-giga-r1.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-leonardo.yml"
@@ -472,6 +505,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-leonardo.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-lpc804.yml"
@@ -481,6 +515,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-lpc804.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-lpc845.yml"
@@ -490,6 +525,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-lpc845.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-lpc845brk.yml"
@@ -499,6 +535,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-lpc845brk.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-lpcxpresso804.yml"
@@ -508,6 +545,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-lpcxpresso804.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-lpcxpresso845max.yml"
@@ -517,6 +555,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-lpcxpresso845max.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-matrix_portal_m4.yml"
@@ -526,6 +565,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-matrix_portal_m4.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-mgm240.yml"
@@ -535,6 +575,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-mgm240.yml"]
             toolchain_cache: true
+            toolchain_cache_hash_files: "crates/fbuild-toolchain/src/toolchain/arm.rs,crates/fbuild-library/src/library/silabs_core.rs"
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nano-every.yml"
@@ -544,6 +585,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nano-every.yml", "build-nano_every.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nice_nano_nrf52840.yml"
@@ -553,6 +595,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nice_nano_nrf52840.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nrf52840-sense.yml"
@@ -562,6 +605,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nrf52840-sense.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nrf52840_dk.yml"
@@ -571,6 +615,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nrf52840_dk.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nrfmicro_nrf52840.yml"
@@ -580,6 +625,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nrfmicro_nrf52840.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nucleo-f429zi.yml"
@@ -589,6 +635,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nucleo-f429zi.yml", "build-nucleo_f429zi.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-nucleo-f439zi.yml"
@@ -598,6 +645,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-nucleo-f439zi.yml", "build-nucleo_f439zi.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-qtpy_m0.yml"
@@ -607,6 +655,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-qtpy_m0.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-rp2040.yml"
@@ -616,6 +665,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-rp2040.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-rp2350.yml"
@@ -625,6 +675,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-rp2350.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-rpipico.yml"
@@ -634,6 +685,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-rpipico.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-rpipico2.yml"
@@ -643,6 +695,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-rpipico2.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-sam3x8e_due.yml"
@@ -652,6 +705,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-sam3x8e_due.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-samd21.yml"
@@ -661,6 +715,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-samd21.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-samd21_zero.yml"
@@ -670,6 +725,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-samd21_zero.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-samd51j.yml"
@@ -679,6 +735,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-samd51j.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-samd51p.yml"
@@ -688,6 +745,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-samd51p.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-stm32f103c8.yml"
@@ -697,6 +755,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-stm32f103c8.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-stm32f103cb.yml"
@@ -706,6 +765,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-stm32f103cb.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-stm32f103tb.yml"
@@ -715,6 +775,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-stm32f103tb.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-stm32f411ce.yml"
@@ -724,6 +785,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-stm32f411ce.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-stm32h747xi.yml"
@@ -733,6 +795,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-stm32h747xi.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-supermini_nrf52840.yml"
@@ -742,6 +805,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-supermini_nrf52840.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy30.yml"
@@ -751,6 +815,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy30.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy31.yml"
@@ -760,6 +825,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy31.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy32.yml"
@@ -769,6 +835,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy32.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy35.yml"
@@ -778,6 +845,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy35.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy36.yml"
@@ -787,6 +855,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy36.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy40.yml"
@@ -796,6 +865,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy40.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensy41.yml"
@@ -805,6 +875,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensy41.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-teensylc.yml"
@@ -814,6 +885,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-teensylc.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-thingplusmatter.yml"
@@ -823,6 +895,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-thingplusmatter.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-tinystm.yml"
@@ -832,6 +905,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-tinystm.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-uno-r4-wifi.yml"
@@ -841,6 +915,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["build-uno-r4-wifi.yml", "build-uno_r4_wifi.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "matrix-portenta_c33"
@@ -850,6 +925,7 @@ jobs:
             firmware_ext: "bin"
             workflow_aliases: ["matrix-portenta_c33"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-uno.yml"
@@ -859,6 +935,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-uno.yml"]
             toolchain_cache: false
+            toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
     uses: ./.github/workflows/template_build.yml
@@ -871,6 +948,7 @@ jobs:
       checkout_ref: ${{ needs.verify.outputs.candidate_sha }}
       fbuild-artifact: fbuild-bin-linux-debug
       toolchain-cache: ${{ matrix.toolchain_cache }}
+      toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}
       package-cache-path: ${{ matrix.package_cache_path }}
       package-cache-hash-files: ${{ matrix.package_cache_hash_files }}
   coverage:

@@ -99,6 +99,30 @@ def validate_package_cache(sot: dict) -> list[str]:
     return paths
 
 
+def validate_toolchain_cache(sot: dict) -> list[str]:
+    """Reject a toolchain-cache opt-in that names no pinning files.
+
+    Fails closed on the half record both ways it can appear: an opt-in whose
+    key would never invalidate (the #2410 regression), and pinning files that
+    no workflow passes because the family never opted in.
+    """
+    paths: list[str] = []
+    for name, family in sot["families"].items():
+        opt_in = bool(family.get("toolchain_cache", False))
+        files = str(family.get("toolchain_cache_hash_files", "")).strip()
+        if opt_in and not files:
+            raise ValueError(
+                f"family {name}: toolchain_cache requires toolchain_cache_hash_files"
+            )
+        if files and not opt_in:
+            raise ValueError(
+                f"family {name}: toolchain_cache_hash_files without toolchain_cache"
+            )
+        if files:
+            paths.extend(p for p in files.replace(",", " ").split() if p)
+    return paths
+
+
 def validate_source_paths(sot: dict, common_paths: list[str]) -> None:
     """Reject stale source-of-truth paths before generating workflows."""
     paths = list(common_paths)
@@ -106,6 +130,7 @@ def validate_source_paths(sot: dict, common_paths: list[str]) -> None:
         paths.extend(family["crate_paths"])
 
     paths.extend(validate_package_cache(sot))
+    paths.extend(validate_toolchain_cache(sot))
 
     dead: list[str] = []
     for pattern in paths:
@@ -223,6 +248,21 @@ def toolchain_cache(board: dict, families: dict) -> bool:
     return bool(families[board["family"]].get("toolchain_cache", False))
 
 
+def toolchain_cache_hash_files(board: dict, families: dict) -> str:
+    """Files that pin what a board's toolchain cache holds, hashed into its key.
+
+    The cache is a ~1GB tree of installed toolchain + framework, so it is only
+    valid for the exact pins that produced it. Keying the MGM240 entry on
+    `platformio.ini` alone never invalidated on a version bump: the 2026-12-10
+    run restored 659 MB in 94s and then re-downloaded arm-gcc (148 MB) +
+    silabs-core (473 MB) in 830s (FastLED/fbuild#2410). Empty means the family
+    does not opt in, and `validate_toolchain_cache` refuses the half record.
+    """
+    if not toolchain_cache(board, families):
+        return ""
+    return str(families[board["family"]].get("toolchain_cache_hash_files", ""))
+
+
 def package_cache_fields(board: dict) -> dict:
     """Matrix fields that carry a board's vendor package-cache opt-in.
 
@@ -277,6 +317,11 @@ def render_board_jobs(board: dict, families: dict) -> str:
         f"      fbuild-artifact: ${{{{ inputs.fbuild-run-id && '{FBUILD_BIN_ARTIFACT}' || '' }}}}\n"
         "      fbuild-run-id: ${{ inputs.fbuild-run-id }}\n"
         f"      toolchain-cache: {json.dumps(toolchain_cache(board, families))}\n"
+        + (
+            f"      toolchain-cache-hash-files: {json.dumps(toolchain_cache_hash_files(board, families))}\n"
+            if toolchain_cache(board, families)
+            else ""
+        )
     ) + render_package_cache_block(board)
 
 
@@ -411,6 +456,7 @@ def render_pr_boards() -> str:
         f"      checkout_ref: {head}\n"
         f"      fbuild-artifact: {FBUILD_BIN_ARTIFACT}\n"
         "      toolchain-cache: ${{ matrix.toolchain_cache }}\n"
+        "      toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}\n"
         "      package-cache-path: ${{ matrix.package_cache_path }}\n"
         "      package-cache-hash-files: ${{ matrix.package_cache_hash_files }}\n"
     )
@@ -730,6 +776,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         f"            firmware_ext: {json.dumps(b['firmware_ext'])}\n"
         f"            workflow_aliases: {json.dumps(b['workflow_aliases'])}\n"
         f"            toolchain_cache: {json.dumps(toolchain_cache(b, families))}\n"
+        f"            toolchain_cache_hash_files: {json.dumps(toolchain_cache_hash_files(b, families))}\n"
         f"            package_cache_path: {json.dumps(package_cache_fields(b)['package_cache_path'])}\n"
         f"            package_cache_hash_files: {json.dumps(package_cache_fields(b)['package_cache_hash_files'])}\n"
         for b in selected
@@ -935,6 +982,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + f"      checkout_ref: {verified_ref}\n"
             + f"      fbuild-artifact: {FBUILD_BIN_ARTIFACT}\n"
             + "      toolchain-cache: ${{ matrix.toolchain_cache }}\n"
+            + "      toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}\n"
             + "      package-cache-path: ${{ matrix.package_cache_path }}\n"
             + "      package-cache-hash-files: ${{ matrix.package_cache_hash_files }}\n"
         )
