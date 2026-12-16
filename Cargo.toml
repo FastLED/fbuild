@@ -252,11 +252,20 @@ kernal-api = { version = "=0.1.48" }
 
 [profile.dev]
 debug = "line-tables-only"
+
 # Cargo's dev defaults: opt-level = 0 for first-party (fast compile +
 # fast link), incremental = true (cargo + linker keep state across
 # builds), codegen-units = 256 (parallel compile units). We accept
 # those for our own crates so `pip install`/`uv sync` rebuilds finish
 # quickly when iterating.
+
+# FastLED/fbuild#2411: `cargo test` used to keep full DWARF (the `test` profile
+# inherited Cargo's `debug = 2` default) while `[profile.dev]` was already
+# `line-tables-only`, so every test binary diverged in fingerprint from the
+# `cargo build` / soldr-cook artifacts of the same crate and paid the link +
+# disk cost again. Align test with dev (soldr: `_build-and-test.yml`).
+[profile.test]
+debug = "line-tables-only"
 
 # forge-ci/ci.yml#585 (RUST-035) canonical third-party dependency profile.
 # Workspace crates keep their own [profile.dev] / [profile.test] settings;
@@ -270,6 +279,65 @@ codegen-units = 256
 [profile.test.package."*"]
 debug = false
 opt-level = 0
+codegen-units = 256
+
+# FastLED/fbuild#2411 (soldr#3138/#3163): `running-process::DaemonProcess::current_process`
+# hashes the ~100 MB daemon binary with BLAKE3 *and* SHA-256 on every cold
+# daemon/broker start. Unoptimized that measured 8.9 s per cold start; at
+# `opt-level = 3` it is 0.14 s (64x faster). These are leaf crates, so the
+# override is cheap. Cargo merges a named section OVER `package."*"` (verified:
+# `blake3` still compiles with `-C debuginfo` off and `-C codegen-units=256`
+# when its section states only `opt-level`), so the restated keys keep the
+# override readable as one complete profile -- they are not compensating for
+# anything lost.
+[profile.dev.package.blake3]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.dev.package.sha2]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.dev.package.constant_time_eq]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.dev.package.arrayvec]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.dev.package.cpufeatures]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.test.package.blake3]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.test.package.sha2]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.test.package.constant_time_eq]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.test.package.arrayvec]
+debug = false
+opt-level = 3
+codegen-units = 256
+
+[profile.test.package.cpufeatures]
+debug = false
+opt-level = 3
 codegen-units = 256
 
 # Release builds keep only `file:line` debug info -- enough for a panic
@@ -304,6 +372,19 @@ split-debuginfo = "packed"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# Verification profile for lanes that must LINK the shipped binaries but do not
+# ship them: the glibc-2.17 floor cross-link (check-ubuntu.yml:glibc-floor).
+# It only reads the dynamic symbol table, so the full `release` optimization and
+# `split-debuginfo = "packed"` are pure wall-clock there -- measured 16+ min cold
+# for the daemon alone. soldr's `_build-and-test.yml` uses the same shape.
+[profile.ci-release]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+debug = false
+strip = "symbols"
 
 [workspace.lints.clippy]
 cognitive_complexity = "warn"

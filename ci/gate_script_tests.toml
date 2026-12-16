@@ -39,6 +39,14 @@ tests = ["ci/test_build_qemu_linux_runtime.py"]
 [scripts.cancel_superseded]
 tests = ["ci/test_cancel_superseded.py"]
 
+[scripts.check_cargo_profiles]
+# The workspace Cargo build-profile contract (#2411): `[profile.test]` debuginfo
+# parity with `[profile.dev]`, `opt-level = 3` for the crates that hash the
+# multi-MB binary on every cold daemon start, and `[profile.ci-release]` as the
+# profile the glibc-floor lane cross-links with. Drift here is invisible except
+# as CI wall clock, which is why it is pinned rather than commented.
+tests = ["ci/test_check_cargo_profiles.py"]
+
 [scripts.check_dylint_allowlists]
 tests = ["ci/test_check_dylint_allowlists.py"]
 

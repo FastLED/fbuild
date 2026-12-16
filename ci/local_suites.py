@@ -38,6 +38,7 @@ DRIFT_UNITTEST_MODULES: tuple[str, ...] = (
     "ci.test_find_direct_subprocess",
     "ci.test_audit_ignored_tests",
     "ci.test_local_suites",
+    "ci.test_check_cargo_profiles",
     "ci.test_gate_script_coverage",
     "ci.test_check_fbuild_path_baseline",
     "ci.test_check_flash_offsets",
