@@ -43,6 +43,17 @@ on:
           default: for most boards a cold download is faster than the cache
           round-trip. Opted in per family in ci/board_families.json with the
           measurement that justifies it.
+      toolchain-cache-hash-files:
+        required: false
+        type: string
+        default: ""
+        description: >-
+          Files that pin the toolchain and framework the cache holds (versions,
+          URLs, checksums), hashed into the cache key so a repinned toolchain
+          can never restore the previous ~1GB tree under the new name.
+          Required when `toolchain-cache` is set: the MGM240 entry keyed on
+          `platformio.ini` alone never invalidated, so a 659 MB tree restored in
+          94s and was then re-downloaded in 830s (FastLED/fbuild#2410).
       package-cache-path:
         required: false
         type: string
@@ -259,11 +270,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ~/.fbuild/prod/cache
-          key: fbuild-toolchain-${{ runner.os }}-${{ inputs.env-name }}-${{ hashFiles(format('{0}/platformio.ini', inputs.test-dir)) }}
-          # No cross-board fallback: another board's ~1GB cache is mostly
-          # the wrong toolchain.
-          restore-keys: |
-            fbuild-toolchain-${{ runner.os }}-${{ inputs.env-name }}-
+          key: fbuild-toolchain-${{ runner.os }}-${{ inputs.env-name }}-${{ hashFiles(format('{0}/platformio.ini', inputs.test-dir), inputs.toolchain-cache-hash-files) }}
+          # No restore-keys at all: a cross-key fallback restores a ~1GB tree
+          # pinned to a different toolchain, which is the same loss as the
+          # vendor package cache (#1463) -- a miss must download.
 
       - name: Restore platform build artifacts
         # Same as the toolchain cache: a Dell slot's workspace is fresh and
@@ -388,7 +398,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ~/.fbuild/prod/cache
-          key: fbuild-toolchain-${{ runner.os }}-${{ inputs.env-name }}-${{ hashFiles(format('{0}/platformio.ini', inputs.test-dir)) }}
+          key: fbuild-toolchain-${{ runner.os }}-${{ inputs.env-name }}-${{ hashFiles(format('{0}/platformio.ini', inputs.test-dir), inputs.toolchain-cache-hash-files) }}
 
       - name: Save board package cache
         # Default branch only, like every other cache in this file: re-saving

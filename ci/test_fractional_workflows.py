@@ -798,6 +798,77 @@ class FractionalWorkflowTests(unittest.TestCase):
                 if family.get("toolchain_cache"):
                     self.assertIn("_toolchain_cache_why", family)
 
+    def test_toolchain_cache_key_hashes_the_pinned_toolchain(self):
+        """A toolchain cache must be keyed on what it holds, not on the board.
+
+        The MGM240 entry was keyed on `hashFiles(platformio.ini)` alone, so it
+        never invalidated on a toolchain/framework bump: on 2026-12-10 it
+        restored 659 MB in 94s and then re-downloaded arm-gcc (148 MB) +
+        silabs-core (473 MB) in 830s (FastLED/fbuild#2410 item 3). Key it on
+        the pinning sources, and drop the cross-key fallback for the reason the
+        vendor package cache has none (FastLED/fbuild#1463): a fallback
+        restores a different pinned tree under the same name.
+        """
+        steps = self.load("template_build.yml")["jobs"]["build"]["steps"]
+        restore = next(
+            step for step in steps if step.get("name") == "Restore fbuild toolchains"
+        )
+        save = next(
+            step for step in steps if step.get("name") == "Save fbuild toolchains"
+        )
+        for step in (restore, save):
+            key = step["with"]["key"]
+            self.assertIn("platformio.ini", key)
+            self.assertIn("inputs.toolchain-cache-hash-files", key)
+            self.assertNotIn("restore-keys", step["with"])
+        self.assertIn("inputs.toolchain-cache", restore["if"])
+        self.assertIn("runner.environment != 'self-hosted'", restore["if"])
+
+        declared = self.load("template_build.yml")[True]["workflow_call"]["inputs"]
+        self.assertIn("toolchain-cache-hash-files", declared)
+
+        sot = render_workflows.load_sot()
+        root = render_workflows.WORKFLOWS_DIR.parents[1]
+        pinned = {
+            board["workflow"]: sot["families"][board["family"]][
+                "toolchain_cache_hash_files"
+            ]
+            for board in sot["boards"]
+            if sot["families"][board["family"]].get("toolchain_cache")
+        }
+        self.assertEqual({"build-mgm240.yml"}, set(pinned))
+        for workflow, files in pinned.items():
+            with self.subTest(workflow=workflow):
+                passed = self.load(workflow)["jobs"]["build"]["with"]
+                self.assertEqual(files, passed["toolchain-cache-hash-files"])
+                patterns = [p for p in files.replace(",", " ").split() if p]
+                self.assertGreaterEqual(len(patterns), 2, "one pin per cached package")
+                for pattern in patterns:
+                    source = (root / pattern).read_text(encoding="utf-8")
+                    # The pinning file must actually pin: a version or URL
+                    # literal, not a comment pointing at one.
+                    self.assertRegex(
+                        source, r'\bconst [A-Z0-9_]*(?:VERSION|URL)[A-Z0-9_]*: &str = "'
+                    )
+
+        # A merge-queue MGM240 build runs from ci-full's matrix, so the same
+        # files must reach that job or it forms a different key from nightly.
+        entry = next(
+            row
+            for row in self.load("ci-full.yml")["jobs"]["boards"]["strategy"]["matrix"][
+                "include"
+            ]
+            if row["workflow"] == "build-mgm240.yml"
+        )
+        self.assertEqual(
+            pinned["build-mgm240.yml"], entry["toolchain_cache_hash_files"]
+        )
+        with_ = self.load("ci-full.yml")["jobs"]["boards"]["with"]
+        self.assertEqual(
+            "${{ matrix.toolchain_cache_hash_files }}",
+            with_["toolchain-cache-hash-files"],
+        )
+
     def test_ordinary_minimal_and_opt_in_test_are_distinct(self):
         minimal = self.load("ci-minimal.yml")
         fast = self.load("ci-test.yml")
