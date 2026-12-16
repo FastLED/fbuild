@@ -24,7 +24,7 @@ MAC_SCRIPT = REPO / "ci" / "installers" / "mac.sh"
 WINDOWS_WXS = REPO / "ci" / "installers" / "windows.wxs"
 
 
-def _load_workflow(name: str) -> dict[str, Any]:
+def _load_workflow(name: str) -> dict[Any, Any]:
     data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
