@@ -200,12 +200,28 @@ jobs:
         # #2410. Hosted runners and forks keep the ephemeral default.
         if: runner.environment == 'self-hosted' && runner.os == 'Linux'
         run: |
-          root=/opt/forge-cache/fbuild
-          if [ ! -d /opt/forge-cache ]; then
-            echo "no /opt/forge-cache on this runner: keeping the ephemeral cache"
+          # Some Dell slots export /opt/forge-cache root-owned, so the root is
+          # PICKED by probing writability instead of assumed: `mkdir: cannot
+          # create directory '/opt/forge-cache/fbuild': Permission denied`
+          # failed every core board lane at 452d60fa (FastLED/fbuild#2492).
+          # Order: the shared host root, then this runner's own slot cache,
+          # then the ephemeral default with the job left untouched.
+          #
+          # The two prefixes are overridable ONLY so this block can be
+          # executed against temp dirs by ci/test_fractional_workflows.py;
+          # production always takes the defaults.
+          shared="${FBUILD_WORKFLOW_SHARED_ROOT:-/opt/forge-cache}"
+          slots="${FBUILD_WORKFLOW_SLOTS_ROOT:-/var/cache/obs-runner/slots}"
+          if [ -d "$shared" ] &&
+             mkdir -p "$shared/fbuild/cache" 2>/dev/null; then
+            root="$shared/fbuild"
+          elif [ -n "${FORGE_SLOT_NAME:-}" ] &&
+               mkdir -p "$slots/$FORGE_SLOT_NAME/fbuild-cache" 2>/dev/null; then
+            root="$slots/$FORGE_SLOT_NAME/fbuild-cache"
+          else
+            echo "no writable persistent cache on this runner: keeping the ephemeral cache"
             exit 0
           fi
-          mkdir -p "$root/cache"
           # ONE cache root per host: the index is concurrency-safe
           # (busy_timeout + .install.lock + orphan grace window, #2410 AC1)
           # and the daemon-owned sweeps are off so a sibling slot cannot
@@ -222,13 +238,16 @@ jobs:
           # root, so a slot gets its own persistent root and keeps a warm
           # object cache across jobs.
           if [ -n "${FORGE_SLOT_NAME:-}" ] &&
-             mkdir -p "/var/cache/obs-runner/slots/$FORGE_SLOT_NAME" 2>/dev/null; then
-            zccache="/var/cache/obs-runner/slots/$FORGE_SLOT_NAME/fbuild-zccache"
+             mkdir -p "$slots/$FORGE_SLOT_NAME" 2>/dev/null; then
+            zccache="$slots/$FORGE_SLOT_NAME/fbuild-zccache"
           else
-            zccache="$root/zccache/$RUNNER_NAME"
+            zccache="$root/zccache/${RUNNER_NAME:-slot}"
           fi
-          mkdir -p "$zccache"
-          echo "FBUILD_ZCCACHE_ROOT=$zccache" >> "$GITHUB_ENV"
+          if mkdir -p "$zccache" 2>/dev/null; then
+            echo "FBUILD_ZCCACHE_ROOT=$zccache" >> "$GITHUB_ENV"
+          else
+            echo "no writable zccache root: keeping the default object cache"
+          fi
           echo "persistent fbuild cache: $root/cache (zccache $zccache)"
 
       - name: Restore fbuild toolchains
