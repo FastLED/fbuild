@@ -50,6 +50,20 @@ pub(crate) async fn acquire_for_install(
     .await
 }
 
+/// Is some live process currently installing at `install_path`?
+///
+/// Read-only probe used by the disk-cache reconciliation walk: a shared cache
+/// (several CI slots on one `/opt/forge-cache`) must never delete an install a
+/// sibling slot is still extracting. A lock whose owner is gone or whose age
+/// ceiling expired reads as `false`, so the same reclamation policy that a
+/// waiter applies also decides what reconciliation may collect.
+pub(crate) fn install_in_progress(install_path: &Path) -> bool {
+    let Ok(lock_dir) = install_lock_dir(install_path) else {
+        return false;
+    };
+    lock_dir.exists() && !lock_is_stale(&lock_dir, install_lock_stale_after())
+}
+
 pub(crate) fn try_acquire_for_reconciliation(install_path: &Path) -> Option<InstallLockGuard> {
     let path = install_lock_dir(install_path).ok()?;
     std::fs::create_dir(&path).ok()?;

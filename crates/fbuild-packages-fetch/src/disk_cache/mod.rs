@@ -143,6 +143,13 @@ impl DiskCache {
         gc::reconcile(&self.index)
     }
 
+    /// [`reconcile`] with the grace window forced to zero, so a test can prove
+    /// an aged or crash-leftover entry is still collected (FastLED/fbuild#2410).
+    #[cfg(test)]
+    pub(crate) fn reconcile_with_zero_grace_for_tests(&self) -> rusqlite::Result<GcReport> {
+        gc::reconcile_with_grace(&self.index, std::time::Duration::ZERO)
+    }
+
     /// Get cache statistics.
     /// Recomputes the budget from current disk space so callers always
     /// see fresh watermarks.
@@ -157,6 +164,13 @@ impl DiskCache {
     }
 
     /// Get the cache root path.
+    /// The underlying index, for crate-internal tests that need to drive a
+    /// specific reconciliation grace window (FastLED/fbuild#2410).
+    #[cfg(test)]
+    pub(crate) fn index_for_tests(&self) -> Arc<CacheIndex> {
+        Arc::clone(&self.index)
+    }
+
     pub fn cache_root(&self) -> &Path {
         &self.cache_root
     }
@@ -441,3 +455,7 @@ mod tests {
         assert_eq!(persisted.installed_bytes, Some(4096));
     }
 }
+
+#[cfg(test)]
+#[path = "concurrency_tests.rs"]
+mod concurrency_tests;

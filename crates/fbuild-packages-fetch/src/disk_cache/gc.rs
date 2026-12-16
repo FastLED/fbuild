@@ -9,6 +9,44 @@
 use super::budget::CacheBudget;
 use super::index::CacheIndex;
 use std::path::Path;
+use std::time::Duration;
+
+/// Default window during which an unindexed filesystem entry is presumed to be
+/// a sibling slot's in-flight work rather than a crash leftover.
+///
+/// Not every writer takes an install lock (a plain archive download, a daemon
+/// that died between `create_dir` and `owner.txt`), so freshness is the second,
+/// lock-free signal. Deferring a collection by one window is always safe: the
+/// entry is collected on a later pass. CI can tune it with
+/// `FBUILD_CACHE_ORPHAN_GRACE_SECS` (`0` = judge lock state only).
+const ORPHAN_GRACE: Duration = Duration::from_secs(10 * 60);
+
+/// Read the reconciliation grace window, honoring `FBUILD_CACHE_ORPHAN_GRACE_SECS`.
+fn orphan_grace() -> Duration {
+    match std::env::var("FBUILD_CACHE_ORPHAN_GRACE_SECS") {
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(secs) => Duration::from_secs(secs),
+            Err(_) => ORPHAN_GRACE,
+        },
+        Err(_) => ORPHAN_GRACE,
+    }
+}
+
+/// Could a concurrent slot own this path right now?
+///
+/// Two independent signals, either of which is enough to leave it alone: a live
+/// `.install.lock` held by this path's installer, or a modification time inside
+/// the grace window. Unreadable metadata is treated as *not* in flight so a
+/// vanished entry is still collected.
+fn in_flight(path: &Path, grace: Duration) -> bool {
+    if crate::install_lock::install_in_progress(path) {
+        return true;
+    }
+    match std::fs::symlink_metadata(path).and_then(|meta| meta.modified()) {
+        Ok(modified) => modified.elapsed().map(|age| age < grace).unwrap_or(false),
+        Err(_) => false,
+    }
+}
 
 /// Report of a GC run.
 #[derive(Debug, Clone, Default)]
@@ -138,8 +176,19 @@ pub fn run_gc(index: &CacheIndex, budget: &CacheBudget) -> rusqlite::Result<GcRe
 /// Reconcile the index against the filesystem.
 ///
 /// - Entries pointing to missing paths → null out the column
-/// - Files on disk with no index entry → delete (orphans from crashes)
+/// - Files on disk with no index entry → delete (orphans from crashes), except
+///   entries a concurrent slot still owns (live install lock, or a modification
+///   time inside `orphan_grace()`) — see FastLED/fbuild#2410.
 pub fn reconcile(index: &CacheIndex) -> rusqlite::Result<GcReport> {
+    reconcile_with_grace(index, orphan_grace())
+}
+
+/// [`reconcile`] with the grace window injected, so tests can exercise the
+/// crash-leftover path without waiting out the production window.
+pub(crate) fn reconcile_with_grace(
+    index: &CacheIndex,
+    grace: Duration,
+) -> rusqlite::Result<GcReport> {
     let mut report = GcReport::default();
     let cache_root = index.cache_root().to_path_buf();
 
@@ -162,6 +211,12 @@ pub fn reconcile(index: &CacheIndex) -> rusqlite::Result<GcReport> {
                 // Check for .install_complete sentinel
                 let sentinel = super::paths::install_complete_sentinel(&full);
                 if !sentinel.exists() {
+                    // A sibling slot may be extracting into this directory right
+                    // now (the sentinel is written last), so never tear it out
+                    // from under a live installer or inside the grace window.
+                    if in_flight(&full, grace) {
+                        continue;
+                    }
                     // Partial install — remove it
                     let _ = std::fs::remove_dir_all(&full);
                     index.clear_installed(entry.id)?;
@@ -182,7 +237,7 @@ pub fn reconcile(index: &CacheIndex) -> rusqlite::Result<GcReport> {
         if !phase_root.exists() {
             continue;
         }
-        remove_orphan_entries(phase_root, &preserved, &mut report);
+        remove_orphan_entries(phase_root, &preserved, &mut report, grace);
     }
     remove_compact_staging(&cache_root, &mut report);
 
@@ -274,7 +329,12 @@ impl PreservedPaths {
 ///   traversed so untracked siblings inside it can be pruned.
 /// - Any other file, symlink, or directory subtree is an orphan and is removed
 ///   in a single pass, keeping `reconcile()` idempotent.
-fn remove_orphan_entries(dir: &Path, preserved: &PreservedPaths, report: &mut GcReport) {
+fn remove_orphan_entries(
+    dir: &Path,
+    preserved: &PreservedPaths,
+    report: &mut GcReport,
+    grace: Duration,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -291,11 +351,11 @@ fn remove_orphan_entries(dir: &Path, preserved: &PreservedPaths, report: &mut Gc
 
         if meta.is_dir() {
             if preserved.ancestors.contains(&key) {
-                remove_orphan_entries(&path, preserved, report);
-            } else if std::fs::remove_dir_all(&path).is_ok() {
+                remove_orphan_entries(&path, preserved, report, grace);
+            } else if !in_flight(&path, grace) && std::fs::remove_dir_all(&path).is_ok() {
                 report.orphan_files_removed += 1;
             }
-        } else if remove_orphan_leaf(&path, &meta).is_ok() {
+        } else if !in_flight(&path, grace) && remove_orphan_leaf(&path, &meta).is_ok() {
             report.orphan_files_removed += 1;
         }
     }
@@ -509,7 +569,7 @@ mod tests {
         std::fs::create_dir_all(&partial).unwrap();
         assert!(partial.exists());
 
-        let report = reconcile(&idx).unwrap();
+        let report = reconcile_with_grace(&idx, Duration::ZERO).unwrap();
         assert!(report.orphan_files_removed > 0);
         assert!(!partial.exists());
     }
@@ -536,7 +596,7 @@ mod tests {
         assert!(installed.exists());
         assert!(!super::super::paths::install_complete_sentinel(&installed).exists());
 
-        let report = reconcile(&idx).unwrap();
+        let report = reconcile_with_grace(&idx, Duration::ZERO).unwrap();
 
         assert!(report.orphan_files_removed >= 1);
         assert!(!installed.exists());
@@ -596,7 +656,7 @@ mod tests {
         std::fs::create_dir_all(&orphan_dir).unwrap();
         std::fs::write(orphan_dir.join("stale.txt"), b"orphan").unwrap();
 
-        let report = cache.reconcile().unwrap();
+        let report = reconcile_with_grace(&cache.index_for_tests(), Duration::ZERO).unwrap();
         assert!(report.orphan_files_removed >= 1);
         assert_eq!(report.orphan_rows_cleaned, 0);
         assert!(
@@ -692,7 +752,7 @@ mod tests {
         std::fs::create_dir_all(&orphan_subdir).unwrap();
         std::fs::write(orphan_subdir.join("x"), b"x").unwrap();
 
-        let report = cache.reconcile().unwrap();
+        let report = reconcile_with_grace(&cache.index_for_tests(), Duration::ZERO).unwrap();
         assert_eq!(report.orphan_rows_cleaned, 0);
         assert!(report.orphan_files_removed >= 4);
 
@@ -711,7 +771,7 @@ mod tests {
         assert!(!orphan_subdir.exists());
 
         // Idempotent on second pass
-        let second = cache.reconcile().unwrap();
+        let second = reconcile_with_grace(&cache.index_for_tests(), Duration::ZERO).unwrap();
         assert_eq!(second.orphan_files_removed, 0);
         assert_eq!(second.orphan_rows_cleaned, 0);
     }
