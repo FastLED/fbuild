@@ -381,9 +381,50 @@ class FractionalWorkflowTests(unittest.TestCase):
             any("--include-ignored" in command for command in wrapped), wrapped
         )
         self.assertTrue(
-            any("-p fbuild-build --test it" in command for command in wrapped), wrapped
+            any("--workspace --test it" in command for command in wrapped), wrapped
         )
         self.assertGreaterEqual(len(wrapped), 10)
+
+    def test_ubuntu_follow_up_tests_reuse_the_workspace_graph(self):
+        """A follow-up `--ignored` step must not switch to `-p <crate>`.
+
+        Cargo unifies features across the SELECTED packages, so a `-p <crate>`
+        step after `soldr cargo test --workspace` re-resolves the feature graph
+        and recompiles `serde_core`, `serde_json`, `tempfile`, `icu_*`, `url`,
+        `serialport` and `bincode` for that one package. The follow-up steps in
+        run [REDACTED:NUMERIC_ID] spent 583 s compiling for 8.3 s of test time
+        (98.5% redundant, FastLED/fbuild#2409). One workspace graph, filtered
+        per step by test name, runs exactly the same tests with zero recompiles.
+        """
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        swept_jobs: list[str] = []
+        follow_ups: list[str] = []
+        for job_id, job in jobs.items():
+            # Per job: `python-facade-tests` has no workspace sweep of its own,
+            # so its single `-p fbuild-python` call is the cheap shape.
+            workspace_seen = False
+            for step in job.get("steps", []):
+                for line in step.get("run", "").splitlines():
+                    command = line.strip()
+                    if command.startswith(WRAPPER):
+                        command = command[len(WRAPPER) :]
+                    if not command.startswith("soldr cargo test"):
+                        continue
+                    subject = f"{job_id} / {step.get('name')}: {command}"
+                    if " -p " in command:
+                        self.assertFalse(workspace_seen, subject)
+                        continue
+                    if command == "soldr cargo test --workspace":
+                        workspace_seen = True
+                        swept_jobs.append(job_id)
+                        continue
+                    self.assertTrue(
+                        command.startswith("soldr cargo test --workspace "), subject
+                    )
+                    follow_ups.append(subject)
+        # Deleting the follow-up steps must not satisfy the check above.
+        self.assertIn("check", swept_jobs, "no `soldr cargo test --workspace` step")
+        self.assertGreaterEqual(len(follow_ups), 8, follow_ups)
 
     def test_local_gate_keeps_required_ubuntu_commands_and_shadow_verification(self):
         minimal = self.load("ci-minimal.yml")["jobs"]

@@ -298,10 +298,17 @@ jobs:
       # ci/test_cache_status.py: the targeted `--ignored` steps below compile too,
       # and both #2197 merge-queue deaths landed inside one of them while
       # FBUILD_CI_DAEMON_DEATH_RETRY=1 sat armed and unused (#2178).
+      #
+      # Every follow-up step below selects the workspace, never `-p <crate>`:
+      # switching from `--workspace` to a single package changes Cargo's
+      # resolved feature unification, so `serde_core`, `serialport`, `icu_*`
+      # and friends recompile once per step -- 583 s of compile for 8.3 s of
+      # test time in run [REDACTED:NUMERIC_ID] (FastLED/fbuild#2409). The filters are
+      # test-name prefixes, so a workspace run executes exactly the same tests.
       - name: Test optional SDK library linkage with native GCC LTO
         run: |
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build-engine --lib optional_framework_archive_preserves_only_referenced_initializers -- --ignored
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build-arm --lib optional_library_rescans_earlier_dependency_archive -- --ignored
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib optional_framework_archive_preserves_only_referenced_initializers -- --ignored
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib optional_library_rescans_earlier_dependency_archive -- --ignored
       - name: Test library assembly and archive policies with native GCC
         env:
           # Five fixtures archive native GCC output in parallel; on a loaded
@@ -311,14 +318,14 @@ jobs:
           # pool the headroom a cold page cache needs.
           FBUILD_LIBRARY_ARCHIVE_TIMEOUT_SECS: "300"
         run: |
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-library --lib library_assembly -- --include-ignored
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-library --lib archive_policy_tests -- --include-ignored
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build-engine --lib disabling_library_archives_preserves_core_isr_extraction -- --ignored
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build-engine --lib incremental_policy_toggles_relink_same_elf_through_production_fast_path -- --ignored
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib library_assembly -- --include-ignored
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib archive_policy_tests -- --include-ignored
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib disabling_library_archives_preserves_core_isr_extraction -- --ignored
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib incremental_policy_toggles_relink_same_elf_through_production_fast_path -- --ignored
       - name: Test GNU linker overflow summaries
-        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-build --test it link_overflow::failed_link_reports_each_actual_region_capacity -- --ignored --nocapture
+        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --test it link_overflow::failed_link_reports_each_actual_region_capacity -- --ignored --nocapture
       - name: Test large library archive
-        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-library large_archive_handles_windows_command_limit_and_quoted_paths -- --ignored --nocapture
+        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib large_archive_handles_windows_command_limit_and_quoted_paths -- --ignored --nocapture
 
   glibc-floor:
     # FastLED/fbuild#1629. The manylinux_2_17 tag is assigned from a filename
