@@ -3,6 +3,7 @@
 //! graph separately, so these modules share one link instead.
 
 mod build_streaming;
+#[cfg(target_os = "linux")]
 mod kernal_spawn_helper_role;
 mod legacy_daemon_transition;
 mod port_recovery;

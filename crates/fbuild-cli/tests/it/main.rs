@@ -5,6 +5,7 @@
 mod build_stamp;
 mod ci_command;
 mod daemon_crash_recovery;
+#[cfg(target_os = "linux")]
 mod kernal_spawn_helper_role;
 mod lib_select;
 mod ota;
