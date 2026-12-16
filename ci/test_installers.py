@@ -107,6 +107,13 @@ class InstallerWorkflowTests(unittest.TestCase):
 
         publish = jobs["publish"]
         self.assertEqual({"contents": "write"}, publish["permissions"])
+        for job_id, job in jobs.items():
+            for step in job.get("steps", []):
+                run_cmd = str(step.get("run", ""))
+                if "gh release " in run_cmd:
+                    with self.subTest(job=job_id, step=step.get("name")):
+                        env = step.get("env") or {}
+                        self.assertEqual("${{ github.repository }}", env.get("GH_REPO"))
         self.assertEqual(
             {"resolve", "windows", "windows-arm64-verify", "mac", "linux-install-smoke"},
             set(publish["needs"]),
