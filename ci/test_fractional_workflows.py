@@ -1311,6 +1311,82 @@ class FractionalWorkflowTests(unittest.TestCase):
                     [],
                 )
 
+    # --- Dell persistent cache wiring (FastLED/fbuild#2410 AC2) -------------
+    #
+    # A Dell forge-pool slot mounts /opt/forge-cache but the daemon wrote its
+    # cache into an ephemeral $HOME, so every board job re-downloaded its
+    # toolchain (ESP32 Dev: 697s of install there against 103s hosted). The
+    # workflow has to export the persistent root, keep the daemon-owned sweeps
+    # off -- sibling slots share that root -- and stop spending GHA cache time
+    # on a directory the build no longer reads.
+
+    DELL_CACHE_CONTRACTS = (
+        "FBUILD_CACHE_DIR=$root/cache",
+        "FBUILD_CACHE_HIGH_WATERMARK=30G",
+        "FBUILD_CACHE_INSTALLED_BUDGET=20G",
+        "FBUILD_CACHE_ARCHIVE_BUDGET=10G",
+        "FBUILD_INSTALL_LOCK_STALE_SECS=600",
+        "FBUILD_DISABLE_BACKGROUND_GC=1",
+        "FBUILD_ZCCACHE_ROOT=$zccache",
+    )
+
+    def assert_dell_cache_step(self, workflow, job_name):
+        steps = workflow["jobs"][job_name]["steps"]
+        matches = [
+            step
+            for step in steps
+            if step.get("name") == "Configure the persistent runner cache"
+        ]
+        self.assertEqual(1, len(matches), f"{job_name} must configure the cache once")
+        step = matches[0]
+        self.assertIn("runner.environment == 'self-hosted'", step["if"])
+        self.assertIn("runner.os == 'Linux'", step["if"])
+        for contract in self.DELL_CACHE_CONTRACTS:
+            self.assertIn(contract, step["run"])
+        # One SHARED index root, one zccache root PER SLOT: the embedded
+        # zccache holds an exclusive writer lock per root.
+        self.assertIn("/opt/forge-cache/fbuild", step["run"])
+        self.assertIn("/var/cache/obs-runner/slots/", step["run"])
+        self.assertIn("if [ ! -d /opt/forge-cache ]", step["run"])
+
+    def test_self_hosted_board_builds_use_the_persistent_cache(self):
+        workflow = self.load("template_build.yml")
+        self.assert_dell_cache_step(workflow, "build")
+        steps = workflow["jobs"]["build"]["steps"]
+        toolchain = next(
+            step for step in steps if step.get("name") == "Restore fbuild toolchains"
+        )
+        self.assertIn("runner.environment != 'self-hosted'", toolchain["if"])
+        artifacts = next(
+            step
+            for step in steps
+            if step.get("name") == "Restore platform build artifacts"
+        )
+        self.assertEqual("runner.environment != 'self-hosted'", artifacts["if"])
+
+    def test_self_hosted_acceptance_gates_use_the_persistent_cache(self):
+        self.assert_dell_cache_step(self.load("acceptance-205.yml"), "acceptance")
+
+    def test_the_daemon_entry_calls_both_cache_maintenance_spawns(self):
+        """The policy is unit-tested; this guards the CALL SITE.
+
+        `cache_maintenance::plan()` is only a decision. Deleting either spawn
+        call in `run()` would leave every unit test green and quietly
+        re-enable a sweep over a cache root shared with sibling slots.
+        """
+        entry = (
+            render_workflows.REPO
+            / "crates"
+            / "fbuild-daemon"
+            / "src"
+            / "bin"
+            / "entry"
+            / "mod.rs"
+        ).read_text()
+        self.assertIn("cache_maintenance::plan_from_env()", entry)
+        self.assertIn("spawn_startup_reconciliation(maintenance)", entry)
+        self.assertIn("spawn_periodic_gc(maintenance, context.gc_mutex.clone())", entry)
+
     def test_called_workflows_fit_inside_their_callers_grant(self):
         workflows = {
             path.name: self.load(path.name)

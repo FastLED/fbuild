@@ -25,6 +25,7 @@
 //! added). This directory is not a binary target — cargo only auto-discovers
 //! `src/bin/*/main.rs`.
 
+mod cache_maintenance;
 mod device_leases;
 mod prebuilt_gc;
 mod self_eviction;
@@ -631,79 +632,18 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
         });
     }
 
-    // Run startup reconciliation in a background task — cleans up partial
-    // installs and orphan files left by crashed previous instances.
-    {
-        tokio::spawn(async {
-            match fbuild_packages::DiskCache::open() {
-                Ok(dc) => match dc.reconcile() {
-                    Ok(report) => {
-                        if report.orphan_files_removed > 0 || report.orphan_rows_cleaned > 0 {
-                            tracing::info!(
-                                "startup reconciliation: cleaned {} orphan files, {} orphan rows",
-                                report.orphan_files_removed,
-                                report.orphan_rows_cleaned,
-                            );
-                        }
-                    }
-                    Err(e) => tracing::warn!("startup reconciliation failed: {}", e),
-                },
-                Err(e) => tracing::debug!("could not open cache for reconciliation: {}", e),
-            }
-        });
-    }
+    // Daemon-owned cache sweeps: startup reconciliation and the 5-minute GC
+    // loop. `FBUILD_DISABLE_BACKGROUND_GC=1` turns both off on a cache root
+    // shared with sibling daemons (#2410); see `cache_maintenance`.
+    let maintenance = cache_maintenance::plan_from_env();
+    cache_maintenance::spawn_startup_reconciliation(maintenance);
 
     // Prebuilt framework staging GC (#1882): a killed extraction leaves a
     // `.<sha16>.<attempt>.staging` sibling behind. Daemon-owned per
     // docs/design/artifact-serving-decisions.md decision 4 (startup + every 6 h).
     prebuilt_gc::spawn_maintenance();
 
-    // Spawn background GC loop — runs every 5 minutes
-    {
-        let gc_mutex = context.gc_mutex.clone();
-        tokio::spawn(async move {
-            // Wait 60s after startup before first GC to avoid slowing boot
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-
-            let gc_interval = std::time::Duration::from_secs(300);
-            loop {
-                {
-                    // Serialize with manual /api/cache/gc endpoint.
-                    // Scope the guard so it's dropped before the sleep.
-                    let _guard = gc_mutex.lock().await;
-                    // FastLED/fbuild#808 (HIGH): `run_gc` does sync
-                    // filesystem I/O over the cache tree. Match the
-                    // `/api/cache/gc` handler and push the work onto
-                    // `spawn_blocking` so a slow disk does not peg a
-                    // tokio worker.
-                    let join = tokio::task::spawn_blocking(|| {
-                        let dc = fbuild_packages::DiskCache::open()?;
-                        dc.run_gc()
-                    });
-                    match join.await {
-                        Ok(Ok(report)) => {
-                            if report.total_bytes_freed() > 0 {
-                                tracing::info!(
-                                    "background GC: freed {} installed ({} entries) + {} archives ({} entries)",
-                                    format_bytes_compact(report.installed_bytes_freed),
-                                    report.installed_evicted,
-                                    format_bytes_compact(report.archive_bytes_freed),
-                                    report.archives_evicted,
-                                );
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!("background GC failed: {}", e);
-                        }
-                        Err(e) => {
-                            tracing::warn!("background GC task panicked: {}", e);
-                        }
-                    }
-                }
-                tokio::time::sleep(gc_interval).await;
-            }
-        });
-    }
+    cache_maintenance::spawn_periodic_gc(maintenance, context.gc_mutex.clone());
 
     // Clone refs so we can check operation state on Ctrl+C
     let shutdown_tx_signal = context.shutdown_tx.clone();
@@ -936,22 +876,6 @@ fn cleanup_stale_project_locks(ctx: &crate::context::DaemonContext) -> usize {
         );
     }
     cleared
-}
-
-/// Compact byte formatter for log messages.
-fn format_bytes_compact(bytes: u64) -> String {
-    const GIB: u64 = 1024 * 1024 * 1024;
-    const MIB: u64 = 1024 * 1024;
-    const KIB: u64 = 1024;
-    if bytes >= GIB {
-        format!("{:.1} GiB", bytes as f64 / GIB as f64)
-    } else if bytes >= MIB {
-        format!("{:.1} MiB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.1} KiB", bytes as f64 / KIB as f64)
-    } else {
-        format!("{} B", bytes)
-    }
 }
 
 #[cfg(test)]

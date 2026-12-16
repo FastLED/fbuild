@@ -134,6 +134,45 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
       - uses: astral-sh/setup-uv@v3
+      - name: Configure the persistent runner cache
+        # Dell forge-pool slots mount a persistent 50G+ /opt/forge-cache, but
+        # an fbuild daemon defaults to an ephemeral $HOME, so every board job
+        # re-downloads its vendor toolchain and framework (ESP32 Dev measured
+        # 697s of install on a Dell slot against 103s hosted). FastLED/fbuild
+        # #2410. Hosted runners and forks keep the ephemeral default.
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        run: |
+          root=/opt/forge-cache/fbuild
+          if [ ! -d /opt/forge-cache ]; then
+            echo "no /opt/forge-cache on this runner: keeping the ephemeral cache"
+            exit 0
+          fi
+          mkdir -p "$root/cache"
+          # ONE cache root per host: the index is concurrency-safe
+          # (busy_timeout + .install.lock + orphan grace window, #2410 AC1)
+          # and the daemon-owned sweeps are off so a sibling slot cannot
+          # reclaim this slot's in-flight install.
+          {
+            echo "FBUILD_CACHE_DIR=$root/cache"
+            echo "FBUILD_CACHE_HIGH_WATERMARK=30G"
+            echo "FBUILD_CACHE_INSTALLED_BUDGET=20G"
+            echo "FBUILD_CACHE_ARCHIVE_BUDGET=10G"
+            echo "FBUILD_INSTALL_LOCK_STALE_SECS=600"
+            echo "FBUILD_DISABLE_BACKGROUND_GC=1"
+          } >> "$GITHUB_ENV"
+          # The embedded zccache service holds ONE exclusive writer lock per
+          # root, so a slot gets its own persistent root and keeps a warm
+          # object cache across jobs.
+          if [ -n "${FORGE_SLOT_NAME:-}" ] &&
+             mkdir -p "/var/cache/obs-runner/slots/$FORGE_SLOT_NAME" 2>/dev/null; then
+            zccache="/var/cache/obs-runner/slots/$FORGE_SLOT_NAME/fbuild-zccache"
+          else
+            zccache="$root/zccache/$RUNNER_NAME"
+          fi
+          mkdir -p "$zccache"
+          echo "FBUILD_ZCCACHE_ROOT=$zccache" >> "$GITHUB_ENV"
+          echo "persistent fbuild cache: $root/cache (zccache $zccache)"
+
       - name: Provision cold-build disk capacity
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: uv run --no-project python ci/reclaim_android_ndks.py
