@@ -1,6 +1,7 @@
 """Contract checks for the generated fractional CI entry points."""
 
 import os
+import pathlib
 import shlex
 import subprocess
 import tempfile
@@ -1345,9 +1346,18 @@ class FractionalWorkflowTests(unittest.TestCase):
             self.assertIn(contract, step["run"])
         # One SHARED index root, one zccache root PER SLOT: the embedded
         # zccache holds an exclusive writer lock per root.
-        self.assertIn("/opt/forge-cache/fbuild", step["run"])
-        self.assertIn("/var/cache/obs-runner/slots/", step["run"])
-        self.assertIn("if [ ! -d /opt/forge-cache ]", step["run"])
+        self.assertIn(
+            'shared="${FBUILD_WORKFLOW_SHARED_ROOT:-/opt/forge-cache}"',
+            step["run"],
+        )
+        self.assertIn(
+            'slots="${FBUILD_WORKFLOW_SLOTS_ROOT:-/var/cache/obs-runner/slots}"',
+            step["run"],
+        )
+        # The shared root is PROBED, never assumed: a root-owned
+        # /opt/forge-cache must fall back, not fail the job (#2492).
+        self.assertIn('mkdir -p "$shared/fbuild/cache" 2>/dev/null', step["run"])
+        self.assertIn("no writable persistent cache on this runner", step["run"])
 
     def test_self_hosted_board_builds_use_the_persistent_cache(self):
         workflow = self.load("template_build.yml")
@@ -1366,6 +1376,74 @@ class FractionalWorkflowTests(unittest.TestCase):
 
     def test_self_hosted_acceptance_gates_use_the_persistent_cache(self):
         self.assert_dell_cache_step(self.load("acceptance-205.yml"), "acceptance")
+
+    def test_the_cache_step_survives_a_root_owned_persistent_root(self):
+        """The step must never fail a board job on a permissions surprise.
+
+        Every core board lane went red at 452d60fa because the step assumed
+        /opt/forge-cache was writable and its `mkdir` exited 1 (#2492). Run
+        the real block against temp roots and assert all three outcomes.
+        """
+        step = next(
+            step
+            for step in self.load("template_build.yml")["jobs"]["build"]["steps"]
+            if step.get("name") == "Configure the persistent runner cache"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            shared = tmp_path / "shared"
+            slots = tmp_path / "slots"
+            locked = tmp_path / "locked"
+            for path in (shared, slots, locked):
+                path.mkdir()
+            if os.geteuid() == 0:
+                self.skipTest("root can write a 0555 directory")
+            locked.chmod(0o555)
+
+            def run_block(
+                shared_root: pathlib.Path, slots_root: pathlib.Path
+            ) -> tuple[int, dict[str, str]]:
+                env_file = tmp_path / "github_env"
+                env_file.write_text("")
+                result = subprocess.run(
+                    ["bash", "-e", "-c", step["run"]],
+                    env={
+                        **os.environ,
+                        "GITHUB_ENV": str(env_file),
+                        "FBUILD_WORKFLOW_SHARED_ROOT": str(shared_root),
+                        "FBUILD_WORKFLOW_SLOTS_ROOT": str(slots_root),
+                        "FORGE_SLOT_NAME": "slot-a",
+                        "RUNNER_NAME": "runner-a",
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                values: dict[str, str] = {}
+                for line in env_file.read_text().splitlines():
+                    key, _, value = line.partition("=")
+                    values[key] = value
+                return result.returncode, values
+
+            # 1. A writable shared root wins, with the slot's own zccache root.
+            code, env = run_block(shared, slots)
+            self.assertEqual(0, code)
+            self.assertEqual(f"{shared}/fbuild/cache", env["FBUILD_CACHE_DIR"])
+            self.assertEqual(
+                f"{slots}/slot-a/fbuild-zccache", env["FBUILD_ZCCACHE_ROOT"]
+            )
+
+            # 2. A root-owned shared root (the 452d60fa shape) falls back to the
+            # runner's own slot cache instead of failing the job.
+            code, env = run_block(locked, slots)
+            self.assertEqual(0, code)
+            self.assertEqual(
+                f"{slots}/slot-a/fbuild-cache/cache", env["FBUILD_CACHE_DIR"]
+            )
+
+            # 3. Nothing writable: keep the ephemeral default and still pass.
+            code, env = run_block(tmp_path / "absent", locked)
+            self.assertEqual(0, code)
+            self.assertEqual({}, env)
 
     def test_the_daemon_entry_calls_both_cache_maintenance_spawns(self):
         """The policy is unit-tested; this guards the CALL SITE.
