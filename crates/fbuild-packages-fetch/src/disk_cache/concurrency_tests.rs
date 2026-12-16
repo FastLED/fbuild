@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+use fbuild_core::path::NormalizedPath;
+
 use super::DiskCache;
 use super::paths::Kind;
 
@@ -83,7 +85,7 @@ fn slot_round(cache: &DiskCache, slot: usize, round: usize, errors: &AtomicU64) 
 
 /// One slot's workload: open the SHARED index, then write its own entries the way a
 /// real board job does.
-fn slot_workload(root: &Arc<std::path::PathBuf>, slot: usize, errors: &AtomicU64) {
+fn slot_workload(root: &Arc<NormalizedPath>, slot: usize, errors: &AtomicU64) {
     match DiskCache::open_at(root.as_path()) {
         Ok(cache) => (0..40).for_each(|round| slot_round(&cache, slot, round, errors)),
         Err(err) => {
@@ -102,7 +104,7 @@ fn four_slots_record_into_one_shared_index_without_busy_errors() {
     // Prime the layout so every slot races on writes, not on first-boot setup.
     DiskCache::open_at(&root).expect("prime shared cache");
 
-    let shared_root = Arc::new(root.clone());
+    let shared_root = Arc::new(NormalizedPath::new(&root));
     let errors = Arc::new(AtomicU64::new(0));
     let handles: Vec<_> = (0..4)
         .map(|slot| {
