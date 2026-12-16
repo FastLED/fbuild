@@ -1,9 +1,65 @@
 name: Native installers
-on: workflow_dispatch
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Stable release tag (e.g. v2.5.58) to build installers for"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable release tag (e.g. v2.5.58); defaults to latest stable release"
+        required: false
+        type: string
+        default: ""
+
 permissions:
   contents: read
+
+concurrency:
+  group: native-installers-${{ inputs.tag || 'latest' }}
+  cancel-in-progress: false
+
 jobs:
+  resolve:
+    name: Resolve release tag
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve and verify stable release
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag=$(gh release view --json tagName --jq .tagName)
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid stable release tag: $tag" >&2
+            exit 1
+          fi
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          sums="fbuild-$tag-SHA256SUMS.txt"
+          if ! printf '%s\n' "$assets" | grep -Fxq "$sums"; then
+            echo "Release $tag is missing $sums" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved stable release: $tag"
+
   windows:
+    name: Build and sign Windows MSIs (x64 + ARM64)
+    needs: resolve
     if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
     permissions:
@@ -14,34 +70,58 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Verify stable release archive
+      - name: Verify stable release archives
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: x86_64-pc-windows-msvc.zip
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          tag=$(gh release view --json tagName --jq .tagName)
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          archive="fbuild-$tag-$TARGET"
-          sums="fbuild-$tag-SHA256SUMS.txt"
-          gh release download "$tag" -p "$archive" -p "$sums"
-          expected=$(awk -v name="$archive" '$2 == name {print $1}' "$sums")
-          actual=$(openssl dgst -sha256 "$archive" | awk '{print $NF}')
-          [[ -n $expected && $expected == "$actual" ]]
-          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-      - name: Build Windows x64 MSI
+          sums="fbuild-$TAG-SHA256SUMS.txt"
+          x64="fbuild-$TAG-x86_64-pc-windows-msvc.zip"
+          arm64="fbuild-$TAG-aarch64-pc-windows-msvc.zip"
+          gh release download "$TAG" -p "$x64" -p "$arm64" -p "$sums"
+          for archive in "$x64" "$arm64"; do
+            expected=$(awk -v name="$archive" '$2 == name {print $1}' "$sums")
+            actual=$(openssl dgst -sha256 "$archive" | awk '{print $NF}')
+            [[ -n "$expected" && "$expected" == "$actual" ]]
+          done
+          {
+            echo "TAG=$TAG"
+            echo "ARCHIVE_X64=$x64"
+            echo "ARCHIVE_ARM64=$arm64"
+          } >> "$GITHUB_ENV"
+      - name: Build Windows x64 and ARM64 MSIs
         shell: pwsh
         run: |
-          Expand-Archive $env:ARCHIVE unpacked
-          Move-Item "unpacked/$([IO.Path]::GetFileNameWithoutExtension($env:ARCHIVE))" win
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive $env:ARCHIVE_X64 unpacked-x64
+          Move-Item "unpacked-x64/$([IO.Path]::GetFileNameWithoutExtension($env:ARCHIVE_X64))" win-x64
+          Expand-Archive $env:ARCHIVE_ARM64 unpacked-arm64
+          Move-Item "unpacked-arm64/$([IO.Path]::GetFileNameWithoutExtension($env:ARCHIVE_ARM64))" win-arm64
           Invoke-WebRequest https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile wix.zip
           if ((Get-FileHash wix.zip).Hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') { throw 'WiX checksum mismatch' }
           Expand-Archive wix.zip wix
-          ./wix/candle.exe -arch x64 "-dVersion=$($env:TAG.Substring(1))" ci/installers/windows.wxs
-          if ($LASTEXITCODE) { throw 'candle failed' }
-          ./wix/light.exe -out "fbuild-$env:TAG-windows-x64.msi" windows.wixobj
+          $ver = $env:TAG.Substring(1)
+
+          ./wix/candle.exe -arch x64 "-dVersion=$ver" -dSourceDir=win-x64 `
+            -dCliGuid=34EC9E73-9A92-4316-9138-700DAD30B183 `
+            -dDaemonGuid=7126D5C4-BB6E-4ACE-BBE0-238368D7337C `
+            -out windows-x64.wixobj ci/installers/windows.wxs
+          if ($LASTEXITCODE) { throw 'candle x64 failed' }
+          ./wix/light.exe -out "fbuild-$env:TAG-windows-x64.msi" windows-x64.wixobj
+          if ($LASTEXITCODE) { throw 'light x64 failed' }
+
+          ./wix/candle.exe -arch arm64 "-dVersion=$ver" -dSourceDir=win-arm64 `
+            -dCliGuid=9B6F3E41-5D8A-4C2B-9E14-A73C6F82D504 `
+            -dDaemonGuid=4C2A8D19-7E3F-4B60-A951-E28D4B73C612 `
+            -out windows-arm64.wixobj ci/installers/windows.wxs
+          if ($LASTEXITCODE) { throw 'candle arm64 failed' }
+          # WiX 3.14's bundled darice.cub predates Windows ARM64 and false-positives
+          # ICE80 when linking arm64 on an x64 host; native install/uninstall is
+          # verified on windows-11-arm in the downstream windows-arm64-verify job.
+          ./wix/light.exe -sice:ICE80 -out "fbuild-$env:TAG-windows-arm64.msi" windows-arm64.wixobj
+          if ($LASTEXITCODE) { throw 'light arm64 failed' }
       - uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -57,12 +137,19 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
-      - name: Verify Windows signature, installation and removal
+      - name: Verify Windows signatures and x64 install/uninstall
         shell: pwsh
         run: |
-          $msi = (Get-Item "fbuild-*.msi").FullName
-          $signature = Get-AuthenticodeSignature $msi
-          if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) { throw 'Invalid MSI signature' }
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @("fbuild-$env:TAG-windows-x64.msi", "fbuild-$env:TAG-windows-arm64.msi")) {
+            $item = (Get-Item $name).FullName
+            $signature = Get-AuthenticodeSignature $item
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Invalid MSI signature for $name ($($signature.Status))"
+            }
+            Get-FileHash $item
+          }
+          $msi = (Get-Item "fbuild-$env:TAG-windows-x64.msi").FullName
           function Invoke-Installer($operation) {
             $proc = Start-Process msiexec.exe -ArgumentList "$operation `"$msi`" /qn /norestart" -Wait -PassThru
             if ($proc.ExitCode -ne 0) { throw "msiexec failed $($proc.ExitCode)" }
@@ -75,18 +162,71 @@ jobs:
           if ((fbuild --version) -notmatch [regex]::Escape($env:TAG.Substring(1))) { throw 'Wrong version' }
           Invoke-Installer /x
           if (Test-Path "$dir\fbuild.exe") { throw 'Uninstall failed' }
-          Get-FileHash $msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: installer-msi
-          path: fbuild-*.msi
+          name: installer-windows-x64
+          path: fbuild-*-windows-x64.msi
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-windows-arm64
+          path: fbuild-*-windows-arm64.msi
           if-no-files-found: error
 
-  mac:
+  windows-arm64-verify:
+    name: Verify Windows ARM64 MSI install/uninstall
+    needs: [resolve, windows]
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: installer-windows-arm64
+          path: .
+      - name: Verify ARM64 signature, installation and removal
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Get-Item "fbuild-$env:TAG-windows-arm64.msi").FullName
+          $signature = Get-AuthenticodeSignature $msi
+          if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+            throw "Invalid ARM64 MSI signature ($($signature.Status))"
+          }
+          function Invoke-Installer($operation) {
+            $proc = Start-Process msiexec.exe -ArgumentList "$operation `"$msi`" /qn /norestart" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "msiexec failed $($proc.ExitCode)" }
+          }
+          Invoke-Installer /i
+          $dir = "$env:ProgramFiles\fbuild"
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if ((Get-Command fbuild).Source -ne "$dir\fbuild.exe") { throw 'Missing PATH entry' }
+          if (!(Test-Path "$dir\fbuild-daemon.exe")) { throw 'Missing daemon' }
+          if ((fbuild --version) -notmatch [regex]::Escape($env:TAG.Substring(1))) { throw 'Wrong version' }
+          Invoke-Installer /x
+          if (Test-Path "$dir\fbuild.exe") { throw 'Uninstall failed' }
+
+  mac:
+    name: Build, sign and notarize macOS DMG (${{ matrix.arch_label }})
+    needs: resolve
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
     environment: fbuild-mac-signing
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_label: arm64
+            lipo_arch: arm64
+            target: aarch64-apple-darwin.tar.gz
+            runner: macos-15
+          - arch_label: x64
+            lipo_arch: x86_64
+            target: x86_64-apple-darwin.tar.gz
+            runner: macos-15-intel
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -95,21 +235,24 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: aarch64-apple-darwin.tar.gz
+          TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          tag=$(gh release view --json tagName --jq .tagName)
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          archive="fbuild-$tag-$TARGET"
-          sums="fbuild-$tag-SHA256SUMS.txt"
-          gh release download "$tag" -p "$archive" -p "$sums"
+          archive="fbuild-$TAG-$TARGET"
+          sums="fbuild-$TAG-SHA256SUMS.txt"
+          gh release download "$TAG" -p "$archive" -p "$sums"
           expected=$(awk -v name="$archive" '$2 == name {print $1}' "$sums")
           actual=$(openssl dgst -sha256 "$archive" | awk '{print $NF}')
-          [[ -n $expected && $expected == "$actual" ]]
-          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-      - name: Sign, notarize, staple and test Apple silicon disk image
+          [[ -n "$expected" && "$expected" == "$actual" ]]
+          {
+            echo "ARCHIVE=$archive"
+            echo "TAG=$TAG"
+          } >> "$GITHUB_ENV"
+      - name: Sign, notarize, staple and test macOS disk image
         env:
+          ARCH_LABEL: ${{ matrix.arch_label }}
+          LIPO_ARCH: ${{ matrix.lipo_arch }}
           MACOS_SIGNING_CERT: ${{ secrets.MACOS_SIGNING_CERT }}
           MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
           APPLE_NOTARY_USER: ${{ secrets.APPLE_NOTARY_USER }}
@@ -117,6 +260,76 @@ jobs:
         run: bash ci/installers/mac.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: installer-dmg
-          path: fbuild-*.dmg
+          name: installer-macos-${{ matrix.arch_label }}
+          path: fbuild-*-macos-${{ matrix.arch_label }}.dmg
           if-no-files-found: error
+
+  linux-install-smoke:
+    name: Smoke test Linux install.sh
+    needs: resolve
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify POSIX syntax and live install for release tag
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sh -n ci/installers/linux-install.sh
+          dest="$RUNNER_TEMP/fbuild-linux-smoke"
+          sh ci/installers/linux-install.sh --version "$TAG" --dir "$dest"
+          "$dest/fbuild" --version | grep -F "${TAG#v}"
+          test -x "$dest/fbuild-daemon"
+
+  publish:
+    name: Attach signed installers to GitHub release
+    needs: [resolve, windows, windows-arm64-verify, mac, linux-install-smoke]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified signed installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums and upload to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          expected_files=(
+            "fbuild-${TAG}-macos-arm64.dmg"
+            "fbuild-${TAG}-macos-x64.dmg"
+            "fbuild-${TAG}-windows-arm64.msi"
+            "fbuild-${TAG}-windows-x64.msi"
+          )
+          cd dist
+          for f in "${expected_files[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "Missing expected installer: $f" >&2
+              exit 1
+            fi
+          done
+          sums="fbuild-${TAG}-installers-SHA256SUMS.txt"
+          LC_ALL=C sha256sum "${expected_files[@]}" > "$sums"
+          cat "$sums"
+          gh release upload "$TAG" "${expected_files[@]}" "$sums" --clobber
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for f in "${expected_files[@]}" "$sums"; do
+            if ! printf '%s\n' "$assets" | grep -Fxq "$f"; then
+              echo "Release $TAG is missing uploaded asset $f" >&2
+              exit 1
+            fi
+          done
+          echo "Published and verified all 4 signed installers + checksums on $TAG"

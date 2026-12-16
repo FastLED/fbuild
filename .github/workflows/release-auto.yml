@@ -486,6 +486,18 @@ jobs:
         shell: bash
         run: gh release edit "${{ needs.prepare.outputs.version }}" --draft=false
 
+  publish-installers:
+    name: Build, sign and publish native installers
+    needs: [prepare, publish, full-ci]
+    if: needs.prepare.outputs.should_publish_github == 'true' && needs.full-ci.outputs.coverage == 'true'
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/installers.yml
+    with:
+      tag: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
   build-pypi:
     name: Build PyPI wheels
     needs: [prepare, build, full-ci, macos-release-smoke, windows-release-smoke]
