@@ -382,20 +382,26 @@ jobs:
           linker: platform-default
       - name: Self-test the floor guard
         run: uv run --no-project python -m unittest ci.test_check_glibc_floor
-      - name: Cross-link release binaries
+      # FastLED/fbuild#2411: the floor is a property of the *dynamic symbol
+      # table*, which does not depend on the optimizer or on debug info -- so
+      # this lane verifies `[profile.ci-release]` (opt-level 1, no LTO, no
+      # DWARF) instead of the 16-min `--release` build. The profile only ever
+      # differs from `release` in codegen settings; ci/test_check_cargo_profiles.py
+      # pins that and the floor parity between the two profiles.
+      - name: Cross-link ci-release binaries
         timeout-minutes: 45
         run: |
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             soldr prepare --target "$target"
-            soldr build --release --target "$target" -p fbuild-cli -p fbuild-daemon
+            soldr build --profile ci-release --target "$target" -p fbuild-cli -p fbuild-daemon
           done
       - name: Enforce the manylinux_2_17 floor
         run: |
           uv run --no-project python ci/check_glibc_floor.py --floor 2.17 \
-            target/x86_64-unknown-linux-gnu/release/fbuild \
-            target/x86_64-unknown-linux-gnu/release/fbuild-daemon \
-            target/aarch64-unknown-linux-gnu/release/fbuild \
-            target/aarch64-unknown-linux-gnu/release/fbuild-daemon
+            target/x86_64-unknown-linux-gnu/ci-release/fbuild \
+            target/x86_64-unknown-linux-gnu/ci-release/fbuild-daemon \
+            target/aarch64-unknown-linux-gnu/ci-release/fbuild \
+            target/aarch64-unknown-linux-gnu/ci-release/fbuild-daemon
 
   python-facade-tests:
     needs: pool-python-facade
