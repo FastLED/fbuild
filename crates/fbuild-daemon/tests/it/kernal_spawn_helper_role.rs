@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "expects a real fbuild-daemon binary; run with --ignored"]
 fn daemon_image_claims_the_kernal_spawn_helper_role_before_starting() {
+    if !fbuild_core::platform::process::embedded_compiler_spawn_helper_supported() {
+        return;
+    }
     let bin = std::env::var("CARGO_BIN_EXE_fbuild-daemon").expect("fbuild-daemon binary path");
     // allow-direct-spawn: test driver spawns the real fbuild-daemon binary under test.
     let mut child = Command::new(&bin)

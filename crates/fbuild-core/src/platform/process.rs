@@ -277,6 +277,13 @@ pub fn spawn_helper_pid() -> Option<u32> {
 /// `running-process` spawns fbuild makes itself, while this one covers the
 /// compiler launches embedded zccache makes through `kernal_api`. Each is
 /// selected by its own environment marker, so both checks coexist.
+/// Whether this host OS runs kernal-api's `posix_spawn` helper for embedded
+/// zccache compiler launches (`run_embedded_compiler_spawn_helper_if_requested`
+/// is a no-op off Linux).
+pub const fn embedded_compiler_spawn_helper_supported() -> bool {
+    super::host::is_linux()
+}
+
 pub fn run_embedded_compiler_spawn_helper_if_requested() {
     kernal_api::spawn_helper::run_if_requested();
 }
