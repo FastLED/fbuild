@@ -8,8 +8,9 @@ on:
         type: string
         required: false
         default: ""
-  push:
-    branches: [main]
+  # Push to main invokes this workflow via ci-minimal.yml (`validate_boards`
+  # job, FastLED/fbuild#2476) so `CI summary` gates release readiness without
+  # running a duplicate Dell lease on every push.
   pull_request:
     branches: [main]
 

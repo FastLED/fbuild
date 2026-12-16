@@ -167,6 +167,42 @@ class SelectTests(unittest.TestCase):
     def test_unknown_diff_selects_everything(self):
         self.assertEqual(sorted(b["workflow"] for b in BOARDS), select(None))
 
+    def test_version_bump_paths_select_core_release_readiness_boards(self):
+        sot = render_workflows.load_sot()
+        common = render_workflows.load_common_paths()
+        expected_core = {
+            "build-uno.yml",
+            "build-esp32dev.yml",
+            "build-teensy41.yml",
+            "build-thingplusmatter.yml",
+        }
+        for path in ("Cargo.toml", "pyproject.toml"):
+            with self.subTest(path=path):
+                selected = set(
+                    select_workflows(sot["boards"], sot["families"], common, [path])
+                )
+                self.assertTrue(expected_core.issubset(selected), selected)
+
+    def test_core_cli_flag_emits_release_readiness_matrix(self):
+        buf = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["select_boards.py", "--matrix", "--core"]),
+            redirect_stdout(buf),
+        ):
+            rc = main()
+        self.assertEqual(0, rc)
+        rows = json.loads(buf.getvalue())
+        workflows = {row["workflow"] for row in rows}
+        self.assertTrue(
+            {
+                "build-uno.yml",
+                "build-esp32dev.yml",
+                "build-teensy41.yml",
+                "build-thingplusmatter.yml",
+            }.issubset(workflows),
+            workflows,
+        )
+
 
 class MatrixTests(unittest.TestCase):
     """PR runs call template_build.yml directly, so they need board records."""

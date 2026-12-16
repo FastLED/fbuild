@@ -400,19 +400,20 @@ PR_DEFAULT_TIER = (
 
 
 def render_pr_boards() -> str:
-    """Path-selected board builds on the default PR tier.
+    """Path-selected board builds on PRs, plus core release-readiness boards on push to main.
 
-    Same selection as the push-to-main dispatcher (ci/select_boards.py): a PR
-    touching an ESP family path builds the ESP boards, shared crates build the
-    core boards, docs build nothing. The boards are called directly rather
-    than dispatched so they report as checks on the PR. `ci-full` still runs
-    every board.
+    On the default PR tier, selects boards matching changed paths
+    (`ci/select_boards.py`); version-bump PRs touching Cargo.toml /
+    pyproject.toml select all core boards. On push to main and manual
+    dispatch (FastLED/fbuild#2476), runs the core board subset (uno, esp32dev,
+    teensy41, sparkfun_thingplusmatter) so a green main proves board builds
+    stay releasable. Merge-queue runs skip this job to keep queue latency low.
     """
-    head = "${{ github.event.pull_request.head.sha }}"
+    head = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}"
     return (
         "  board_plan:\n"
         "    name: Select boards for changed paths\n"
-        f"    if: {PR_DEFAULT_TIER}\n"
+        f"    if: ({PR_DEFAULT_TIER}) || github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
         "    runs-on: ubuntu-latest\n"
         "    outputs:\n"
         "      matrix: ${{ steps.select.outputs.matrix }}\n"
@@ -428,10 +429,15 @@ def render_pr_boards() -> str:
         '          version: "0.13.15"\n'
         "      - id: select\n"
         "        env:\n"
+        "          EVENT: ${{ github.event_name }}\n"
         "          BASE: ${{ github.event.pull_request.base.sha }}\n"
         "        run: |\n"
-        '          base=$(git merge-base "$BASE" HEAD || true)\n'
-        '          matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --base "$base" --head HEAD)\n'
+        '          if [ "$EVENT" = pull_request ]; then\n'
+        '            base=$(git merge-base "$BASE" HEAD || true)\n'
+        '            matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --base "$base" --head HEAD)\n'
+        "          else\n"
+        "            matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --core)\n"
+        "          fi\n"
         '          echo "selected: $matrix"\n'
         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
         + render_fbuild_bin_job(
@@ -538,6 +544,7 @@ QUEUE_JANITOR_NEEDS = (
     "verify",
     "linux",
     "glibc_floor",
+    "validate_boards",
     "dylint",
     "board_plan",
     "fbuild_bin",
@@ -588,6 +595,27 @@ def render_glibc_floor_call() -> str:
         # FastLED/fbuild#2409: the `linux` lane already ran the shared checks
         # with `glibc_floor: false`; this lane adds only the release cross-link.
         "      run_checks: false\n"
+    )
+
+
+def render_validate_boards_call() -> str:
+    """PlatformIO board validation on push to main and manual dispatch (#2476).
+
+    Pull requests run `.github/workflows/validate-boards.yml` standalone; on
+    push to main and manual dispatch, `ci-minimal` calls it directly so a green
+    `CI summary` on `main` proves board definitions and PlatformIO platforms
+    pass before anyone dispatches a release.
+    """
+    return (
+        "  validate_boards:\n"
+        "    name: Validate Board Definitions\n"
+        "    # Release readiness (FastLED/fbuild#2476): push to main / manual\n"
+        "    # dispatch only; PRs run validate-boards.yml standalone and\n"
+        "    # merge_group stays lean.\n"
+        "    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
+        "    uses: ./.github/workflows/validate-boards.yml\n"
+        "    with:\n"
+        "      ref: ${{ github.sha }}\n"
     )
 
 
@@ -954,6 +982,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "      glibc_floor: false\n"
             + render_dylint_call()
             + render_glibc_floor_call()
+            + render_validate_boards_call()
             if minimal
             else f"      ref: {verified_ref}\n"
         )

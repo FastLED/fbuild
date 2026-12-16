@@ -132,6 +132,11 @@ def main() -> int:
     ap.add_argument(
         "--all", action="store_true", help="select every board (scheduled sweep)"
     )
+    ap.add_argument(
+        "--core",
+        action="store_true",
+        help="select only core release-readiness boards (push to main)",
+    )
     ap.add_argument("--base", default="", help="diff base commit (push event `before`)")
     ap.add_argument("--head", default="HEAD", help="diff head commit")
     ap.add_argument(
@@ -140,10 +145,13 @@ def main() -> int:
     args = ap.parse_args()
 
     sot = load_sot()
-    changed = None if args.all else changed_files(args.base, args.head)
-    workflows = select_workflows(
-        sot["boards"], sot["families"], load_common_paths(), changed
-    )
+    if args.core:
+        workflows = sorted(b["workflow"] for b in sot["boards"] if b.get("core"))
+    else:
+        changed = None if args.all else changed_files(args.base, args.head)
+        workflows = select_workflows(
+            sot["boards"], sot["families"], load_common_paths(), changed
+        )
     if args.matrix:
         print(json.dumps(matrix_entries(sot["boards"], sot["families"], workflows)))
     else:
