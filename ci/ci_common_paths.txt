@@ -51,6 +51,7 @@ crates/fbuild-library-select/**
 # Workspace + toolchain pins. Changing these affects every build.
 Cargo.toml
 Cargo.lock
+pyproject.toml
 rust-toolchain.toml
 
 # Shared build template + drift-gate workflow + renderer.

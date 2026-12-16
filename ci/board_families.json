@@ -686,7 +686,8 @@
       "test_dir": "tests/platform/sparkfun_thingplusmatter",
       "env_name": "thingplusmatter",
       "firmware_ext": "bin",
-      "family": "sam"
+      "family": "sam",
+      "core": true
     },
     {
       "workflow": "build-tinystm.yml",

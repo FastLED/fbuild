@@ -950,6 +950,7 @@ class FractionalWorkflowTests(unittest.TestCase):
                 "verify",
                 "linux",
                 "glibc_floor",
+                "validate_boards",
                 "board_plan",
                 "fbuild_bin",
                 "pr_boards",
@@ -1023,12 +1024,28 @@ class FractionalWorkflowTests(unittest.TestCase):
             janitor["concurrency"],
         )
         self.assertIn("cache janitor", janitor["steps"][-1]["run"])
-        # Path-selected boards run only on the default PR tier.
+        # Path-selected boards run on the default PR tier, and core boards run
+        # on push to main / dispatch for release readiness (FastLED/fbuild#2476).
         plan_if = minimal["jobs"]["board_plan"]["if"]
         self.assertIn("pull_request", plan_if)
+        self.assertIn("github.event_name == 'push'", plan_if)
         self.assertIn("ci-test", plan_if)
         self.assertIn("ci-full", plan_if)
-        self.assertIn("--matrix", minimal["jobs"]["board_plan"]["steps"][-1]["run"])
+        self.assertNotIn("merge_group", plan_if)
+        plan_run = minimal["jobs"]["board_plan"]["steps"][-1]["run"]
+        self.assertIn("--matrix", plan_run)
+        self.assertIn("--core", plan_run)
+        val_boards = minimal["jobs"]["validate_boards"]
+        self.assertEqual("./.github/workflows/validate-boards.yml", val_boards["uses"])
+        self.assertEqual(
+            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            val_boards["if"],
+        )
+        self.assertIn("validate_boards", minimal["jobs"]["ci-summary"]["needs"])
+        validate_wf = self.load("validate-boards.yml")
+        self.assertNotIn("push", validate_wf[True])
+        self.assertIn("pull_request", validate_wf[True])
+        self.assertIn("workflow_call", validate_wf[True])
         self.assertEqual(
             "fbuild-bin-linux-debug",
             minimal["jobs"]["pr_boards"]["with"]["fbuild-artifact"],
