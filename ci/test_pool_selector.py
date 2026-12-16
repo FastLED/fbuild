@@ -94,6 +94,18 @@ DEFERRED: dict[tuple[str, str], str] = {
         "size-parity",
     ): "firmware-SIZE parity: a pool image difference would read as a size regression, not capacity",
     ("hw-ci.yml", "dormant"): "dormant placeholder that exits immediately",
+    (
+        "installers.yml",
+        "resolve",
+    ): "release tag resolution API call, seconds long",
+    (
+        "installers.yml",
+        "linux-install-smoke",
+    ): "install.sh smoke test against published release, seconds long",
+    (
+        "installers.yml",
+        "publish",
+    ): "checksum generation and GitHub release upload, seconds long",
     ("nightly-platforms.yml", "plan"): "scheduler that dispatches runs, not a build",
     ("nightly-platforms.yml", "fbuild_bin"): "scheduler run; next stage",
     (

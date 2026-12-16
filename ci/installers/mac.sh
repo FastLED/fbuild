@@ -1,10 +1,22 @@
 #!/bin/bash
 set -euo pipefail
+arch_label="${ARCH_LABEL:-arm64}"
+lipo_arch="${LIPO_ARCH:-arm64}"
 root="$RUNNER_TEMP/fbuild"
 app="$root/Install fbuild.app"
-dmg="$PWD/fbuild-$TAG-macos-arm64.dmg"
+dmg="$PWD/fbuild-$TAG-macos-$arch_label.dmg"
 keychain="$RUNNER_TEMP/fbuild.keychain-db"
+mount="$RUNNER_TEMP/volume"
 password=$(openssl rand -hex 24)
+cleanup() {
+  if mount | grep -Fq " on $mount "; then
+    hdiutil detach "$mount" || true
+  fi
+  if [[ -f "$keychain" ]]; then
+    security delete-keychain "$keychain" || true
+  fi
+}
+trap cleanup EXIT
 mkdir -p "$root"
 osacompile -o "$app" ci/installers/install.applescript
 cp ci/installers/install.sh "$app/Contents/Resources/"
@@ -19,7 +31,6 @@ plutil -replace CFBundleVersion -string "${TAG#v}" "$info"
 plutil -replace CFBundleShortVersionString -string "${TAG#v}" "$info"
 
 security create-keychain -p "$password" "$keychain"
-trap 'security delete-keychain "$keychain"' EXIT
 security unlock-keychain -p "$password" "$keychain"
 security list-keychains -d user -s "$keychain" login.keychain-db
 printf '%s' "$MACOS_SIGNING_CERT" | base64 -D > "$RUNNER_TEMP/sign.p12"
@@ -29,7 +40,7 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2; exit}')
 test -n "$identity"
 for tool in "$helpers"/fbuild*; do
-  lipo "$tool" -verify_arch arm64
+  lipo "$tool" -verify_arch "$lipo_arch"
   codesign --force --timestamp --options runtime --sign "$identity" "$tool"
 done
 codesign --force --timestamp --options runtime --sign "$identity" "$app"
@@ -45,7 +56,6 @@ jq -e '.status == "Accepted"' submission.json
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"
 spctl --assess --type open --context context:primary-signature --verbose "$dmg"
-mount="$RUNNER_TEMP/volume"
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
 installed="$mount/Install fbuild.app"
 spctl --assess --type execute --verbose "$installed"

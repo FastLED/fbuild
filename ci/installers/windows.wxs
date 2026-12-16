@@ -8,12 +8,12 @@
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
         <Directory Id="INSTALLDIR" Name="fbuild">
-          <Component Id="Cli" Guid="34EC9E73-9A92-4316-9138-700DAD30B183" Win64="yes">
-            <File Id="fbuild" Source="win/fbuild.exe" KeyPath="yes"/>
+          <Component Id="Cli" Guid="$(var.CliGuid)" Win64="yes">
+            <File Id="fbuild" Source="$(var.SourceDir)/fbuild.exe" KeyPath="yes"/>
             <Environment Id="CliPath" Name="PATH" Value="[INSTALLDIR]" Permanent="no" Part="last" Action="set" System="yes"/>
           </Component>
-          <Component Id="Daemon" Guid="7126D5C4-BB6E-4ACE-BBE0-238368D7337C" Win64="yes">
-            <File Id="daemon" Source="win/fbuild-daemon.exe" KeyPath="yes"/>
+          <Component Id="Daemon" Guid="$(var.DaemonGuid)" Win64="yes">
+            <File Id="daemon" Source="$(var.SourceDir)/fbuild-daemon.exe" KeyPath="yes"/>
           </Component>
         </Directory>
       </Directory>
