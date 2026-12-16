@@ -90,7 +90,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "https://github.com/pioarduino/platform-espressif32/releases/download/55.03.35/platform-espressif32.zip",
             "board = esp32-c6-devkitc-1",
             "framework = arduino",
-            "soldr cargo run -p fbuild-cli --bin fbuild -- install",
+            "& $env:FBUILD_CLI install",
             "--check --json",
             "$LASTEXITCODE -ne 0",
             "ConvertFrom-Json",
@@ -103,9 +103,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "$warmTool.install_path -ne $coldTool.install_path",
         ):
             self.assertIn(contract, script)
-        self.assertEqual(
-            2, script.count("soldr cargo run -p fbuild-cli --bin fbuild -- install")
-        )
+        self.assertEqual(2, script.count("& $env:FBUILD_CLI install"))
         self.assertEqual(2, script.count("$LASTEXITCODE -ne 0"))
 
     def test_macos_lipo_places_input_before_variadic_architectures(self):
@@ -151,7 +149,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "platform = espressif32@4.4.0",
             "board = esp32dev",
             "framework = arduino",
-            "soldr cargo run -p fbuild-cli --bin fbuild -- install",
+            "& $env:FBUILD_CLI install",
             "--check --json",
             "$LASTEXITCODE -ne 0",
             "ConvertFrom-Json",
@@ -163,9 +161,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "$warmTool.install_path -ne $coldTool.install_path",
         ):
             self.assertIn(contract, script)
-        self.assertEqual(
-            2, script.count("soldr cargo run -p fbuild-cli --bin fbuild -- install")
-        )
+        self.assertEqual(2, script.count("& $env:FBUILD_CLI install"))
         self.assertNotIn("continue-on-error", script)
         self.assertNotRegex(script, r"(?im)^\s*&?\s*esptool(?:\.py|\.exe)?\s")
 
@@ -386,46 +382,120 @@ class FractionalWorkflowTests(unittest.TestCase):
         )
         self.assertGreaterEqual(len(wrapped), 10)
 
-    def test_ubuntu_follow_up_tests_reuse_the_workspace_graph(self):
-        """A follow-up `--ignored` step must not switch to `-p <crate>`.
-
-        Cargo unifies features across the SELECTED packages, so a `-p <crate>`
-        step after `soldr cargo test --workspace` re-resolves the feature graph
-        and recompiles `serde_core`, `serde_json`, `tempfile`, `icu_*`, `url`,
-        `serialport` and `bincode` for that one package. The follow-up steps in
-        run [REDACTED:NUMERIC_ID] spent 583 s compiling for 8.3 s of test time
-        (98.5% redundant, FastLED/fbuild#2409). One workspace graph, filtered
-        per step by test name, runs exactly the same tests with zero recompiles.
-        """
-        jobs = self.load("check-ubuntu.yml")["jobs"]
+    def _assert_follow_up_tests_reuse_workspace_graph(
+        self, jobs: dict, *, min_follow_ups: int
+    ) -> None:
+        """Assert that any job sweeping `--workspace` keeps all `cargo test` steps on it."""
+        feature_flags = ("--features", "--no-default-features", "--all-features")
         swept_jobs: list[str] = []
         follow_ups: list[str] = []
         for job_id, job in jobs.items():
-            # Per job: `python-facade-tests` has no workspace sweep of its own,
-            # so its single `-p fbuild-python` call is the cheap shape.
-            workspace_seen = False
+            commands: list[tuple[str, str]] = []
             for step in job.get("steps", []):
                 for line in step.get("run", "").splitlines():
                     command = line.strip()
                     if command.startswith(WRAPPER):
                         command = command[len(WRAPPER) :]
-                    if not command.startswith("soldr cargo test"):
-                        continue
-                    subject = f"{job_id} / {step.get('name')}: {command}"
-                    if " -p " in command:
-                        self.assertFalse(workspace_seen, subject)
-                        continue
-                    if command == "soldr cargo test --workspace":
-                        workspace_seen = True
-                        swept_jobs.append(job_id)
-                        continue
-                    self.assertTrue(
-                        command.startswith("soldr cargo test --workspace "), subject
+                    if command.startswith("soldr cargo test"):
+                        commands.append((str(step.get("name", "")), command))
+            if not any(cmd == "soldr cargo test --workspace" for _, cmd in commands):
+                continue
+            swept_jobs.append(job_id)
+            workspace_seen = False
+            for step_name, command in commands:
+                subject = f"{job_id} / {step_name}: {command}"
+                if command == "soldr cargo test --workspace":
+                    workspace_seen = True
+                    continue
+                self.assertTrue(
+                    workspace_seen,
+                    f"targeted test before workspace sweep breaks graph reuse: {subject}",
+                )
+                self.assertNotIn(" -p ", f" {command} ", subject)
+                self.assertNotIn(" --package ", f" {command} ", subject)
+                self.assertTrue(
+                    command.startswith("soldr cargo test --workspace "), subject
+                )
+                cargo_args = command.split(" -- ", 1)[0]
+                for flag in feature_flags:
+                    self.assertNotIn(
+                        flag,
+                        cargo_args,
+                        f"follow-up step changes Cargo feature flags ({flag}): {subject}",
                     )
-                    follow_ups.append(subject)
-        # Deleting the follow-up steps must not satisfy the check above.
+                follow_ups.append(subject)
         self.assertIn("check", swept_jobs, "no `soldr cargo test --workspace` step")
-        self.assertGreaterEqual(len(follow_ups), 8, follow_ups)
+        self.assertGreaterEqual(len(follow_ups), min_follow_ups, follow_ups)
+
+    def test_ubuntu_follow_up_tests_reuse_the_workspace_graph(self):
+        """A follow-up `--ignored` step must not switch to `-p <crate>` or alter features.
+
+        Cargo unifies features across the SELECTED packages, so a `-p <crate>`
+        step after `soldr cargo test --workspace` re-resolves the feature graph
+        and recompiles `serde_core`, `serde_json`, `tempfile`, `icu_*`, `url`,
+        `serialport` and `bincode` for that one package (FastLED/fbuild#2409).
+        """
+        self._assert_follow_up_tests_reuse_workspace_graph(
+            self.load("check-ubuntu.yml")["jobs"], min_follow_ups=8
+        )
+
+    def test_windows_follow_up_tests_and_probes_reuse_workspace_and_single_build(self):
+        """check-windows.yml reuses the workspace graph and builds CLI/daemon once (#2487)."""
+        jobs = self.load("check-windows.yml")["jobs"]
+        self._assert_follow_up_tests_reuse_workspace_graph(jobs, min_follow_ups=5)
+
+        steps = jobs["check"]["steps"]
+        cargo_runs = [
+            step.get("name")
+            for step in steps
+            if "cargo run" in step.get("run", "")
+        ]
+        self.assertEqual([], cargo_runs, f"unexpected cargo run steps: {cargo_runs}")
+
+        build_indices = [
+            i
+            for i, step in enumerate(steps)
+            if "soldr cargo build -p fbuild-cli -p fbuild-daemon --bins"
+            in step.get("run", "")
+        ]
+        self.assertEqual(1, len(build_indices), f"expected 1 bin build step: {build_indices}")
+        build_idx = build_indices[0]
+        for consumer_name in (
+            "Install and recheck legacy ESP32 source tools",
+            "Install and recheck ESP32-C6 source tools",
+            "Windows long-path repair and fallback smoke",
+        ):
+            consumer_idx = next(
+                i for i, step in enumerate(steps) if step.get("name") == consumer_name
+            )
+            self.assertLess(build_idx, consumer_idx, consumer_name)
+            self.assertIn(
+                "$env:FBUILD_CLI",
+                steps[consumer_idx].get("run", ""),
+                consumer_name,
+            )
+
+    def test_workspace_graph_guard_rejects_package_and_feature_drift(self):
+        """Negative fixtures: guard catches `-p <crate>` AND `--workspace` feature-flag drift."""
+        for bad_cmd in (
+            "soldr cargo test -p fbuild-build --test it samd_acceptance:: -- --ignored",
+            "soldr cargo test --workspace --features extra --test it samd_acceptance:: -- --ignored",
+            "soldr cargo test --workspace --no-default-features --test it samd_acceptance:: -- --ignored",
+            "soldr cargo test --workspace --all-features --test it samd_acceptance:: -- --ignored",
+        ):
+            fake_jobs = {
+                "check": {
+                    "steps": [
+                        {"name": "Test", "run": "soldr cargo test --workspace"},
+                        {"name": "Follow-up", "run": bad_cmd},
+                    ]
+                }
+            }
+            with self.subTest(bad_cmd=bad_cmd):
+                with self.assertRaises(AssertionError):
+                    self._assert_follow_up_tests_reuse_workspace_graph(
+                        fake_jobs, min_follow_ups=1
+                    )
 
     def test_local_gate_keeps_required_ubuntu_commands_and_shadow_verification(self):
         minimal = self.load("ci-minimal.yml")["jobs"]
