@@ -251,7 +251,6 @@ jobs:
           save-on-failure: ${{ job.status == 'failure' && steps.tests.outputs.assertion_failure_only == 'true' }}
           cache: true
           build-cache: true
-          target-cache: true
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
           # setup-soldr defaults prebuild-deps-flags to `--release`, so clear
@@ -375,7 +374,6 @@ jobs:
           job-status: ${{ job.status }}
           cache: true
           build-cache: true
-          target-cache: true
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
@@ -465,7 +463,6 @@ jobs:
           save-on-failure: ${{ job.status == 'failure' && steps.tests.outputs.assertion_failure_only == 'true' }}
           cache: true
           build-cache: true
-          target-cache: true
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
           # setup-soldr defaults prebuild-deps-flags to `--release`, so clear

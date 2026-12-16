@@ -29,6 +29,8 @@ permissions:
   contents: read
 
 env:
+  SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+  SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -64,10 +66,11 @@ jobs:
       - name: Setup soldr
         uses: forge-ci/setup-soldr@v0
         with:
+          s3-bucket: forge-ci-cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
           cache-key-suffix: qemu-linux-runtime-qemu_runtime
           cache: true
           build-cache: true
-          target-cache: true
           prebuild-deps: none
           linker: platform-default
 

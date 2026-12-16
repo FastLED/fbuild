@@ -19,6 +19,30 @@ board, and build-graph inputs:
 Do not cache `~/.fbuild/*/daemon/`. It contains runtime-only PID, port, log,
 and status files for a daemon that will not exist in the next CI run.
 
+## The Rust toolchain tier (`setup-soldr`)
+
+fbuild's Rust builds have their own tier, and it does not belong in
+`actions/cache`. Every `forge-ci/setup-soldr` call site in `.github/workflows/`
+passes `s3-bucket: forge-ci-cache` and `s3-endpoint:
+sfo3.digitaloceanspaces.com` (a DigitalOcean Space with a 50 GiB default
+budget, not ref-scoped, so pull requests restore the default branch's warm
+keys) and exports `SOLDR_S3_CACHE_ACCESS_KEY` / `SOLDR_S3_CACHE_SECRET_KEY`
+from workflow secrets.
+
+Both halves are required: `s3-bucket` on its own is inert, because setup-soldr
+keeps the remote tier off when the two env vars are absent (that is the
+graceful fallback on forks, and it is also off on a local bosn/act replay,
+which keeps its node-local cache). `ci/test_setup_soldr_cache_keys.py` fails
+when a call site loses either half.
+
+GitHub Actions' repository cache is capped at ten GiB per repository, and every
+lane that caches Rust artifacts inside it competes for the same budget, so a
+lane that cannot reach the bucket spends the shared quota instead
+(FastLED/fbuild#2408/#2412 measured 9.62 GiB used). Do not set
+`target-cache`: setup-soldr removed its target cache entirely and the input is
+declared only so older workflows do not fail, which is why the same guard also
+fails on a re-introduced `target-cache`.
+
 ## Key composition
 
 For a single board on one pinned runner image, compose keys from:
@@ -152,6 +176,10 @@ outputs points at warm-path behavior instead.
   will not preserve fbuild's project-level warm-build fast path.
 - Letting cache entries grow past GitHub Actions limits can make saves fail. If
   needed, cap fbuild's package cache with `FBUILD_CACHE_BUDGET=8G`.
+
+- A `setup-soldr` step with `s3-bucket` but no `SOLDR_S3_CACHE_*` env is a
+  silent no-op: the remote tier stays off and the run falls back to the
+  10 GiB Actions cache.
 
 ## See also
 

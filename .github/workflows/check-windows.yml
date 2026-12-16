@@ -46,7 +46,6 @@ jobs:
           cache-key-suffix: check-windows-check
           cache: true
           build-cache: true
-          target-cache: true
           prebuild-deps: none
           # Opt out of the implicit `SOLDR_LINKER=fast` injection so cargo /
           # rust-toolchain.toml stays in charge. Silences the routine

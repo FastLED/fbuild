@@ -119,5 +119,104 @@ class SetupSoldrCacheKeyTests(unittest.TestCase):
         self.assertTrue(saves({}))
 
 
+S3_BUCKET = "forge-ci-cache"
+S3_ENDPOINT = "sfo3.digitaloceanspaces.com"
+S3_ENV_KEYS = ("SOLDR_S3_CACHE_ACCESS_KEY", "SOLDR_S3_CACHE_SECRET_KEY")
+
+# setup-soldr call sites that deliberately keep only the runner-local Actions
+# cache. Empty today: the DO Spaces tier is a single 50 GiB bucket shared by
+# every hosted run, and a job that does not export the credentials falls back
+# to actions/cache on its own, so "this lane has no secret" is not a reason to
+# exempt it (see FastLED/fbuild#2412: 9 workflows/5.39 GiB sat inside GHA's
+# 10 GiB cap while the bucket had room).
+REMOTE_TIER_EXEMPT: dict[str, str] = {}
+
+
+def workflow_docs():
+    """(path, parsed document) for every workflow file."""
+    return [
+        (path, yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+        for path in sorted(WORKFLOWS.glob("*.yml"))
+    ]
+
+
+def setup_soldr_sites():
+    """(workflow, job id, document, job, step) per setup-soldr call site."""
+    for path, doc in workflow_docs():
+        for job_id, job in (doc.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                if "/setup-soldr@" not in str(step.get("uses", "")):
+                    continue
+                yield path.name, job_id, doc, job, step
+
+
+def declared_env(doc, job, step):
+    """Merge workflow -> job -> step `env:` the way Actions resolves it."""
+    merged: dict[str, object] = {}
+    for scope in (doc.get("env") or {}, job.get("env") or {}, step.get("env") or {}):
+        merged.update(scope)
+    return merged
+
+
+class SetupSoldrRemoteTierTests(unittest.TestCase):
+    """Every setup-soldr call site uses the shared DO Spaces cache tier.
+
+    RED-proven before the migration: 9 workflows (dylint, template_native_build,
+    acceptance-205, bench-205 x2, benchmark-build-comparison,
+    artifact-serving-bench, esp32s3-size-parity, qemu-linux-runtime,
+    check-macos) called setup-soldr with no `s3-bucket`, so every hosted run
+    stored its Rust cache inside GitHub Actions' 10 GiB cap instead of the
+    50 GiB bucket (FastLED/fbuild#2408/#2412).
+    """
+
+    def test_every_call_site_uses_the_shared_spaces_bucket(self):
+        offenders = []
+        for wf, job_id, doc, job, step in setup_soldr_sites():
+            if f"{wf}:{job_id}" in REMOTE_TIER_EXEMPT:
+                continue
+            with_ = step.get("with") or {}
+            bucket = str(with_.get("s3-bucket", "")).strip()
+            endpoint = str(with_.get("s3-endpoint", "")).strip()
+            if bucket != S3_BUCKET or endpoint != S3_ENDPOINT:
+                offenders.append(
+                    f"{wf}:{job_id} (s3-bucket={bucket!r}, s3-endpoint={endpoint!r})"
+                )
+        self.assertEqual(
+            [],
+            offenders,
+            "setup-soldr call sites must use the shared 50 GiB Spaces bucket",
+        )
+
+    def test_bucket_call_sites_export_the_credentials(self):
+        """`s3-bucket` alone is inert: setup-soldr stays off without the keys."""
+        offenders = []
+        for wf, job_id, doc, job, step in setup_soldr_sites():
+            with_ = step.get("with") or {}
+            if str(with_.get("s3-bucket", "")).strip() != S3_BUCKET:
+                continue
+            env = declared_env(doc, job, step)
+            missing = [key for key in S3_ENV_KEYS if not str(env.get(key, "")).strip()]
+            if missing:
+                offenders.append(f"{wf}:{job_id} (missing {', '.join(missing)})")
+        self.assertEqual(
+            [],
+            offenders,
+            "an s3-bucket call site needs the SOLDR_S3_CACHE_* secrets in its env",
+        )
+
+    def test_deprecated_target_cache_input_is_gone(self):
+        """`target-cache` is DEPRECATED AND INERT in setup-soldr v0."""
+        offenders = [
+            f"{wf}:{job_id}"
+            for wf, job_id, _, _, step in setup_soldr_sites()
+            if "target-cache" in (step.get("with") or {})
+        ]
+        self.assertEqual(
+            [],
+            offenders,
+            "setup-soldr removed its target cache; `target-cache` sets nothing",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,8 @@ permissions:
   contents: read
 
 env:
+  SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+  SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
   CARGO_TERM_COLOR: always
   SOLDR_TARGET_BLOCK_FREE_GB: '2'
 
@@ -59,10 +61,11 @@ jobs:
       - name: Setup soldr
         uses: forge-ci/setup-soldr@v0
         with:
+          s3-bucket: forge-ci-cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
           cache-key-suffix: artifact-serving-bench
           cache: true
           build-cache: true
-          target-cache: true
           prebuild-deps: none
           linker: platform-default
           cache-payload-warn-bytes: 2GiB
