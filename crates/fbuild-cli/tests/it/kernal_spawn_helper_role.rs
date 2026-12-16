@@ -9,6 +9,9 @@ use std::process::Command;
 
 #[test]
 fn fbuild_image_claims_the_kernal_spawn_helper_role_before_clap() {
+    if !fbuild_core::platform::process::embedded_compiler_spawn_helper_supported() {
+        return;
+    }
     // allow-direct-spawn: test driver invoking the fbuild CLI binary under test.
     let output = Command::new(env!("CARGO_BIN_EXE_fbuild"))
         .arg("--version")
