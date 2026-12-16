@@ -14,6 +14,7 @@ installed directories to be evicted before expensive-to-fetch archive blobs.
 - `gc.rs` - Eviction loop, lease reaping, lock handling
 - `reclaim.rs` - On-demand, budgeted eviction in a fixed order (FastLED/fbuild#1750 item 3)
 - `lease.rs` - RAII `Lease` guard that pins entries during builds
+- `concurrency_tests.rs` - Shared-root tests: concurrent writers, in-flight installs
 
 ## On-demand reclaim vs. background GC
 
@@ -32,3 +33,14 @@ pinned entry is invisible to both) but not the policy:
 The zccache object cache is not evicted by `reclaim`: its LRU budget lives
 inside the embedded zccache service in `fbuild-daemon`, and there is no
 cross-process trim API. A short run says so instead of pretending.
+
+## Sharing one root between slots (FastLED/fbuild#2410)
+
+CI runners expose one `/opt/forge-cache` mount to several concurrent board jobs,
+so more than one process can point `FBUILD_CACHE_DIR` at the same root. The
+index serializes writers (`busy_timeout` 30 s, WAL) instead of reporting
+`SQLITE_BUSY`, and `reconcile()` leaves alone anything that could be a sibling
+slot's work in progress: a path whose `.install.lock` is held by a live owner,
+or one whose modification time is inside the grace window
+(`FBUILD_CACHE_ORPHAN_GRACE_SECS`, default 600; `0` judges lock state only).
+The window defers a collection, never disables it.

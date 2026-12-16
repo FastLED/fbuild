@@ -54,6 +54,12 @@ use migrations::MIGRATIONS;
 /// working.
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 
+/// How long a writer waits for a sibling connection's lock before reporting
+/// `SQLITE_BUSY` (FastLED/fbuild#2410). SQLite's default busy handler is 0 ms,
+/// so every write race on a shared cache root fails the loser immediately; 30 s
+/// comfortably covers a peer's single upsert while still bounding a wedged one.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A row in the `entries` table.
 #[derive(Debug, Clone)]
 pub struct CacheEntry {
@@ -137,6 +143,11 @@ impl CacheIndex {
         let db_path = paths::index_path(cache_root);
         let conn = Connection::open(&db_path)?;
 
+        // Serialize concurrent writers instead of failing them: several CI
+        // slots can share one cache root on a pooled runner (FastLED/fbuild#2410),
+        // and SQLite's default busy handler is 0 ms, which reports SQLITE_BUSY
+        // to the loser of any write race.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         // WAL mode for crash safety and concurrent access
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
