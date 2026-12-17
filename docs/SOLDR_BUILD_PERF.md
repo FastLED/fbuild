@@ -86,3 +86,40 @@ Three rules that are easy to undo and expensive to rediscover:
    `ci/check_glibc_floor.py --floor 2.17` reports the same bound and the same
    offending symbols for both (`GLIBC_2.39: pidfd_getpid, pidfd_spawnp` when
    linked against a modern host glibc; the CI lane links a 2.17 sysroot).
+
+## Test runner: `cargo nextest` in the `linux / Check` sweep (FastLED/fbuild#2411)
+
+`check-ubuntu.yml:check` runs its workspace sweep through `cargo nextest run
+--workspace` instead of `cargo test --workspace`. nextest builds the binaries
+with the same `cargo test --no-run`, so feature unification is unchanged, and
+then runs **one process per test**. Cargo's libtest harness shares one process
+per binary, which is why a `std::env::set_var` in one test could leak into a
+sibling; nextest removes that class outright. `.config/nextest.toml` therefore
+carries no serial test group — the one seam that would need one is a *fixed*
+port or shared absolute path, and every `TcpListener::bind` in the workspace
+binds `:0` (ephemeral).
+
+Measured on this host (warm build, `--exclude fbuild-python`):
+
+| Runner | Tests | Ignored/skipped | Wall clock |
+|---|---:|---:|---:|
+| `cargo test --workspace` | 5589 (5577 libtest/integration + 12 doctests) | 130 (126 + 4) | 57.6 s |
+| `cargo nextest run --workspace` | 5577 | 126 | 26.4 s |
+| `cargo test --workspace --doc` (its own step) | 12 | 4 | 20.4 s |
+
+The two sets are identical: 5589 - 12 doctests = 5577, and 130 - 4 = 126. Three
+wiring rules that are easy to undo:
+
+1. **nextest does not run doctests.** The doc-example half of the sweep keeps
+   its own `soldr cargo test --workspace --doc` step; dropping it would silently
+   delete 12 real gates.
+2. **`ci/test_cache_status.py` accepts both runners.** It injects
+   `--cargo-message-format=json` for nextest (Cargo's JSON build events are the
+   same evidence libtest gave it), reads `FAIL [` / `Summary [… N failed]` /
+   `error: test run failed`, and accepts nextest's exit code **100** alongside
+   cargo's 101 (`nextest_metadata::NextestExitCode`).
+3. **Leave `NEXTEST_TEST_THREADS` (and `CARGO_BUILD_JOBS` / `SOLDR_JOBS`)
+   unset.** soldr *measures* the admission from CPU and memory headroom
+   (`soldr ci-test --explain-plan` prints the resolved value; 12 on a 128-CPU
+   host) and setup-soldr's `ci-tests: true` contract deliberately pins 1. A
+   literal `-j` in the workflow defeats the measurement.

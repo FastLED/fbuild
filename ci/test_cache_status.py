@@ -1,4 +1,4 @@
-"""Stream Cargo tests, identify completed assertion failures, and name daemon deaths.
+"""Stream Cargo (libtest or nextest) tests, identify assertion failures, and name daemon deaths.
 
 The assertions decide cache saves. The daemon classification exists because the
 Dell forge pool's *shared* soldr daemon kills cold compiles mid-flight
@@ -23,6 +23,16 @@ from pathlib import Path
 JsonValue = str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
 
 RELAY_RESET = "soldr#3377"
+# cargo-nextest 0.9.x exit codes (nextest_metadata::NextestExitCode): 100 is
+# "one or more tests failed", 101 is "building tests produced an error". Cargo's
+# own `cargo test` uses 101 for both, so the accepted set is runner dependent.
+NEXTEST_TEST_RUN_FAILED = 100
+TEST_FAILURE_EXIT_CODES = frozenset({101, NEXTEST_TEST_RUN_FAILED})
+# nextest's human reporter: `        FAIL [   0.123s] <binary-id> <test>`.
+NEXTEST_FAIL = re.compile(r"^FAIL\s+\[")
+# `     Summary [   0.021s] 14 tests run: 14 passed, 1 failed, 0 skipped`
+NEXTEST_SUMMARY = re.compile(r"^Summary\s+\[[^\]]*\]\s+\d+ tests run: .*?(\d+) failed")
+NEXTEST_RUN_FAILED = "error: test run failed"
 LOST_DAEMON = "lost the connection to the soldr daemon"
 ROUTE = re.compile(r"route (soldr-daemon-[0-9A-Za-z]+)")
 
@@ -53,6 +63,13 @@ def forwarded_body(message: str) -> str:
     """
 
     return FORWARDED_PREFIX.sub("", message)
+
+
+def nextest_summary_reports_a_failure(clean: str) -> bool:
+    """True when nextest's own summary line counts at least one failed test."""
+
+    match = NEXTEST_SUMMARY.match(clean)
+    return match is not None and int(match.group(1)) > 0
 
 
 def _append(seen: tuple[str, ...], message: str) -> tuple[str, ...]:
@@ -97,22 +114,31 @@ class TestEvidence:
                 message = record.get("message")
                 if isinstance(message, dict) and message.get("level") == "error":
                     failed = True
+        tests_failed = (
+            self.tests_failed
+            or clean.startswith("test result: FAILED.")
+            or NEXTEST_FAIL.match(clean) is not None
+            or clean == NEXTEST_RUN_FAILED
+            or nextest_summary_reports_a_failure(clean)
+        )
         return TestEvidence(
             finished,
             build_failed,
             failed,
-            self.tests_failed or clean.startswith("test result: FAILED."),
+            tests_failed,
             clean if clean.startswith("error:") else self.last_error,
         )
 
     def assertion_failure_only(self, returncode: int) -> bool:
         return (
-            returncode == 101
+            returncode in TEST_FAILURE_EXIT_CODES
             and self.build_finished
             and not self.build_failed
             and not self.compiler_failed
             and self.tests_failed
-            and re.fullmatch(r"error: (?:test|doctest) failed(?:,.*)?", self.last_error)
+            and re.fullmatch(
+                r"error: (?:test|doctest|test run) failed(?:,.*)?", self.last_error
+            )
             is not None
         )
 
@@ -296,10 +322,19 @@ def main() -> int:
     argv = sys.argv[1:]
     if argv[:1] == ["--"]:
         argv = argv[1:]
-    if argv[:3] != ["soldr", "cargo", "test"]:
-        raise SystemExit("expected soldr cargo test command")
+    # Both runners stay wrapped: the targeted `--ignored` steps and the sweep
+    # compile in the same job, and a raw runner is the #2178/#2197 defect where
+    # the armed daemon-death retry was never consumed. nextest forwards Cargo's
+    # JSON build events through its own `--cargo-message-format`, which keeps
+    # the build-finished / compiler-message evidence identical.
+    if argv[:3] == ["soldr", "cargo", "test"]:
+        build_evidence_flag = "--message-format=json"
+    elif argv[:3] == ["soldr", "cargo", "nextest"]:
+        build_evidence_flag = "--cargo-message-format=json"
+    else:
+        raise SystemExit("expected a soldr cargo test or soldr cargo nextest command")
     boundary = argv.index("--") if "--" in argv else len(argv)
-    argv.insert(boundary, "--message-format=json")
+    argv.insert(boundary, build_evidence_flag)
     enabled = retry_requested()
     budget = retry_budget_seconds()
     started = time.monotonic()

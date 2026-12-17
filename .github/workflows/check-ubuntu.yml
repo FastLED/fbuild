@@ -292,11 +292,23 @@ jobs:
           # APE tests need owner-controlled temp directories. Bosn's runner
           # starts with umask 0000, while hosted Ubuntu defaults to 0022.
           umask 022
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace
-      # Every `soldr cargo test` in this job goes through
+          # cargo-nextest runs every test in its own process (FastLED/fbuild#2411).
+          # soldr MEASURES the test admission from CPU + memory headroom and a
+          # fixed value defeats it, so clear the three knobs an inherited job
+          # environment could pin (`soldr ci-test --explain-plan` prints the
+          # resolved NEXTEST_TEST_THREADS it would use).
+          unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo nextest run --workspace
+      # `cargo test` runs doc examples and nextest does not, so the doctest half
+      # of the old sweep keeps its own step instead of being dropped with the
+      # runner swap (measured: 12 doctests + 5577 libtest/integration tests).
+      - name: Test doc examples
+        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --doc
+      # Every `soldr cargo test` / `soldr cargo nextest` in this job goes through
       # ci/test_cache_status.py: the targeted `--ignored` steps below compile too,
       # and both #2197 merge-queue deaths landed inside one of them while
-      # FBUILD_CI_DAEMON_DEATH_RETRY=1 sat armed and unused (#2178).
+      # FBUILD_CI_DAEMON_DEATH_RETRY=1 sat armed and unused (#2178). The wrapper
+      # accepts both runners and injects the matching Cargo build-evidence flag.
       #
       # Every follow-up step below selects the workspace, never `-p <crate>`:
       # switching from `--workspace` to a single package changes Cargo's

@@ -1,0 +1,31 @@
+# cargo-nextest configuration (FastLED/fbuild#2411).
+#
+# `cargo nextest run` replaces `cargo test`'s in-process libtest harness with one
+# process per test, so a process-global `std::env::set_var` cannot leak between
+# tests the way it can under libtest's shared thread pool. That is the reason no
+# serial test group is configured below: the remaining seam that WOULD need one
+# is a test binding a FIXED port or a shared absolute path, and every
+# `TcpListener::bind` in the workspace binds `:0` (ephemeral):
+#
+#   grep -rn 'TcpListener::bind' --include='*.rs' crates | grep -c ':0'
+#
+# Add a `[[profile.default.overrides]]` / `[test-groups]` entry here (never a
+# `sleep`) if a fixed-port or shared-path test is ever introduced.
+
+[profile.default]
+# `cargo test` has no fail-fast, so the runner swap must not change how much of
+# a red lane is reported: keep running every test and summarise all failures.
+fail-fast = false
+retries = 0
+# A test hung past this budget is a defect, not a slow host: terminate it and
+# report, instead of silently consuming the job's wall-clock cap. The default
+# 60 s "SLOW" marker is too tight for the archive/link fixtures, and the
+# library-archive steps already allow 300 s per subprocess.
+slow-timeout = { period = "300s", terminate-after = 2 }
+
+[profile.ci]
+# Same policy as `default`; named so a lane can experiment without editing the
+# default profile.
+fail-fast = false
+retries = 0
+slow-timeout = { period = "300s", terminate-after = 2 }
