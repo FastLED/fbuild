@@ -43,6 +43,7 @@ jobs:
           cache: true
           toolchain: 1.95.0
           prebuild-deps: none
+          job-status: ${{ job.status }}
       - name: Check deterministic inventory
         run: uv run --no-project python ci/platform_boundary_research.py --check --host-label ${{ matrix.host }}
       - name: Run research scanner tests

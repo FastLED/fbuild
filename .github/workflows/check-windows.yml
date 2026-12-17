@@ -57,6 +57,7 @@ jobs:
           # the steady-state size so the action only flags genuinely
           # runaway caches. Hard cap stays at the action default (6 GiB).
           cache-payload-warn-bytes: 2GiB
+          job-status: ${{ job.status }}
 
       - name: Verify soldr
         shell: bash

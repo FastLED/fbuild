@@ -113,6 +113,7 @@ jobs:
           s3-endpoint: sfo3.digitaloceanspaces.com
           cache: true
           save-cache: true
+          job-status: ${{ job.status }}
           cargo-registry-cache: true
           dylint: true
           dylint-cache: true

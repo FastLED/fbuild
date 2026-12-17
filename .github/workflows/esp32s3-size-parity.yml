@@ -47,6 +47,7 @@ jobs:
           prebuild-deps: none
           linker: platform-default
           cache-payload-warn-bytes: 2GiB
+          job-status: ${{ job.status }}
 
       # pioarduino's platform refuses Python 3.14+ ("Python version must be
       # between 3.10 and 3.13"), so pin the interpreter PlatformIO runs on.

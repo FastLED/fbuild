@@ -378,6 +378,9 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         "          cache-payload-warn-bytes: 2GiB\n"
         "          cache-key-suffix: fbuild-rust-debug\n"
         "          save-cache: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}\n"
+        # setup-soldr's post step re-evaluates `with:`, so this is the only
+        # way it can learn the job ended red: never publish a failed build.
+        "          job-status: ${{ job.status }}\n"
         "      - run: |\n"
         "          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update\n"
         "          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y libudev-dev pkg-config\n"

@@ -218,5 +218,69 @@ class SetupSoldrRemoteTierTests(unittest.TestCase):
         )
 
 
+JOB_STATUS_INPUT = "job-status"
+# Actions accepts the expression with or without its inner space; both mean
+# the same thing, and a test must not fail on a formatting preference.
+JOB_STATUS_EXPRESSIONS = {"${{ job.status }}", "${{job.status}}"}
+
+
+def states_job_status(with_):
+    """True when the call site publishes the job's final status to setup-soldr."""
+    return str(with_.get(JOB_STATUS_INPUT, "")).strip() in JOB_STATUS_EXPRESSIONS
+
+
+def saving_sites():
+    """(workflow, job, document, job, step) for every step that may save."""
+    return [site for site in setup_soldr_sites() if saves((site[4].get("with") or {}))]
+
+
+class SetupSoldrJobStatusTests(unittest.TestCase):
+    """A call site that can save must publish the job's final status.
+
+    setup-soldr decides at its POST step whether to publish build outputs, and
+    the post step re-evaluates the calling step's ``with:`` inputs. An
+    action-level default cannot read the ``job`` context, so the workflow
+    itself has to pass ``job-status: ${{ job.status }}``. Without it every job
+    that reaches the post step saves -- including a job that just FAILED or was
+    CANCELLED, whose half-built entry the next green run then restores
+    (FastLED/fbuild#2412).
+
+    RED-proven before the migration: 18 of the 21 saving call sites omitted it.
+    """
+
+    def test_every_saving_call_site_states_the_job_status(self):
+        offenders = [
+            f"{wf}:{job_id}"
+            for wf, job_id, _, _, step in saving_sites()
+            if not states_job_status(step.get("with") or {})
+        ]
+        self.assertEqual(
+            [],
+            offenders,
+            "a setup-soldr step that can save must pass "
+            "`job-status: ${{ job.status }}`",
+        )
+
+    def test_declared_job_status_is_the_job_expression(self):
+        """A literal (`always()`, `success`) would publish a failed job too."""
+        offenders = []
+        for wf, job_id, _, _, step in setup_soldr_sites():
+            with_ = step.get("with") or {}
+            if JOB_STATUS_INPUT in with_ and not states_job_status(with_):
+                offenders.append(f"{wf}:{job_id} ({with_[JOB_STATUS_INPUT]!r})")
+        self.assertEqual(
+            [],
+            offenders,
+            "job-status must read the workflow's own `job.status` context",
+        )
+
+    def test_the_predicate_reads_the_expression_not_the_presence(self):
+        self.assertTrue(states_job_status({"job-status": "${{ job.status }}"}))
+        self.assertTrue(states_job_status({"job-status": "${{job.status}}"}))
+        self.assertFalse(states_job_status({"job-status": "always()"}))
+        self.assertFalse(states_job_status({"job-status": "failure"}))
+        self.assertFalse(states_job_status({}))
+
+
 if __name__ == "__main__":
     unittest.main()

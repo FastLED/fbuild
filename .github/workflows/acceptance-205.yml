@@ -215,6 +215,7 @@ jobs:
           # the 512 MiB action default (issue #400). Raise the soft warn
           # threshold; hard cap stays at the action default (6 GiB).
           cache-payload-warn-bytes: 2GiB
+          job-status: ${{ job.status }}
 
       - name: Run ${{ matrix.gate }} acceptance gate
         run: |

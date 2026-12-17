@@ -162,6 +162,7 @@ jobs:
           # threshold; hard cap stays at the action default (6 GiB).
           cache-payload-warn-bytes: 2GiB
           cache-key-suffix: native-${{ inputs.target }}
+          job-status: ${{ job.status }}
 
       - uses: actions/setup-python@v6
         with:
