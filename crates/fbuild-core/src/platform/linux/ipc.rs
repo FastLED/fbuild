@@ -53,7 +53,9 @@ pub(crate) fn bind_tcp_listener(
     socket
         .set_nonblocking(true)
         .map_err(|source| TcpListenerError::setup("set TCP listener nonblocking", source))?;
-    socket.bind(&address.into()).map_err(TcpListenerError::Bind)?;
+    socket
+        .bind(&address.into())
+        .map_err(TcpListenerError::Bind)?;
     socket
         .listen(128)
         .map_err(|source| TcpListenerError::setup("listen on TCP endpoint", source))?;
@@ -88,23 +90,26 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
         client
-            .bind(&"127.0.0.2:0".parse::<std::net::SocketAddr>().unwrap().into())
+            .bind(
+                &"127.0.0.2:0"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
+            )
             .unwrap();
         client
             .connect(&server.local_addr().unwrap().into())
             .unwrap();
         let port = client.local_addr().unwrap().as_socket().unwrap().port();
 
-        let wildcard = crate::platform::ipc::bind_tcp_listener(
-            format!("0.0.0.0:{port}").parse().unwrap(),
-        );
+        let wildcard =
+            crate::platform::ipc::bind_tcp_listener(format!("0.0.0.0:{port}").parse().unwrap());
         assert!(
             wildcard.is_err(),
             "wildcard bind on {port} unexpectedly succeeded"
         );
-        let loopback = crate::platform::ipc::bind_tcp_listener(
-            format!("127.0.0.1:{port}").parse().unwrap(),
-        );
+        let loopback =
+            crate::platform::ipc::bind_tcp_listener(format!("127.0.0.1:{port}").parse().unwrap());
         assert!(loopback.is_ok(), "loopback bind on {port}: {loopback:?}");
     }
 }

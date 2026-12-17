@@ -132,7 +132,10 @@ mod tests {
     fn macos_unrelated_returns_none() {
         // /dev/cu.Bluetooth-Incoming-Port shouldn't be classified as
         // either CDC or bridge — it's not USB.
-        assert_eq!(classify_macos_devnode("/dev/cu.Bluetooth-Incoming-Port"), None);
+        assert_eq!(
+            classify_macos_devnode("/dev/cu.Bluetooth-Incoming-Port"),
+            None
+        );
         // Stray random name returns None too.
         assert_eq!(classify_macos_devnode("/dev/cu.random-thing"), None);
     }

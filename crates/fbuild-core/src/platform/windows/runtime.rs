@@ -101,12 +101,7 @@ fn find_libiconv_path() -> Option<NormalizedPath> {
     for var in ["ProgramW6432", "ProgramFiles"] {
         if let Some(root) = std::env::var_os(var) {
             let root = NormalizedPath::from(std::path::Path::new(&root));
-            candidates.push(
-                root.join("Git")
-                    .join("mingw64")
-                    .join("bin")
-                    .join(ICONV_DLL),
-            );
+            candidates.push(root.join("Git").join("mingw64").join("bin").join(ICONV_DLL));
             candidates.push(
                 root.join("Git")
                     .join("mingw64")

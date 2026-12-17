@@ -42,7 +42,7 @@ use windows_sys::core::GUID;
 use crate::platform::device::{
     UsbPnpDevice, UsbProblemDevice, UsbResetInterface, is_picotool_reset_compatible_id,
 };
-use crate::usb::{UsbRecoveryHealth, UNCLASSED_DEVICE_CLASS};
+use crate::usb::{UNCLASSED_DEVICE_CLASS, UsbRecoveryHealth};
 
 use super::device::{ancestor_ids, as_utf16, location_paths_from_info, parse_usb_port_info};
 
@@ -273,10 +273,8 @@ pub(crate) fn inspect_usb_pnp_device(
     let device_class = device_class(devinst)?;
     let health = device_health(devinst);
     let location_paths = device_location_paths(devinst);
-    let (vid, pid, serial) =
-        parse_usb_identity(&actual_instance_id, parent_instance_id.as_deref()).ok_or_else(
-            || "device does not expose a canonical USB VID/PID identity".to_string(),
-        )?;
+    let (vid, pid, serial) = parse_usb_identity(&actual_instance_id, parent_instance_id.as_deref())
+        .ok_or_else(|| "device does not expose a canonical USB VID/PID identity".to_string())?;
 
     Ok(UsbPnpDevice {
         instance_id: actual_instance_id,
@@ -481,11 +479,7 @@ fn device_instance_id_from_info(hdi: HDEVINFO, info: &SP_DEVINFO_DATA) -> Option
     Some(String::from_utf16_lossy(&buffer[..length]))
 }
 
-fn property_from_info(
-    hdi: HDEVINFO,
-    info: &SP_DEVINFO_DATA,
-    property_id: u32,
-) -> Option<String> {
+fn property_from_info(hdi: HDEVINFO, info: &SP_DEVINFO_DATA, property_id: u32) -> Option<String> {
     let mut value_type = 0u32;
     let mut buffer = [0u16; MAX_PATH as usize];
     let ok = unsafe {
@@ -577,9 +571,8 @@ fn device_id(devinst: u32) -> Result<String, String> {
     let mut buffer = [0u16; MAX_DEVICE_ID_LEN as usize];
     // SAFETY: `buffer` is writable local UTF-16 storage sized according to
     // the Config Manager API's documented maximum device ID length.
-    let result = unsafe {
-        CM_Get_Device_IDW(devinst, buffer.as_mut_ptr(), (buffer.len() - 1) as u32, 0)
-    };
+    let result =
+        unsafe { CM_Get_Device_IDW(devinst, buffer.as_mut_ptr(), (buffer.len() - 1) as u32, 0) };
     if result != CR_SUCCESS {
         return Err(format!("CM_Get_Device_IDW failed ({result})"));
     }

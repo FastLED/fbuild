@@ -1,4 +1,4 @@
-msrv = "1.95.0"
+msrv = "1.98.1"
 
 # Types that must never be held across an `.await` point
 # (enforced by clippy::await_holding_invalid_type, see Cargo.toml).

@@ -17,9 +17,7 @@ pub(crate) fn present_usb_reset_interfaces() -> Vec<UsbResetInterface> {
     Vec::new()
 }
 
-pub(crate) fn reset_usb_interface_to_bootsel(
-    _interface: &UsbResetInterface,
-) -> io::Result<()> {
+pub(crate) fn reset_usb_interface_to_bootsel(_interface: &UsbResetInterface) -> io::Result<()> {
     Err(io::Error::other(
         "Pico WinUSB reset interface is a Windows-only recovery surface",
     ))

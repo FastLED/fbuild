@@ -197,15 +197,17 @@ fn start() -> std::io::Result<Arc<Helper>> {
             }
             Err(error) => reply.fill(Err(error)),
         })?;
-    started.take_timeout(HELPER_START_TIMEOUT).unwrap_or_else(|| {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "spawn helper did not become ready within {}s (FastLED/fbuild#2422)",
-                HELPER_START_TIMEOUT.as_secs()
-            ),
-        ))
-    })
+    started
+        .take_timeout(HELPER_START_TIMEOUT)
+        .unwrap_or_else(|| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "spawn helper did not become ready within {}s (FastLED/fbuild#2422)",
+                    HELPER_START_TIMEOUT.as_secs()
+                ),
+            ))
+        })
 }
 
 fn launch() -> std::io::Result<(Arc<Helper>, std::process::Child)> {

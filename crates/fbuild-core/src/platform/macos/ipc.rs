@@ -59,7 +59,9 @@ pub(crate) fn bind_tcp_listener(
     socket
         .set_nonblocking(true)
         .map_err(|source| TcpListenerError::setup("set TCP listener nonblocking", source))?;
-    socket.bind(&address.into()).map_err(TcpListenerError::Bind)?;
+    socket
+        .bind(&address.into())
+        .map_err(TcpListenerError::Bind)?;
     socket
         .listen(128)
         .map_err(|source| TcpListenerError::setup("listen on TCP endpoint", source))?;

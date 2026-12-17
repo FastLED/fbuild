@@ -230,7 +230,7 @@ pub(super) fn substitute_vars(
     let max_depth = 10;
     let mut result = config.clone();
 
-    for (_key, value) in result.iter_mut() {
+    for value in result.values_mut() {
         let mut current = value.clone();
         for _ in 0..max_depth {
             let next = re
