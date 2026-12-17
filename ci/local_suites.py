@@ -62,6 +62,7 @@ DRIFT_UNITTEST_MODULES: tuple[str, ...] = (
     "ci.test_sync_artifact_backend",
     "ci.test_publish_esp_slices",
     "ci.test_installers",
+    "ci.test_prune_actions_caches",
 )
 
 # Modules the local gate additionally runs. Their subject is the local proof
