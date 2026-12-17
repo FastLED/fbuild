@@ -465,9 +465,7 @@ class FractionalWorkflowTests(unittest.TestCase):
 
         steps = jobs["check"]["steps"]
         cargo_runs = [
-            step.get("name")
-            for step in steps
-            if "cargo run" in step.get("run", "")
+            step.get("name") for step in steps if "cargo run" in step.get("run", "")
         ]
         self.assertEqual([], cargo_runs, f"unexpected cargo run steps: {cargo_runs}")
 
@@ -477,7 +475,9 @@ class FractionalWorkflowTests(unittest.TestCase):
             if "soldr cargo build -p fbuild-cli -p fbuild-daemon --bins"
             in step.get("run", "")
         ]
-        self.assertEqual(1, len(build_indices), f"expected 1 bin build step: {build_indices}")
+        self.assertEqual(
+            1, len(build_indices), f"expected 1 bin build step: {build_indices}"
+        )
         build_idx = build_indices[0]
         for consumer_name in (
             "Install and recheck legacy ESP32 source tools",
