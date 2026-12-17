@@ -245,7 +245,7 @@ impl BuildOrchestrator for AvrOrchestrator {
         // Use the resolved core_dir/variant_dir directly — board.get_include_paths()
         // uses the raw board core name which may differ from the actual directory
         // (e.g. MiniCore's core dir is "MCUdude_corefiles", not "MiniCore").
-        let mut include_dirs = vec![core_dir.clone(), variant_dir.clone()];
+        let mut include_dirs = avr_core_include_dirs(&core_dir, &variant_dir);
         include_dirs.push(ctx.src_dir.clone());
         pipeline::discover_project_includes(&params.project_dir, &mut include_dirs)?;
         // Toolchain sysroot includes (avr/io.h, etc.)
@@ -432,6 +432,30 @@ impl BuildOrchestrator for AvrOrchestrator {
 
         Ok(build_result)
     }
+}
+
+/// Build the base core/variant include directory list for an AVR or megaAVR
+/// build.
+///
+/// ArduinoCore-API-based megaAVR cores (`ArduinoCore-megaavr`, `megaTinyCore`,
+/// `MegaCoreX`, `DxCore`) ship legacy compatibility wrappers (`Print.h`,
+/// `Stream.h`, `HardwareSerial.h`, `Client.h`, `Server.h`, `Udp.h`,
+/// `WString.h`) in `<core_dir>/api/deprecated` and pass
+/// `-I{build.core.path}/api/deprecated` in their `platform.txt` recipes.
+/// Including `api/deprecated` when present lets bundled framework libraries
+/// such as `SD` and `SoftwareSerial` resolve `<Print.h>` and `<Stream.h>`
+/// without putting `api/String.h` on the include path (which collides with
+/// `<string.h>` on case-insensitive filesystems) or `api/deprecated-avr-comp`
+/// (which would shadow real avr-libc `<avr/*.h>` headers).
+/// See FastLED/fbuild#2497.
+fn avr_core_include_dirs(core_dir: &Path, variant_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![core_dir.to_path_buf()];
+    let deprecated_api = core_dir.join("api").join("deprecated");
+    if deprecated_api.is_dir() {
+        dirs.push(deprecated_api);
+    }
+    dirs.push(variant_dir.to_path_buf());
+    dirs
 }
 
 /// Create an AVR orchestrator (convenience for get_orchestrator dispatch).
@@ -786,5 +810,43 @@ mod tests {
             core
         };
         assert_eq!(lookup_avr, "arduino");
+    }
+
+    #[test]
+    fn avr_core_include_dirs_includes_api_deprecated_when_present() {
+        // FastLED/fbuild#2497: megaAVR cores (megaTinyCore, ArduinoCore-megaavr)
+        // ship Print.h / Stream.h compatibility shims under cores/<core>/api/deprecated.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let core_dir = tmp.path().join("cores").join("megatinycore");
+        let api_dir = core_dir.join("api");
+        let deprecated_dir = api_dir.join("deprecated");
+        let avr_comp_dir = api_dir.join("deprecated-avr-comp");
+        let variant_dir = tmp.path().join("variants").join("txy6");
+        std::fs::create_dir_all(&deprecated_dir).unwrap();
+        std::fs::create_dir_all(&avr_comp_dir).unwrap();
+        std::fs::create_dir_all(&variant_dir).unwrap();
+
+        let dirs = avr_core_include_dirs(&core_dir, &variant_dir);
+        assert_eq!(dirs, vec![core_dir, deprecated_dir, variant_dir]);
+        assert!(
+            !dirs.contains(&api_dir),
+            "api/ must not be added directly (String.h collides with <string.h> on case-insensitive hosts)"
+        );
+        assert!(
+            !dirs.contains(&avr_comp_dir),
+            "api/deprecated-avr-comp must not be added on AVR (shadows avr-libc <avr/*.h>)"
+        );
+    }
+
+    #[test]
+    fn avr_core_include_dirs_omits_api_deprecated_for_classic_avr() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let core_dir = tmp.path().join("cores").join("arduino");
+        let variant_dir = tmp.path().join("variants").join("standard");
+        std::fs::create_dir_all(&core_dir).unwrap();
+        std::fs::create_dir_all(&variant_dir).unwrap();
+
+        let dirs = avr_core_include_dirs(&core_dir, &variant_dir);
+        assert_eq!(dirs, vec![core_dir, variant_dir]);
     }
 }
