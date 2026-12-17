@@ -47,7 +47,9 @@ def _make_fake_release(
     staging = root / "_staging"
     staging.mkdir(parents=True, exist_ok=True)
     fake_cli = staging / "fbuild"
-    fake_cli.write_text(f"#!/bin/sh\necho 'fbuild {tag.lstrip('v')}'\n", encoding="utf-8")
+    fake_cli.write_text(
+        f"#!/bin/sh\necho 'fbuild {tag.lstrip('v')}'\n", encoding="utf-8"
+    )
     fake_cli.chmod(0o755)
     fake_daemon = staging / "fbuild-daemon"
     fake_daemon.write_text("#!/bin/sh\necho 'fbuild-daemon'\n", encoding="utf-8")
@@ -115,7 +117,13 @@ class InstallerWorkflowTests(unittest.TestCase):
                         env = step.get("env") or {}
                         self.assertEqual("${{ github.repository }}", env.get("GH_REPO"))
         self.assertEqual(
-            {"resolve", "windows", "windows-arm64-verify", "mac", "linux-install-smoke"},
+            {
+                "resolve",
+                "windows",
+                "windows-arm64-verify",
+                "mac",
+                "linux-install-smoke",
+            },
             set(publish["needs"]),
         )
         publish_run = publish["steps"][-1]["run"]
@@ -217,7 +225,9 @@ class LinuxInstallScriptTests(unittest.TestCase):
             dest = root / "bin"
             _make_fake_release(serve, "v2.5.58", "x86_64-unknown-linux-musl")
 
-            res = self._run_with_server(serve, ["--version", "2.5.58", "--dir", str(dest)])
+            res = self._run_with_server(
+                serve, ["--version", "2.5.58", "--dir", str(dest)]
+            )
             self.assertEqual(0, res.returncode, res.stderr)
             self.assertIn("Installed fbuild 2.5.58", res.stdout)
             cli = dest / "fbuild"
@@ -226,11 +236,15 @@ class LinuxInstallScriptTests(unittest.TestCase):
             self.assertTrue(daemon.is_file())
             self.assertTrue(bool(cli.stat().st_mode & stat.S_IXUSR))
             self.assertTrue(bool(daemon.stat().st_mode & stat.S_IXUSR))
-            ver = subprocess.run([str(cli), "--version"], capture_output=True, text=True, check=True)
+            ver = subprocess.run(
+                [str(cli), "--version"], capture_output=True, text=True, check=True
+            )
             self.assertIn("2.5.58", ver.stdout)
 
             # Re-install / upgrade over existing binaries succeeds cleanly.
-            res2 = self._run_with_server(serve, ["--version", "v2.5.58", "--dir", str(dest)])
+            res2 = self._run_with_server(
+                serve, ["--version", "v2.5.58", "--dir", str(dest)]
+            )
             self.assertEqual(0, res2.returncode, res2.stderr)
 
     def test_rejects_checksum_mismatch_without_installing(self) -> None:
@@ -241,7 +255,9 @@ class LinuxInstallScriptTests(unittest.TestCase):
             _make_fake_release(
                 serve, "v2.5.58", "x86_64-unknown-linux-musl", corrupt_checksum=True
             )
-            res = self._run_with_server(serve, ["--version", "v2.5.58", "--dir", str(dest)])
+            res = self._run_with_server(
+                serve, ["--version", "v2.5.58", "--dir", str(dest)]
+            )
             self.assertNotEqual(0, res.returncode)
             self.assertIn("SHA-256 mismatch", res.stderr)
             self.assertFalse((dest / "fbuild").exists())
@@ -255,7 +271,9 @@ class LinuxInstallScriptTests(unittest.TestCase):
             _make_fake_release(
                 serve, "v2.5.58", "x86_64-unknown-linux-musl", omit_checksum=True
             )
-            res = self._run_with_server(serve, ["--version", "v2.5.58", "--dir", str(dest)])
+            res = self._run_with_server(
+                serve, ["--version", "v2.5.58", "--dir", str(dest)]
+            )
             self.assertNotEqual(0, res.returncode)
             self.assertIn("checksum entry", res.stderr)
 
@@ -287,7 +305,9 @@ class LinuxInstallScriptTests(unittest.TestCase):
             (dest / "fbuild").symlink_to("/bin/true")
             _make_fake_release(serve, "v2.5.58", "x86_64-unknown-linux-musl")
 
-            res = self._run_with_server(serve, ["--version", "v2.5.58", "--dir", str(dest)])
+            res = self._run_with_server(
+                serve, ["--version", "v2.5.58", "--dir", str(dest)]
+            )
             self.assertNotEqual(0, res.returncode)
             self.assertIn("refusing to overwrite existing symlink", res.stderr)
 
