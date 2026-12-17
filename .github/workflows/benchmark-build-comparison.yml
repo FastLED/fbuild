@@ -52,6 +52,10 @@ jobs:
   benchmark:
     name: Measure and publish Blink builds
     runs-on: ubuntu-24.04
+    env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync barriers.
+      # The writes still land; only the disk-durability fence is dropped.
+      ZCCACHE_DURABILITY: none
     # Cold trials install from nothing at 10 Mbit: ~670 MB for PlatformIO and
     # ~1.8 GB for Arduino CLI on ESP32-S3, three times each.
     timeout-minutes: 300

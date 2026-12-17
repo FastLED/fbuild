@@ -43,6 +43,19 @@ lane that cannot reach the bucket spends the shared quota instead
 declared only so older workflows do not fail, which is why the same guard also
 fails on a re-introduced `target-cache`.
 
+## Checkpoint durability (`ZCCACHE_DURABILITY`)
+
+zccache fsyncs every cache checkpoint by default. On a GitHub-hosted runner the
+cache is disposable, so a job pinned to a literal hosted label (`ubuntu-latest`,
+`ubuntu-24.04`, `windows-latest`, `macos-*`) exports
+`ZCCACHE_DURABILITY: none`: the writes still land, only the disk-durability
+fence is dropped (forge-ci/zccache `durability.rs`). A job whose `runs-on` is an
+expression may be routed to a persistent Dell/leased node, whose cache must
+survive a crash, so it keeps the default `checkpoint` and is deliberately left
+alone -- `ci/test_setup_soldr_cache_keys.py::SetupSoldrDisposableCacheTests`
+enforces exactly that split, and fails on any value zccache does not know
+because an unknown value warns and keeps the barriers.
+
 ## Key composition
 
 For a single board on one pinned runner image, compose keys from:

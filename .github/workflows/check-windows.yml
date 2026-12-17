@@ -31,6 +31,9 @@ jobs:
     # total ~44-45 min, so runner variance tripped 45 (FastLED/fbuild#1710).
     timeout-minutes: 60
     env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync barriers.
+      # The writes still land; only the disk-durability fence is dropped.
+      ZCCACHE_DURABILITY: none
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
       SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
     steps:

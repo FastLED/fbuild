@@ -39,6 +39,10 @@ jobs:
   qemu_runtime:
     name: QEMU starts with no host libraries (ubuntu-latest)
     runs-on: ubuntu-latest
+    env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync barriers.
+      # The writes still land; only the disk-durability fence is dropped.
+      ZCCACHE_DURABILITY: none
     timeout-minutes: 30
     permissions:
       contents: read
