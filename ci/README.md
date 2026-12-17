@@ -171,6 +171,16 @@ fail coverage. This policy is tracked in [#1698](https://github.com/FastLED/fbui
   matched neither run. A triggering ref that is not a `gh-readonly-queue/.../pr-<N>-<sha>`
   ref is a hard error rather than a `PR #None: cancelling 0` success. Tested by
   `test_cancel_superseded.py`.
+- **`prune_actions_caches.py`** -- The GitHub Actions cache janitor: GitHub only evicts
+  an entry when a newer save pushes the repository over its 10 GiB budget, so a repo
+  whose workflows moved to the shared S3 tier keeps every old entry forever (measured
+  on this repo 5.5 h after #2500: still 9.55 GiB across 31 entries, while #2412 wants
+  < 4 GiB). It reads the live `actions/caches` inventory, selects entries older than
+  `--min-age-hours` (default 12, so nothing a running job just touched is in scope),
+  matched by `--prefix`, minus a `--keep` regex, and deletes oldest-access first until
+  the projected usage is under `--target-gib` or `--max-delete` is reached. DRY RUN by
+  default: `--apply` is the only way to delete. Tested by
+  `test_prune_actions_caches.py`, including one `main()` run against a fake `gh`.
 - **`check_dylint_allowlists.py`** -- Fails when a `dylints/*/src/allowlist.txt`
   entry cannot excuse anything: the path is not a file in this repo, the line
   carries an inline `#` comment (every lint matches the WHOLE trimmed line, so
