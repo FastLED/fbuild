@@ -194,6 +194,7 @@ jobs:
           # Branch sweeps re-saved ~79 x ~1GB entries and evicted main's
           # Rust build cache (0% hit rate; zackees/ci.yml CACHE-003).
           save-cache: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
+          job-status: ${{ job.status }}
 
       # Note: standalone `zccache-daemon` no longer runs separately.
       # As of soldr 1.12.11+ (soldr#977 / #980 L1) zccache is embedded

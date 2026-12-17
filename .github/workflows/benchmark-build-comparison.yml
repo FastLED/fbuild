@@ -73,6 +73,7 @@ jobs:
           prebuild-deps: none
           linker: platform-default
           cache-payload-warn-bytes: 2GiB
+          job-status: ${{ job.status }}
 
       - name: Install Arduino CLI
         uses: arduino/setup-arduino-cli@v2

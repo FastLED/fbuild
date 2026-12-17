@@ -77,6 +77,7 @@ jobs:
           build-cache: true
           prebuild-deps: none
           linker: platform-default
+          job-status: ${{ job.status }}
       # setup-soldr provisions the pinned toolchain with profile=minimal,
       # which omits rustfmt. Without this step, `cargo fmt` silently falls
       # back to the runner's preinstalled (newer) stable rustfmt, whose

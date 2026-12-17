@@ -47,5 +47,6 @@ jobs:
           build-cache: true
           prebuild-deps: none
           linker: platform-default
+          job-status: ${{ job.status }}
       - name: Test Rust workspace on macOS
         run: soldr cargo test --workspace
