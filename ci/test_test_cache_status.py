@@ -86,6 +86,63 @@ LOST_LINE = (
 )
 
 
+NEXTEST_FAIL_LINE = "   0.42         FAIL [   0.012s] fbuild-core shell_split::tests::split_keeps_quotes"
+NEXTEST_SUMMARY_FAILED = "   28.72      Summary [  26.387s] 5577 tests run: 5576 passed, 1 failed, 126 skipped"
+NEXTEST_SUMMARY_OK = (
+    "   28.72      Summary [  26.387s] 5577 tests run: 5577 passed, 126 skipped"
+)
+
+
+class NextestEvidenceTests(unittest.TestCase):
+    """nextest's reporter, not libtest's, decides what a red lane is (#2411).
+
+    The runner swap must not lose the two verdicts the wrapper exists for: an
+    assertion failure (a cache save is refused) and a daemon kill (the retry
+    fires). nextest never prints `test result:`, so its own markers carry it.
+    """
+
+    def evidence(self, *lines: str) -> TestEvidence:
+        result = TestEvidence()
+        for line in lines:
+            result = result.observe(line)
+        return result
+
+    def test_nextest_failure_is_an_assertion_failure(self):
+        result = self.evidence(
+            '{"reason":"build-finished","success":true}',
+            NEXTEST_FAIL_LINE,
+            NEXTEST_SUMMARY_FAILED,
+            "error: test run failed",
+        )
+        self.assertTrue(result.tests_failed)
+        self.assertTrue(result.assertion_failure_only(100))
+
+    def test_nextest_clean_summary_is_not_a_failure(self):
+        result = self.evidence(
+            '{"reason":"build-finished","success":true}',
+            NEXTEST_SUMMARY_OK,
+        )
+        self.assertFalse(result.tests_failed)
+        self.assertFalse(result.assertion_failure_only(0))
+
+    def test_nextest_build_failure_rejects(self):
+        result = self.evidence(
+            '{"reason":"build-finished","success":false}',
+            NEXTEST_SUMMARY_OK,
+        )
+        self.assertFalse(result.assertion_failure_only(101))
+
+    def test_cargo_exit_code_is_still_accepted(self):
+        """The libtest steps stay on `cargo test`, whose failure is 101."""
+
+        result = self.evidence(
+            '{"reason":"build-finished","success":true}',
+            "test result: FAILED. 5 passed; 1 failed; 3 ignored; 0 measured",
+            "error: test failed, to rerun pass `--lib`",
+        )
+        self.assertTrue(result.assertion_failure_only(101))
+
+
 class DaemonDeathTests(unittest.TestCase):
     """A daemon death must be named as infra, never as a diff failure (#2178)."""
 
@@ -334,6 +391,7 @@ class DaemonRetryWiringTests(unittest.TestCase):
         second_lines: list[str],
         env_extra: dict[str, str],
         argv_tail: tuple[str, ...] = (),
+        runner: tuple[str, ...] = ("test",),
     ) -> tuple[int, str, int]:
         def block(lines: list[str]) -> str:
             return "cat <<'LINES'\n" + "\n".join(lines) + "\nLINES\n"
@@ -374,7 +432,7 @@ class DaemonRetryWiringTests(unittest.TestCase):
                     "--",
                     "soldr",
                     "cargo",
-                    "test",
+                    *runner,
                     *argv_tail,
                 ],
                 cwd=repo,
@@ -459,6 +517,58 @@ class DaemonRetryWiringTests(unittest.TestCase):
                 ],
                 recorded.read_text().splitlines(),
             )
+
+    def test_nextest_sweep_injects_cargo_message_format_before_the_boundary(self):
+        """nextest forwards Cargo's JSON build events through its own flag (#2411).
+
+        The wrapper's build/compiler evidence comes from Cargo, so the nextest
+        lane must ask for it with `--cargo-message-format=json` -- and before
+        the `--` boundary, where nextest reads libtest-emulation arguments.
+        """
+
+        with tempfile.TemporaryDirectory() as raw:
+            recorded = Path(raw) / "argv"
+            code, _stdout, invocations = self.run_scripted(
+                [RELAY_RESET_LINE, LOST_LINE],
+                [NEXTEST_SUMMARY_OK],
+                {"FBUILD_CI_DAEMON_DEATH_RETRY": "1", "SHIM_ARGV": str(recorded)},
+                argv_tail=("run", "--workspace"),
+                runner=("nextest",),
+            )
+            self.assertEqual(0, code)
+            self.assertEqual(2, invocations)
+            self.assertEqual(
+                [
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--workspace",
+                    "--cargo-message-format=json",
+                ],
+                recorded.read_text().splitlines(),
+            )
+
+    def test_nextest_failure_is_reported_as_an_assertion_failure(self):
+        with tempfile.TemporaryDirectory() as raw:
+            output = Path(raw) / "github-output"
+            output.touch()
+            code, _stdout, invocations = self.run_scripted(
+                [
+                    '{"reason":"build-finished","success":true}',
+                    NEXTEST_FAIL_LINE,
+                    NEXTEST_SUMMARY_FAILED,
+                    "error: test run failed",
+                ],
+                [NEXTEST_SUMMARY_OK],
+                {"GITHUB_OUTPUT": str(output)},
+                argv_tail=("run", "--workspace"),
+                runner=("nextest",),
+            )
+            # The scripted shim exits 101; the real nextest run exits 100 and
+            # both are accepted (NextestEvidenceTests covers 100 directly).
+            self.assertEqual(101, code)
+            self.assertEqual(1, invocations)
+            self.assertEqual("assertion_failure_only=true", output.read_text().strip())
 
     def test_real_test_failure_is_not_retried_even_when_enabled(self):
         code, _stdout, invocations = self.run_scripted(

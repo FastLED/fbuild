@@ -69,6 +69,9 @@ def called_workflow_failures(workflows):
 
 
 WRAPPER = "uv run --no-project python ci/test_cache_status.py -- "
+# The runners the wrapper accepts: `cargo test` (libtest + doctests) and
+# `cargo nextest` (#2411). A step must never call either raw (#2178).
+TEST_COMMANDS = ("soldr cargo test", "soldr cargo nextest")
 
 
 class FractionalWorkflowTests(unittest.TestCase):
@@ -366,10 +369,10 @@ class FractionalWorkflowTests(unittest.TestCase):
             for step in job.get("steps", []):
                 for line in step.get("run", "").splitlines():
                     command = line.strip()
-                    if command.startswith("soldr cargo test"):
+                    if command.startswith(TEST_COMMANDS):
                         raw.append(f"{job_id} / {step.get('name')}: {command}")
-                    elif (
-                        command.startswith(WRAPPER) and " soldr cargo test " in command
+                    elif command.startswith(WRAPPER) and any(
+                        f" {prefix} " in command for prefix in TEST_COMMANDS
                     ):
                         wrapped.append(command)
         self.assertEqual([], raw)
@@ -381,11 +384,27 @@ class FractionalWorkflowTests(unittest.TestCase):
             any("--workspace --test it" in command for command in wrapped), wrapped
         )
         self.assertGreaterEqual(len(wrapped), 10)
+        # The workspace sweep itself must be the nextest runner (#2411); a
+        # doctest-only step proves `cargo test` still reaches the wrapper but
+        # not that the sweep moved.
+        self.assertTrue(
+            any(
+                command.rsplit(" -- ", 1)[-1] == "soldr cargo nextest run --workspace"
+                for command in wrapped
+            ),
+            wrapped,
+        )
 
     def _assert_follow_up_tests_reuse_workspace_graph(
         self, jobs: dict, *, min_follow_ups: int
     ) -> None:
-        """Assert that any job sweeping `--workspace` keeps all `cargo test` steps on it."""
+        """Assert that any job sweeping `--workspace` keeps all `cargo test` steps on it.
+
+        `soldr cargo nextest run --workspace` IS the sweep since #2411: nextest
+        builds its binaries with `cargo test --no-run`, so feature unification
+        across the selected packages is identical.
+        """
+        sweeps = ("soldr cargo test --workspace", "soldr cargo nextest run --workspace")
         feature_flags = ("--features", "--no-default-features", "--all-features")
         swept_jobs: list[str] = []
         follow_ups: list[str] = []
@@ -396,15 +415,15 @@ class FractionalWorkflowTests(unittest.TestCase):
                     command = line.strip()
                     if command.startswith(WRAPPER):
                         command = command[len(WRAPPER) :]
-                    if command.startswith("soldr cargo test"):
+                    if command.startswith(TEST_COMMANDS):
                         commands.append((str(step.get("name", "")), command))
-            if not any(cmd == "soldr cargo test --workspace" for _, cmd in commands):
+            if not any(cmd in sweeps for _, cmd in commands):
                 continue
             swept_jobs.append(job_id)
             workspace_seen = False
             for step_name, command in commands:
                 subject = f"{job_id} / {step_name}: {command}"
-                if command == "soldr cargo test --workspace":
+                if command in sweeps:
                     workspace_seen = True
                     continue
                 self.assertTrue(
@@ -525,7 +544,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             any("soldr lint" in step.get("run", "") for step in windows_steps)
         )
         for job_id, command in (
-            ("check", "soldr cargo test --workspace"),
+            ("check", "soldr cargo nextest run --workspace"),
             (
                 "python-facade-tests",
                 "soldr cargo test -p fbuild-python --test python_facades -- --ignored",
@@ -544,7 +563,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             self.assertEqual(1, len(steps))
             self.assertNotIn("if", steps[0])
             self.assertFalse(steps[0].get("continue-on-error", False))
-            if command == "soldr cargo test --workspace":
+            if command == "soldr cargo nextest run --workspace":
                 self.assertIn("umask 022", steps[0]["run"].splitlines())
 
     def test_release_cross_link_is_a_sibling_job(self):
