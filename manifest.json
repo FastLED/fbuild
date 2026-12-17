@@ -31,8 +31,8 @@
     }
   },
   "branch": "benchmark-stats",
-  "generated_at": "2026-12-16T09:31:58Z",
-  "git_sha": "dba1c8be6cfca399c9f71d54960da75ad90e5dc0",
+  "generated_at": "2026-12-17T01:17:12Z",
+  "git_sha": "416b2c004e1a30ae61b98dc57fbf673bc55a1a4e",
   "repository": "FastLED/fbuild",
   "schema_version": 1
 }
