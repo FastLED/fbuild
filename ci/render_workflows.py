@@ -360,6 +360,10 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         "      CARGO_TERM_COLOR: always\n"
         '      RUSTFLAGS: "-D warnings"\n'
         '      SOLDR_TARGET_BLOCK_FREE_GB: "2"\n'
+        # A GitHub-hosted runner's cache is disposable, so zccache can skip its
+        # checkpoint fsync barriers: every write still lands, only the disk
+        # durability fence is dropped (forge-ci/zccache durability.rs).
+        "      ZCCACHE_DURABILITY: none\n"
         "      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}\n"
         "      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}\n"
         "    steps:\n"

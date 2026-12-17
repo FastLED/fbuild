@@ -28,6 +28,10 @@ jobs:
   size-parity:
     name: fbuild <= PlatformIO (esp32s3 Blink)
     runs-on: ubuntu-24.04
+    env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync barriers.
+      # The writes still land; only the disk-durability fence is dropped.
+      ZCCACHE_DURABILITY: none
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6

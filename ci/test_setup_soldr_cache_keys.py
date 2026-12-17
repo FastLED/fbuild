@@ -282,5 +282,58 @@ class SetupSoldrJobStatusTests(unittest.TestCase):
         self.assertFalse(states_job_status({}))
 
 
+ZCCACHE_DURABILITY_INPUT = "ZCCACHE_DURABILITY"
+# GitHub-hosted runner labels are literal: a `${{ }}` expression means the job
+# may be routed to a persistent (Dell / leased) node instead.
+HOSTED_LABEL_PREFIXES = ("ubuntu-", "windows-", "macos-")
+
+
+def is_hosted_label(runs_on):
+    """True when the job is pinned to a concrete GitHub-hosted runner label."""
+    label = str(runs_on).strip()
+    return "${{" not in label and label.startswith(HOSTED_LABEL_PREFIXES)
+
+
+class SetupSoldrDisposableCacheTests(unittest.TestCase):
+    """A GitHub-hosted runner's cache is disposable; a persistent node's is not.
+
+    zccache's `ZCCACHE_DURABILITY=none` keeps every checkpoint write (files are
+    still rewritten and atomically renamed into place) and drops only the fsync
+    fence, for "hosts whose cache is disposable, such as CI runners"
+    (forge-ci/zccache durability.rs). Unset/`checkpoint` keep the barriers, so a
+    persistent node's cache survives a crash; any other value warns and keeps
+    them, which is why the declared value is asserted, not its presence.
+    """
+
+    def test_hosted_setup_soldr_jobs_skip_checkpoint_fsync(self):
+        offenders = []
+        for wf, job_id, _, job, _ in setup_soldr_sites():
+            if not is_hosted_label(job.get("runs-on")):
+                continue
+            declared = str((job.get("env") or {}).get(ZCCACHE_DURABILITY_INPUT, ""))
+            if declared.strip() != "none":
+                offenders.append(f"{wf}:{job_id} (ZCCACHE_DURABILITY={declared!r})")
+        self.assertEqual(
+            [],
+            offenders,
+            "a GitHub-hosted setup-soldr job has a disposable cache and must "
+            "export ZCCACHE_DURABILITY=none, or it pays a checkpoint fsync "
+            "barrier per cache checkpoint for nothing",
+        )
+
+    def test_declared_durability_is_a_known_value(self):
+        """An unknown value warns and keeps the barriers -- silence, not speed."""
+        offenders = []
+        for wf, job_id, _, job, _ in setup_soldr_sites():
+            declared = str(
+                (job.get("env") or {}).get(ZCCACHE_DURABILITY_INPUT, "")
+            ).strip()
+            if declared and declared not in {"none", "checkpoint"}:
+                offenders.append(f"{wf}:{job_id} ({declared!r})")
+        self.assertEqual(
+            [], offenders, "ZCCACHE_DURABILITY accepts only `none` or `checkpoint`"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
