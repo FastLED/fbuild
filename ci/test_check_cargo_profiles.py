@@ -14,9 +14,10 @@ import copy
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
+
+import tomllib
 
 from ci import check_cargo_profiles as gate
 
