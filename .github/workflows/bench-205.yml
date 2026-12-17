@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+  SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
@@ -75,10 +77,11 @@ jobs:
       - name: Setup soldr
         uses: forge-ci/setup-soldr@v0
         with:
+          s3-bucket: forge-ci-cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
           cache-key-suffix: bench-205-${{ matrix.bench }}
           cache: true
           build-cache: true
-          target-cache: true
           prebuild-deps: none
           # Opt out of the implicit `SOLDR_LINKER=fast` injection so cargo /
           # rust-toolchain.toml stays in charge. Silences the routine
@@ -120,10 +123,11 @@ jobs:
       - name: Setup soldr
         uses: forge-ci/setup-soldr@v0
         with:
+          s3-bucket: forge-ci-cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
           cache-key-suffix: bench-205-fastled-examples
           cache: true
           build-cache: true
-          target-cache: true
           prebuild-deps: none
           # Opt out of the implicit `SOLDR_LINKER=fast` injection so cargo /
           # rust-toolchain.toml stays in charge. Silences the routine
