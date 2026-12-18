@@ -28,8 +28,8 @@ crates/fbuild-core/src/platform/linux/ipc.rs	1	native_path	interprocess::local_s
 crates/fbuild-core/src/platform/linux/ipc.rs	2	native_path	interprocess::local_socket	ipc	host_mechanic
 crates/fbuild-core/src/platform/linux/ipc.rs	3	native_path	interprocess::os::unix	ipc	host_mechanic
 crates/fbuild-core/src/platform/linux/ipc.rs	4	native_path	socket2::	ipc	host_mechanic
-crates/fbuild-core/src/platform/linux/ipc.rs	66	native_path	std::os::unix::fs::PermissionsExt	ipc	host_mechanic
-crates/fbuild-core/src/platform/linux/ipc.rs	86	native_path	socket2::	ipc	host_mechanic
+crates/fbuild-core/src/platform/linux/ipc.rs	68	native_path	std::os::unix::fs::PermissionsExt	ipc	host_mechanic
+crates/fbuild-core/src/platform/linux/ipc.rs	88	native_path	socket2::	ipc	host_mechanic
 crates/fbuild-core/src/platform/linux/mod.rs	26	compile_host_fact	std::env::consts::ARCH	host	host_mechanic
 crates/fbuild-core/src/platform/linux/process.rs	1	native_path	std::os::unix::process::ExitStatusExt	process	host_mechanic
 crates/fbuild-core/src/platform/linux/pty.rs	32	native_path	libc::	process	host_mechanic
@@ -40,8 +40,8 @@ crates/fbuild-core/src/platform/linux/pty.rs	74	native_path	libc::	process	host_
 crates/fbuild-core/src/platform/linux/pty.rs	84	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/pty.rs	113	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper.rs	22	native_path	std::os::unix::process	process	host_mechanic
-crates/fbuild-core/src/platform/linux/spawn_helper.rs	433	native_path	libc::	process	host_mechanic
-crates/fbuild-core/src/platform/linux/spawn_helper.rs	433	native_path	libc::	process	host_mechanic
+crates/fbuild-core/src/platform/linux/spawn_helper.rs	435	native_path	libc::	process	host_mechanic
+crates/fbuild-core/src/platform/linux/spawn_helper.rs	435	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper_server.rs	12	native_path	std::os::unix::process	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper_server.rs	41	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/linux/spawn_helper_server.rs	41	native_path	libc::	process	host_mechanic
@@ -119,7 +119,7 @@ crates/fbuild-core/src/platform/macos/ipc.rs	1	native_path	interprocess::local_s
 crates/fbuild-core/src/platform/macos/ipc.rs	2	native_path	interprocess::local_socket	ipc	host_mechanic
 crates/fbuild-core/src/platform/macos/ipc.rs	3	native_path	socket2::	ipc	host_mechanic
 crates/fbuild-core/src/platform/macos/ipc.rs	19	native_path	std::os::unix::fs::PermissionsExt	ipc	host_mechanic
-crates/fbuild-core/src/platform/macos/ipc.rs	72	native_path	std::os::unix::fs::PermissionsExt	ipc	host_mechanic
+crates/fbuild-core/src/platform/macos/ipc.rs	74	native_path	std::os::unix::fs::PermissionsExt	ipc	host_mechanic
 crates/fbuild-core/src/platform/macos/mod.rs	22	compile_host_fact	std::env::consts::ARCH	host	host_mechanic
 crates/fbuild-core/src/platform/macos/process.rs	1	native_path	std::os::unix::process::ExitStatusExt	process	host_mechanic
 crates/fbuild-core/src/platform/macos/process.rs	35	native_path	libc::	process	host_mechanic
@@ -134,10 +134,10 @@ crates/fbuild-core/src/platform/macos/process.rs	218	native_path	libc::	process	
 crates/fbuild-core/src/platform/macos/process.rs	226	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/macos/process.rs	233	native_path	libc::	process	host_mechanic
 crates/fbuild-core/src/platform/windows/device.rs	18	native_path	windows_sys::	process	host_mechanic
-crates/fbuild-core/src/platform/windows/device.rs	27	native_path	windows_sys::	process	host_mechanic
+crates/fbuild-core/src/platform/windows/device.rs	26	native_path	windows_sys::	process	host_mechanic
+crates/fbuild-core/src/platform/windows/device.rs	29	native_path	windows_sys::	process	host_mechanic
 crates/fbuild-core/src/platform/windows/device.rs	30	native_path	windows_sys::	process	host_mechanic
-crates/fbuild-core/src/platform/windows/device.rs	31	native_path	windows_sys::	process	host_mechanic
-crates/fbuild-core/src/platform/windows/device.rs	35	native_path	windows_sys::	process	host_mechanic
+crates/fbuild-core/src/platform/windows/device.rs	34	native_path	windows_sys::	process	host_mechanic
 crates/fbuild-core/src/platform/windows/fs.rs	2	native_path	std::os::windows::ffi::OsStrExt	process	host_mechanic
 crates/fbuild-core/src/platform/windows/fs.rs	3	native_path	std::os::windows::fs	fs	host_mechanic
 crates/fbuild-core/src/platform/windows/fs.rs	4	native_path	std::os::windows::io::AsRawHandle	process	host_mechanic
