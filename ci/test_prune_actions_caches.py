@@ -24,6 +24,11 @@ NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 MIB = 1024 * 1024
 
 
+def iso(when: datetime) -> str:
+    """`gh`'s timestamp shape, for fixtures that must age with the wall clock."""
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def entry(key: str, *, mib: int, age_hours: float, id_: int) -> CacheEntry:
     touched = NOW - timedelta(hours=age_hours)
     return CacheEntry(
@@ -208,6 +213,10 @@ class CliTests(unittest.TestCase):
         stub.write_text(STUB, encoding="utf-8")
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
         state = tmp / "caches.json"
+        # Ages are relative to the wall clock, like the CLI's own `now`: a
+        # hard-coded timestamp is "fresh" only until the 12 h guard reaches it,
+        # and the suite then fails on the calendar instead of on a diff.
+        now = datetime.now(UTC)
         state.write_text(
             json.dumps(
                 {
@@ -217,15 +226,15 @@ class CliTests(unittest.TestCase):
                             "id": 11,
                             "key": "setup-soldr-buildcache-v3-linux-x64-old",
                             "size_in_bytes": 2000 * MIB,
-                            "created_at": "2026-12-10T00:00:00Z",
-                            "last_accessed_at": "2026-12-11T00:00:00Z",
+                            "created_at": iso(now - timedelta(days=7)),
+                            "last_accessed_at": iso(now - timedelta(days=6)),
                         },
                         {
                             "id": 12,
                             "key": "setup-soldr-buildcache-v3-windows-x64-new",
                             "size_in_bytes": 500 * MIB,
-                            "created_at": "2026-12-17T11:00:00Z",
-                            "last_accessed_at": "2026-12-17T11:00:00Z",
+                            "created_at": iso(now - timedelta(minutes=5)),
+                            "last_accessed_at": iso(now - timedelta(minutes=5)),
                         },
                     ],
                 }
