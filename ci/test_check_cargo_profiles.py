@@ -71,6 +71,29 @@ class CargoProfileDriftTest(unittest.TestCase):
             problems = gate.cargo_toml_problems(cargo)
             self.assert_named(problems, f"[profile.{profile}.package.sha2] opt-level")
 
+    def test_split_debuginfo_stays_packed_for_shipping_profiles(self) -> None:
+        """#2504 item 1: `off` ships identical bytes but a 2.2x sidecar."""
+        cargo = cargo_table()
+        cargo["profile"]["release"]["split-debuginfo"] = "off"
+        self.assert_named(
+            gate.cargo_toml_problems(cargo), "[profile.release] split-debuginfo"
+        )
+        cargo = cargo_table()
+        cargo["profile"]["release"].pop("split-debuginfo")
+        self.assert_named(
+            gate.cargo_toml_problems(cargo), "[profile.release] split-debuginfo"
+        )
+        # `dist` inherits it; an explicit override is the drift.
+        cargo = cargo_table()
+        cargo["profile"]["dist"]["split-debuginfo"] = "off"
+        self.assert_named(
+            gate.cargo_toml_problems(cargo), "[profile.dist] must not override"
+        )
+        # `ci-release` deliberately inherits whatever `release` states.
+        cargo = cargo_table()
+        cargo["profile"]["ci-release"]["split-debuginfo"] = "off"
+        self.assertEqual(gate.cargo_toml_problems(copy.deepcopy(cargo)), [])
+
     def test_ci_release_profile_must_hold_its_shape(self) -> None:
         cargo = cargo_table()
         cargo["profile"]["ci-release"]["lto"] = True

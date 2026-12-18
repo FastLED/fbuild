@@ -34,6 +34,9 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ".github/workflows/check-ubuntu.yml"
 GLIBC_JOB = "glibc-floor"
 TEST_PROFILE_DEBUG = "line-tables-only"
+# `[profile.release]`'s DWARF split, pinned because #2504 measured `off` as a
+# sidecar-size regression for fbuild (docs/SOLDR_BUILD_PERF.md).
+RELEASE_SPLIT_DEBUGINFO = "packed"
 # Crates whose cold-start cost is dominated by hashing the binary.
 HOT_PACKAGES = ("blake3", "sha2", "constant_time_eq", "arrayvec", "cpufeatures")
 HOT_OPT_LEVEL = 3
@@ -57,6 +60,36 @@ def _table(data: dict, *keys: str) -> dict:
             return {}
         node = node.get(key)
     return node if isinstance(node, dict) else {}
+
+
+def split_debuginfo_problems(cargo: dict) -> list[str]:
+    """FastLED/fbuild#2504 item 1: the shipping DWARF split must stay `packed`.
+
+    Measured: `split-debuginfo = "off"` + the objcopy/strip chain ships
+    byte-identical binaries (the workflow already strips every staged binary)
+    while growing the attached debug sidecar 2.2x, so `packed` stays. See
+    "split-debuginfo: packed stays" in docs/SOLDR_BUILD_PERF.md.
+    """
+    problems: list[str] = []
+    release = _table(cargo, "profile", "release")
+    if release.get("split-debuginfo") != RELEASE_SPLIT_DEBUGINFO:
+        problems.append(
+            f"[profile.release] split-debuginfo must stay "
+            f"{RELEASE_SPLIT_DEBUGINFO!r} (the #2504 audit measured `off` as a "
+            f"regression: identical shipped bytes, 2.2x sidecar), "
+            f"got {release.get('split-debuginfo')!r}"
+        )
+    # `dist` inherits the setting; an explicit override is the drift. Assert the
+    # SHIPPING profiles only -- `ci-release` inherits it for a cheaper link and
+    # never ships.
+    override = _table(cargo, "profile", "dist").get("split-debuginfo")
+    if override is not None and override != RELEASE_SPLIT_DEBUGINFO:
+        problems.append(
+            f"[profile.dist] must not override split-debuginfo with "
+            f"{override!r}; the #2504 audit rejects `off` for every shipping "
+            "profile (docs/SOLDR_BUILD_PERF.md)"
+        )
+    return problems
 
 
 def cargo_toml_problems(cargo: dict) -> list[str]:
@@ -90,6 +123,7 @@ def cargo_toml_problems(cargo: dict) -> list[str]:
                     f"[profile.{profile}.package.{package}] opt-level must be "
                     f"{HOT_OPT_LEVEL}, got {level!r}"
                 )
+    problems.extend(split_debuginfo_problems(cargo))
     ci_release = _table(cargo, "profile", "ci-release")
     if not ci_release:
         problems.append(
