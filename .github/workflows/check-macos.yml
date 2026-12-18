@@ -48,5 +48,15 @@ jobs:
           prebuild-deps: none
           linker: platform-default
           job-status: ${{ job.status }}
+      # cargo-nextest runs every test in its own process (FastLED/fbuild#2411,
+      # ported to this lane by #2504). soldr MEASURES the test admission from
+      # CPU + memory headroom, so clear the three knobs an inherited job
+      # environment could pin -- same contract as check-ubuntu.yml.
       - name: Test Rust workspace on macOS
-        run: soldr cargo test --workspace
+        run: |
+          unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS
+          soldr cargo nextest run --workspace
+      # nextest never runs doc examples, so the doctest half of the sweep keeps
+      # its own step instead of being dropped with the runner swap.
+      - name: Test doc examples
+        run: soldr cargo test --workspace --doc

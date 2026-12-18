@@ -87,7 +87,7 @@ Three rules that are easy to undo and expensive to rediscover:
    offending symbols for both (`GLIBC_2.39: pidfd_getpid, pidfd_spawnp` when
    linked against a modern host glibc; the CI lane links a 2.17 sysroot).
 
-## Test runner: `cargo nextest` in the `linux / Check` sweep (FastLED/fbuild#2411)
+## Test runner: `cargo nextest` in the `check` sweeps (FastLED/fbuild#2411, #2504)
 
 `check-ubuntu.yml:check` runs its workspace sweep through `cargo nextest run
 --workspace` instead of `cargo test --workspace`. nextest builds the binaries
@@ -123,3 +123,14 @@ wiring rules that are easy to undo:
    (`soldr ci-test --explain-plan` prints the resolved value; 12 on a 128-CPU
    host) and setup-soldr's `ci-tests: true` contract deliberately pins 1. A
    literal `-j` in the workflow defeats the measurement.
+
+#2504 extends the same swap to the other two `check` lanes:
+`check-windows.yml:check` and `check-macos.yml:test` both run
+`soldr cargo nextest run --workspace` with the identical unset line and their
+own doctest step, and `ci/test_fractional_workflows.py` asserts it (the guard's
+pre-change fixture -- a libtest workspace sweep -- fails). The `#[ignore]`
+hardware steps in `check-windows.yml` (SAMD / Renesas / RP2040 acceptance, the
+Windows long-path and archive probes) deliberately stay on `cargo test`: they
+are `--ignored` selections, not the sweep, and nextest was never proven for
+them. Both lanes are `workflow_call` only, so their execution proof is the
+`ci-full` matrix on the merged head.
