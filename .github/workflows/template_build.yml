@@ -19,6 +19,17 @@ on:
         required: true
         type: string
         description: "Firmware file extension (bin or hex)"
+      esptool:
+        required: false
+        type: boolean
+        default: false
+        description: >-
+          Install the workflow-level `esptool` from pip. Opted in per family in
+          ci/board_families.json (`esptool: true`) for the Espressif boards
+          only: converting an ELF into the `.bin` this workflow uploads is
+          esptool's job and the runner has no other copy. Gating it on
+          `firmware-ext == 'bin'` charged ~45 non-ESP boards a 25-53s cold pip
+          source build every sweep (FastLED/fbuild#2415).
       checkout_ref:
         required: false
         type: string
@@ -312,7 +323,7 @@ jobs:
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y libudev-dev pkg-config
 
       - name: Install esptool (ESP32 firmware conversion)
-        if: inputs.firmware-ext == 'bin'
+        if: inputs.esptool
         # 10, not 3: esptool has no wheel for this interpreter, so pip builds
         # one from source (~22 s) after resolving ~9 deps. On a loaded pooled
         # node that cold install measured 2m57s and the old 3-minute cap fired

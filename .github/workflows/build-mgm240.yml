@@ -32,4 +32,5 @@ jobs:
       fbuild-artifact: ${{ inputs.fbuild-run-id && 'fbuild-bin-linux-debug' || '' }}
       fbuild-run-id: ${{ inputs.fbuild-run-id }}
       toolchain-cache: true
+      esptool: false
       toolchain-cache-hash-files: "crates/fbuild-toolchain/src/toolchain/arm.rs,crates/fbuild-library/src/library/silabs_core.rs"

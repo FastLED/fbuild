@@ -4,6 +4,7 @@ import os
 import pathlib
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -11,6 +12,12 @@ import tomllib
 import yaml
 
 from ci import render_workflows
+
+# select_boards.py imports its siblings as top-level modules (`cd ci &&
+# python select_boards.py`), so give it the same import root the CI does.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import select_boards  # noqa: E402
 
 LEVELS = {"none": 0, "read": 1, "write": 2}
 
@@ -945,6 +952,73 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("pip install --timeout 60 esptool", steps[0]["run"])
         # The install is only proven by running it, not by pip's exit code.
         self.assertIn("esptool version", steps[0]["run"])
+
+    def test_esptool_install_is_gated_to_the_esp_families(self):
+        """`pip install esptool` ran for every `.bin` board, not only ESP ones.
+
+        `template_build.yml` gated the step on `inputs.firmware-ext == 'bin'`,
+        so ~45 non-Espressif boards (MGM240, STM32, CH32V, SAMD, RP2040, LPC,
+        Renesas, Teensy ...) paid a 25-53s cold pip source build per sweep for
+        a tool that only the ESP families shell out to (FastLED/fbuild#2415).
+        The opt-in belongs in the SOT next to `toolchain_cache`, and every
+        call site -- the `build-<board>.yml` jobs and the ci-full/ci-minimal
+        matrices -- must pass it, because the matrices never read the board
+        workflow files.
+        """
+
+        sot = render_workflows.load_sot()
+        families = sot["families"]
+        opted_in = {
+            name: bool(family.get("esptool", False))
+            for name, family in families.items()
+        }
+        self.assertEqual(
+            {"esp32", "esp8266"},
+            {name for name, flag in opted_in.items() if flag},
+            "esptool converts Espressif ELFs only: no other family may opt in",
+        )
+        declared = self.load("template_build.yml")[True]["workflow_call"]["inputs"]
+        self.assertEqual("boolean", declared["esptool"]["type"])
+        self.assertFalse(declared["esptool"]["default"])
+        steps = [
+            step
+            for step in self.load("template_build.yml")["jobs"]["build"]["steps"]
+            if step.get("name") == "Install esptool (ESP32 firmware conversion)"
+        ]
+        self.assertEqual(1, len(steps), steps)
+        self.assertEqual("inputs.esptool", steps[0]["if"].strip())
+
+        family_of = {board["workflow"]: board["family"] for board in sot["boards"]}
+        for board in filter(render_workflows.has_workflow_file, sot["boards"]):
+            with self.subTest(workflow=board["workflow"]):
+                with_ = self.load(board["workflow"])["jobs"]["build"]["with"]
+                self.assertEqual(opted_in[board["family"]], with_["esptool"])
+        for name in ("ci-full.yml", "ci-test.yml"):
+            matrix = self.load(name)["jobs"]["boards"]["strategy"]["matrix"]["include"]
+            for entry in matrix:
+                workflow = entry["workflow_aliases"][0]
+                with self.subTest(workflow=workflow, tier=name):
+                    self.assertEqual(opted_in[family_of[workflow]], entry["esptool"])
+
+        # ci-minimal builds its matrix at run time (ci/select_boards.py), so
+        # the rendered entries prove nothing there: assert both the forwarding
+        # in the workflow and the value the selector hands it.
+        pr_boards = self.load("ci-minimal.yml")["jobs"]["pr_boards"]["with"]
+        self.assertEqual("${{ matrix.esptool }}", pr_boards["esptool"])
+        workflows = [board["workflow"] for board in sot["boards"]]
+        entries = select_boards.matrix_entries(sot["boards"], families, workflows)
+        self.assertEqual(
+            {entry["workflow"] for entry in entries},
+            {
+                entry["workflow"]
+                for entry in render_workflows.execution_boards(sot["boards"])
+            },
+        )
+        for entry in entries:
+            with self.subTest(workflow=entry["workflow"], tier="ci-minimal"):
+                self.assertEqual(
+                    opted_in[family_of[entry["workflow"]]], entry["esptool"]
+                )
 
     def test_toolchain_cache_is_opt_in_with_a_recorded_measurement(self):
         for name, family in render_workflows.load_sot()["families"].items():

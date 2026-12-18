@@ -22,6 +22,7 @@ import sys
 from functools import lru_cache
 
 from render_workflows import (
+    esptool_install,
     execution_boards,
     has_workflow_file,
     load_common_paths,
@@ -103,6 +104,7 @@ def matrix_entries(boards, families, workflows):
             "env_name": b["env_name"],
             "firmware_ext": b["firmware_ext"],
             "toolchain_cache": toolchain_cache(b, families),
+            "esptool": esptool_install(b, families),
             **package_cache_fields(b),
         }
         for b in execution_boards([b for b in boards if b["workflow"] in chosen])
