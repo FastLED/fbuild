@@ -134,3 +134,49 @@ Windows long-path and archive probes) deliberately stay on `cargo test`: they
 are `--ignored` selections, not the sweep, and nextest was never proven for
 them. Both lanes are `workflow_call` only, so their execution proof is the
 `ci-full` matrix on the merged head.
+
+## `split-debuginfo`: `packed` stays (FastLED/fbuild#2504 item 1)
+
+`[profile.release]` sets `split-debuginfo = "packed"`, so rustc emits the DWARF
+as a per-binary sidecar and `template_native_build.yml` attaches it to the
+GitHub release (`debug-<target>`); `[profile.dist]` inherits the setting.
+forge-ci/soldr#3038 measured `packed` duplicating std and C-crate DWARF on Linux
+(73.8 MiB vs 21.3 MiB) and moved to `split-debuginfo = "off"` plus a post-link
+`objcopy --only-keep-debug` / `strip --strip-debug` / `objcopy
+--add-gnu-debuglink` chain. Measured on this host (128 cores, `soldr`, both
+binaries, one warm dependency graph), the same swap **loses** for fbuild:
+
+| Arm | binary as built | shipped (after `strip --strip-debug`) | debug sidecar | link wall clock |
+|---|---:|---:|---:|---:|
+| `packed` -- `fbuild` | 209.78 MiB | 76.92 MiB | 129.85 MiB `.dwp` | 28.1 s (both) |
+| `packed` -- `fbuild-daemon` | 190.85 MiB | 66.91 MiB | 119.75 MiB `.dwp` | -- |
+| `off` + chain -- `fbuild` | 350.25 MiB | **76.92 MiB** | 285.33 MiB `.debug` | 27.2 s + 1.1 s chain |
+| `off` + chain -- `fbuild-daemon` | 319.91 MiB | **66.91 MiB** | 263.90 MiB `.debug` | -- |
+
+The shipped bytes are **identical to the byte** because the workflow already
+runs `strip --strip-debug` on every staged binary before packaging (the
+"Strip DWARF from every shipped native binary" block), so `off` buys nothing
+for the download; it only grows the attached sidecar 2.2x (549 vs 250 MiB) and
+adds the chain. The 0.9 s link delta is inside the noise of a 28 s link.
+
+Reproducing commands (arm B first needs `split-debuginfo = "off"` in
+`[profile.release]`); `SOLDR_CACHE_DIR` at an empty dir and `ZCCACHE_DISABLE=1`
+are both required -- otherwise soldr's own artifact cache restores the binaries
+in ~1 s and hides the link entirely:
+
+```bash
+# remove the cached link outputs so cargo actually relinks
+rm -f target/release/deps/fbuild-* target/release/deps/fbuild_daemon-* \
+      target/release/fbuild target/release/fbuild-daemon target/release/*.dwp
+SOLDR_CACHE_DIR=/tmp/emptysoldrcache ZCCACHE_DISABLE=1 \
+  soldr cargo build --release -p fbuild-cli -p fbuild-daemon
+strip --strip-debug target/release/fbuild target/release/fbuild-daemon
+# arm B only: the sidecar the release workflow would ship instead of the .dwp
+objcopy --only-keep-debug target/release/fbuild target/release/fbuild.debug
+strip --strip-debug target/release/fbuild
+objcopy --add-gnu-debuglink=target/release/fbuild.debug target/release/fbuild
+```
+
+`ci/check_cargo_profiles.py` pins the outcome: `[profile.release]` must keep
+`split-debuginfo = "packed"` and no other shipping profile may override it, so
+this measurement is not silently redone as a "win".
