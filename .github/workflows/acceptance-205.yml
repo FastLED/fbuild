@@ -198,7 +198,7 @@ jobs:
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: uv run --no-project python ci/reclaim_android_ndks.py
       - name: Setup soldr
-        uses: forge-ci/setup-soldr@v0
+        uses: zackees/setup-soldr@8c656d965ab303ec48d99d1c57bc00c9e7ad453a
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com
