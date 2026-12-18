@@ -335,5 +335,49 @@ class SetupSoldrDisposableCacheTests(unittest.TestCase):
         )
 
 
+DYLINT_INPUT = "dylint"
+DYLINT_CACHE_INPUT = "dylint-cache"
+
+
+def declares_true(with_, key):
+    """True when the call site passes `key` as a truthy YAML boolean/string."""
+    value = with_.get(key, False)
+    return value is True or str(value).strip().lower() == "true"
+
+
+class SetupSoldrDylintCacheTests(unittest.TestCase):
+    """`dylint-cache: true` next to `dylint: true` buys a slot nothing reads.
+
+    In Dylint mode `dylint-foundation-cache` (default "true") already caches the
+    exact nightly, its components/tools and the driver; `dylint-cache` adds a
+    SEPARATE cargo-dylint / dylint-link / install-metadata slot whose documented
+    consumer is the `dylint-cache-hit` output -- and no workflow reads it
+    (`git grep -n dylint-cache-hit .github ci` = 0 hits on `main`). So the input
+    only ever pays a save, which is the wrong direction on a repo whose
+    complaint is the cache budget (FastLED/fbuild#2412, AC1(b)).
+    """
+
+    def test_no_call_site_stacks_dylint_cache_on_dylint(self):
+        offenders = [
+            f"{wf}:{job_id}"
+            for wf, job_id, _, _, step in setup_soldr_sites()
+            if declares_true(step.get("with") or {}, DYLINT_INPUT)
+            and declares_true(step.get("with") or {}, DYLINT_CACHE_INPUT)
+        ]
+        self.assertEqual(
+            [],
+            offenders,
+            "`dylint: true` already caches the Dylint tooling; a second "
+            "`dylint-cache: true` slot has no reader",
+        )
+
+    def test_declares_true_reads_the_value_not_the_presence(self):
+        self.assertTrue(declares_true({"dylint": True}, "dylint"))
+        self.assertTrue(declares_true({"dylint": "true"}, "dylint"))
+        self.assertFalse(declares_true({"dylint": False}, "dylint"))
+        self.assertFalse(declares_true({"dylint": "false"}, "dylint"))
+        self.assertFalse(declares_true({}, "dylint"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -116,7 +116,6 @@ jobs:
           job-status: ${{ job.status }}
           cargo-registry-cache: true
           dylint: true
-          dylint-cache: true
           dylint-foundation-cache: true
           dylint-output-cache: true
           toolchain: 1.98.1
