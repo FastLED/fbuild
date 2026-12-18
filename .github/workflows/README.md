@@ -132,16 +132,23 @@ block fails CI with a copy-paste fix.
 
 ### Bumping soldr
 
-Every setup-soldr step uses the floating `forge-ci/setup-soldr@v0` reference
-and does not pin a soldr binary `version:`; the action installs the latest
-release, so there is nothing to bump here. No call site pins an exact
-setup-soldr commit (the last exact-SHA pins moved to `@v0` in #2123).
+No workflow calls the marketplace action directly. Every step uses
+`./.github/actions/setup-soldr`, the one composite that holds the repository's
+single `forge-ci/setup-soldr@v0` reference and supplies the fleet defaults
+(`s3-bucket: forge-ci-cache`, `s3-endpoint: sfo3.digitaloceanspaces.com`). Forwarding is verbatim, so a workflow still overrides
+any input it needs. No step pins a soldr binary `version:`; the action installs
+the latest release, so there is nothing to bump there.
+
+To bump setup-soldr itself, edit the single `uses:` line in
+`.github/actions/setup-soldr/action.yml`. It floats on the major tag `v0`
+(#2123 moved the exact-SHA pins here) -- the same reference the fleet's
+`forge-ci/kernal-api/.github/actions/soldr` wrapper holds.
 
 To canary an unreleased setup-soldr change against fbuild, open a
-not-for-merge PR that temporarily points one or more `forge-ci/setup-soldr`
-references at the setup-soldr commit SHA, add the `ci-full` label so the
-full Linux/Windows/macOS matrix runs, and close the PR once the result is
-recorded. Never merge an exact-SHA pin to `main`.
+not-for-merge PR that temporarily points that one `uses:` line at the canary
+commit SHA, add the `ci-full` label so the full Linux/Windows/macOS matrix
+runs, and close the PR once the result is recorded. Never merge a canary SHA
+to `main`.
 
 ### Native Build Attestations
 

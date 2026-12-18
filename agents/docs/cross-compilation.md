@@ -148,14 +148,15 @@ Nothing in fbuild had changed.
 The rule: **pin every pip install in a release lane.** When a pin moves,
 prove it with a release build before merging.
 
-soldr is the exception. `zackees/setup-soldr@v0` steps omit the `version:`
-input, so every lane installs the latest soldr release (the input's
-default). Do not add a soldr pin back.
+soldr is the exception. `./.github/actions/setup-soldr` (the one composite
+every workflow calls) omits the `version:` input, so every lane installs the
+latest soldr release (the input's default). Do not add a soldr pin back. The
+composite holds the repository's single `forge-ci/setup-soldr@v0` reference.
 
 ## Diagnosing a break with no fbuild change
 
-`zackees/setup-soldr@v0` is a floating major tag and installs the latest
-soldr binary. If a cross lane breaks with no corresponding fbuild change,
+The setup composite installs the latest soldr release, not a pinned
+binary. If a cross lane breaks with no corresponding fbuild change,
 compare the action SHA and the installed tool versions against the last
 good run before touching fbuild's own code:
 

@@ -10,13 +10,47 @@ every PR restored the wrong cache at a 28-32% hit rate.
 
 from __future__ import annotations
 
+import re
 import unittest
 from collections import defaultdict
 from pathlib import Path
 
+import tomllib
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+# The one composite every workflow calls instead of the marketplace action
+# (FastLED/fbuild#2412). It owns the fleet cache tier and the pinned revision.
+SETUP_WRAPPER = "./.github/actions/setup-soldr"
+WRAPPER_ACTION = WORKFLOWS.parent / "actions" / "setup-soldr" / "action.yml"
+
+
+def wrapper_action():
+    """(inputs, steps) of the setup-soldr wrapper composite."""
+    doc = yaml.safe_load(WRAPPER_ACTION.read_text(encoding="utf-8")) or {}
+    return (doc.get("inputs") or {}), (doc.get("runs") or {}).get("steps") or []
+
+
+def wrapper_defaults():
+    """input name -> default the wrapper forwards when a step omits it."""
+    inputs, _ = wrapper_action()
+    return {name: spec.get("default") for name, spec in inputs.items()}
+
+
+def is_setup_soldr_step(step):
+    """True for a marketplace call and for the wrapper that fronts it."""
+    uses = str(step.get("uses", "")).strip()
+    return "/setup-soldr@" in uses or uses == SETUP_WRAPPER
+
+
+def effective_with(step):
+    """The `with:` setup-soldr actually receives: wrapper defaults + the site."""
+    merged = (
+        wrapper_defaults() if str(step.get("uses", "")).strip() == SETUP_WRAPPER else {}
+    )
+    merged.update(step.get("with") or {})
+    return merged
+
 
 # Suffixes deliberately shared because every owner compiles the identical
 # thing, so whichever saves first saves the same content.
@@ -72,9 +106,9 @@ def setup_soldr_calls():
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job_id, job in (doc.get("jobs") or {}).items():
             for step in job.get("steps") or []:
-                if "/setup-soldr@" not in str(step.get("uses", "")):
+                if not is_setup_soldr_step(step):
                     continue
-                with_ = step.get("with") or {}
+                with_ = effective_with(step)
                 if not saves(with_):
                     continue
                 suffix = with_.get("cache-key-suffix")
@@ -145,7 +179,7 @@ def setup_soldr_sites():
     for path, doc in workflow_docs():
         for job_id, job in (doc.get("jobs") or {}).items():
             for step in job.get("steps") or []:
-                if "/setup-soldr@" not in str(step.get("uses", "")):
+                if not is_setup_soldr_step(step):
                     continue
                 yield path.name, job_id, doc, job, step
 
@@ -174,7 +208,7 @@ class SetupSoldrRemoteTierTests(unittest.TestCase):
         for wf, job_id, doc, job, step in setup_soldr_sites():
             if f"{wf}:{job_id}" in REMOTE_TIER_EXEMPT:
                 continue
-            with_ = step.get("with") or {}
+            with_ = effective_with(step)
             bucket = str(with_.get("s3-bucket", "")).strip()
             endpoint = str(with_.get("s3-endpoint", "")).strip()
             if bucket != S3_BUCKET or endpoint != S3_ENDPOINT:
@@ -191,7 +225,7 @@ class SetupSoldrRemoteTierTests(unittest.TestCase):
         """`s3-bucket` alone is inert: setup-soldr stays off without the keys."""
         offenders = []
         for wf, job_id, doc, job, step in setup_soldr_sites():
-            with_ = step.get("with") or {}
+            with_ = effective_with(step)
             if str(with_.get("s3-bucket", "")).strip() != S3_BUCKET:
                 continue
             env = declared_env(doc, job, step)
@@ -209,7 +243,7 @@ class SetupSoldrRemoteTierTests(unittest.TestCase):
         offenders = [
             f"{wf}:{job_id}"
             for wf, job_id, _, _, step in setup_soldr_sites()
-            if "target-cache" in (step.get("with") or {})
+            if "target-cache" in effective_with(step)
         ]
         self.assertEqual(
             [],
@@ -231,7 +265,7 @@ def states_job_status(with_):
 
 def saving_sites():
     """(workflow, job, document, job, step) for every step that may save."""
-    return [site for site in setup_soldr_sites() if saves((site[4].get("with") or {}))]
+    return [site for site in setup_soldr_sites() if saves(effective_with(site[4]))]
 
 
 class SetupSoldrJobStatusTests(unittest.TestCase):
@@ -252,7 +286,7 @@ class SetupSoldrJobStatusTests(unittest.TestCase):
         offenders = [
             f"{wf}:{job_id}"
             for wf, job_id, _, _, step in saving_sites()
-            if not states_job_status(step.get("with") or {})
+            if not states_job_status(effective_with(step))
         ]
         self.assertEqual(
             [],
@@ -381,3 +415,70 @@ class SetupSoldrDylintCacheTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+REPO_ROOT = WORKFLOWS.parent.parent
+
+
+class SetupSoldrWrapperTests(unittest.TestCase):
+    """One central setup-soldr call site (FastLED/fbuild#2412 AC1(a)).
+
+    `ci.toml`'s `[allow] setup-soldr = { only-in = ... }` says the marketplace
+    action may only be invoked from the repository's own composite, yet 19
+    workflows called it directly, so every default (bucket, endpoint, job
+    status, pinned revision) was re-typed per job and drifted (the flag table
+    in the #2412 receipt). The wrapper owns the pin; a workflow still overrides
+    any input it needs.
+    """
+
+    def test_no_workflow_calls_the_marketplace_action(self):
+        offenders = sorted(
+            f"{path.name}:{step.get('uses')}"
+            for path, doc in workflow_docs()
+            for job in (doc.get("jobs") or {}).values()
+            for step in job.get("steps") or []
+            if "forge-ci/setup-soldr" in str(step.get("uses", ""))
+        )
+        self.assertEqual(
+            [],
+            offenders,
+            "call `./.github/actions/setup-soldr`, never the marketplace action "
+            "directly (ci.toml [allow] setup-soldr)",
+        )
+
+    def test_every_workflow_step_uses_the_wrapper(self):
+        self.assertEqual(21, len(list(setup_soldr_sites())))
+
+    def test_the_wrapper_holds_the_one_action_reference(self):
+        _, steps = wrapper_action()
+        self.assertEqual(1, len(steps))
+        self.assertRegex(
+            str(steps[0].get("uses", "")),
+            r"^forge-ci/setup-soldr@v\d+$",
+            "the wrapper owns the single channel reference (#2123 moved the "
+            "exact-SHA pins to @v0); a second reference is per-workflow drift",
+        )
+
+    def test_the_wrapper_declares_every_input_a_workflow_sets(self):
+        inputs, _ = wrapper_action()
+        used = {
+            key
+            for _, _, _, _, step in setup_soldr_sites()
+            for key in (step.get("with") or {})
+        }
+        self.assertEqual(
+            [], sorted(used - set(inputs)), "the wrapper drops these inputs"
+        )
+
+    def test_the_wrapper_forwards_every_declared_input(self):
+        inputs, steps = wrapper_action()
+        forwarded = steps[0].get("with") or {}
+        self.assertEqual(sorted(inputs), sorted(forwarded))
+        for name in inputs:
+            self.assertEqual(f"${{{{ inputs.{name} }}}}", forwarded[name])
+
+    def test_the_allowlist_points_at_the_wrapper(self):
+        allow = tomllib.loads((REPO_ROOT / "ci.toml").read_text(encoding="utf-8"))[
+            "allow"
+        ]
+        self.assertEqual(".github/actions/setup-soldr", allow["setup-soldr"]["only-in"])

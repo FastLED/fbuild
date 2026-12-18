@@ -22,12 +22,15 @@ and status files for a daemon that will not exist in the next CI run.
 ## The Rust toolchain tier (`setup-soldr`)
 
 fbuild's Rust builds have their own tier, and it does not belong in
-`actions/cache`. Every `forge-ci/setup-soldr` call site in `.github/workflows/`
-passes `s3-bucket: forge-ci-cache` and `s3-endpoint:
-sfo3.digitaloceanspaces.com` (a DigitalOcean Space with a 50 GiB default
-budget, not ref-scoped, so pull requests restore the default branch's warm
-keys) and exports `SOLDR_S3_CACHE_ACCESS_KEY` / `SOLDR_S3_CACHE_SECRET_KEY`
-from workflow secrets.
+`actions/cache`. Every workflow calls `./.github/actions/setup-soldr` instead of
+the marketplace action; that composite supplies `s3-bucket: forge-ci-cache`
+and `s3-endpoint: sfo3.digitaloceanspaces.com` (a DigitalOcean Space with a
+50 GiB default budget, not ref-scoped, so pull
+requests restore the default branch's warm keys) and holds the repository's
+single `forge-ci/setup-soldr@v0` reference. Each call site exports `SOLDR_S3_CACHE_ACCESS_KEY` /
+`SOLDR_S3_CACHE_SECRET_KEY` from workflow secrets; `ci.toml`'s `[allow]
+setup-soldr` names the composite, and the guard fails when a workflow bypasses
+it.
 
 Both halves are required: `s3-bucket` on its own is inert, because setup-soldr
 keeps the remote tier off when the two env vars are absent (that is the

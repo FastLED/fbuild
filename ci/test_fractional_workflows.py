@@ -12,6 +12,7 @@ import tomllib
 import yaml
 
 from ci import render_workflows
+from ci.test_setup_soldr_cache_keys import SETUP_WRAPPER, is_setup_soldr_step
 
 # select_boards.py imports its siblings as top-level modules (`cd ci &&
 # python select_boards.py`), so give it the same import root the CI does.
@@ -231,9 +232,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         jobs = self.load("check-ubuntu.yml")["jobs"]
         for job_id in ("check", "python-facade-tests"):
             steps = [
-                step
-                for step in jobs[job_id]["steps"]
-                if "forge-ci/setup-soldr@" in step.get("uses", "")
+                step for step in jobs[job_id]["steps"] if is_setup_soldr_step(step)
             ]
             self.assertEqual(1, len(steps))
             self.assertEqual("${{ job.status }}", steps[0]["with"].get("job-status"))
@@ -242,9 +241,7 @@ class FractionalWorkflowTests(unittest.TestCase):
                 steps[0]["with"].get("save-on-failure"),
             )
         setup = next(
-            step
-            for step in jobs["check"]["steps"]
-            if "forge-ci/setup-soldr@" in step.get("uses", "")
+            step for step in jobs["check"]["steps"] if is_setup_soldr_step(step)
         )
         self.assertEqual("check-ubuntu-py312-v1", setup["with"]["cache-key-suffix"])
 
@@ -261,9 +258,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         jobs = self.load("check-ubuntu.yml")["jobs"]
         for job_id in ("check", "python-facade-tests"):
             steps = [
-                step
-                for step in jobs[job_id]["steps"]
-                if "forge-ci/setup-soldr@" in step.get("uses", "")
+                step for step in jobs[job_id]["steps"] if is_setup_soldr_step(step)
             ]
             self.assertEqual(1, len(steps))
             self.assertEqual(
@@ -272,9 +267,7 @@ class FractionalWorkflowTests(unittest.TestCase):
                 f'check-ubuntu.yml:{job_id} must set prebuild-deps-flags: ""',
             )
         glibc_steps = [
-            step
-            for step in jobs["glibc-floor"]["steps"]
-            if "forge-ci/setup-soldr@" in step.get("uses", "")
+            step for step in jobs["glibc-floor"]["steps"] if is_setup_soldr_step(step)
         ]
         self.assertEqual(1, len(glibc_steps))
         self.assertNotIn("prebuild-deps-flags", glibc_steps[0]["with"])
@@ -295,9 +288,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             and "PYTHONHOME=" in step.get("run", "")
         ]
         setup_soldr_indices = [
-            idx
-            for idx, step in enumerate(steps)
-            if "forge-ci/setup-soldr@" in step.get("uses", "")
+            idx for idx, step in enumerate(steps) if is_setup_soldr_step(step)
         ]
         self.assertEqual(1, len(pyo3_indices))
         self.assertEqual(1, len(setup_soldr_indices))
@@ -345,9 +336,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         setups = {}
         for job_id in ("dylint", "pool"):
             steps = [
-                step
-                for step in jobs[job_id]["steps"]
-                if "forge-ci/setup-soldr@" in step.get("uses", "")
+                step for step in jobs[job_id]["steps"] if is_setup_soldr_step(step)
             ]
             if steps:
                 setups[job_id] = steps
@@ -790,7 +779,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         setup = next(
             step
             for step in dylint["jobs"]["dylint"]["steps"]
-            if step.get("uses", "").startswith("forge-ci/setup-soldr@")
+            if is_setup_soldr_step(step)
         )
         self.assertEqual("dylint-unified-v2", setup["with"]["cache-key-suffix"])
         lint_job = dylint["jobs"]["dylint"]
@@ -817,7 +806,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "\n".join(step.get("run", "") for step in lint_job["steps"]),
         )
         self.assertIs(setup["with"]["dylint-output-cache"], True)
-        self.assertEqual("forge-ci/setup-soldr@v0", setup["uses"])
+        self.assertEqual(SETUP_WRAPPER, setup["uses"])
         self.assertNotIn("version", setup["with"])
         names = {step.get("name") for step in lint_job["steps"]}
         for retired in (
