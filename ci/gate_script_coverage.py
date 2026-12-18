@@ -39,11 +39,27 @@ import tomllib
 REGISTRY_PATH = Path(__file__).resolve().with_name("gate_script_tests.toml")
 SCHEMA = 1
 
-# Both invocation spellings used by the workflows: `python ci/foo.py` and
-# `python -m ci.foo`.  `-m unittest ci.test_foo` never matches (no `ci.` after
-# `-m`), and stems beginning with `test_` are skipped anyway: they are the
-# tests, not the gates.
-INVOCATION = re.compile(r"(?:ci/([a-z0-9_]+)\.py|-m\s+ci\.([a-z0-9_]+))")
+# The three invocation spellings used by the workflows: `python ci/foo.py`,
+# `python -m ci.foo`, and the directory-local `cd ci && python foo.py`.
+# `-m unittest ci.test_foo` never matches (no `ci.` after `-m`), and stems
+# beginning with `test_` are skipped anyway: they are the tests, not the gates.
+INVOCATION = re.compile(
+    r"(?:ci/([a-z0-9_]+)\.py|-m\s+ci\.([a-z0-9_]+)"
+    r"|(?<![-\w/])python3?\s+([a-z][a-z0-9_]+)\.py)"
+)
+
+# A whole-line YAML comment is prose, not an invocation. Without this,
+# `lint-subprocess.yml`'s "see `ci/build_backend.py`" comment made the PEP 517
+# backend look like a workflow-invoked gate -- and, once that lane was retired
+# (FastLED/fbuild#2413), the registry entry it had justified turned into a
+# phantom "declared but no workflow invokes it".
+COMMENT_LINE = re.compile(r"^\s*#.*$", re.MULTILINE)
+
+
+def invocation_text(text: str) -> str:
+    """A workflow's text with whole-line comments removed."""
+
+    return COMMENT_LINE.sub("", text)
 
 
 @dataclass(frozen=True)
@@ -60,8 +76,10 @@ def invoked_modules(root: Path) -> dict[str, tuple[str, ...]]:
 
     found: dict[str, set[str]] = {}
     for workflow in sorted((root / ".github" / "workflows").glob("*.yml")):
-        for match in INVOCATION.finditer(workflow.read_text(encoding="utf-8")):
-            stem = match.group(1) or match.group(2)
+        for match in INVOCATION.finditer(
+            invocation_text(workflow.read_text(encoding="utf-8"))
+        ):
+            stem = match.group(1) or match.group(2) or match.group(3)
             if stem.startswith("test_"):
                 continue
             found.setdefault(stem, set()).add(workflow.name)

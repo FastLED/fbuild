@@ -23,9 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # The measured gap on 2026-11-05 was eight workflow-invoked gates with no test.
 # All eight now have one (`audit_ignored_tests`, `check_fbuild_path_baseline`,
 # `check_flash_offsets`, `cancel_superseded`, `check_dylint_allowlists`,
-# `validate_boards`, `build_backend`, `build_qemu_linux_runtime`), so the budget
-# is zero and a new gate must arrive with its test. Raising this number means the
-# class regrew.
+# `validate_boards`, `build_qemu_linux_runtime`, and `build_backend`, which the
+# registry has since dropped: it was never workflow-invoked, only named in a
+# comment -- FastLED/fbuild#2413), so the budget is zero and a new gate must
+# arrive with its test. Raising this number means the class regrew.
 MAX_UNTESTED = 0
 
 WORKFLOW = """\
@@ -86,13 +87,38 @@ class GateCoverageCase(unittest.TestCase):
     def problems(self, registry, budget: int = 0) -> list[str]:
         return coverage.violations(self.fixture.root, registry, budget)
 
-    def test_inventory_finds_both_invocation_spellings(self) -> None:
+    def test_inventory_finds_every_invocation_spelling(self) -> None:
         self.fixture.gate("alpha")
-        self.fixture.gate("beta", invocation="run: python -m ci.beta --fail\n")
+        # One workflow exercises the two non-path spellings: `-m ci.beta` and
+        # the directory-local `cd ci && python gamma.py` that ci-minimal.yml
+        # uses for ci/select_boards.py.
+        self.fixture.gate(
+            "beta",
+            invocation=(
+                "run: python -m ci.beta --fail\n"
+                "run: cd ci && uv run python gamma.py --matrix\n"
+            ),
+        )
         self.assertEqual(
             coverage.invoked_modules(self.fixture.root),
-            {"alpha": ("alpha.yml",), "beta": ("ci-test.yml",)},
+            {
+                "alpha": ("alpha.yml",),
+                "beta": ("ci-test.yml",),
+                "gamma": ("ci-test.yml",),
+            },
         )
+
+    def test_a_mention_in_a_comment_is_not_an_invocation(self) -> None:
+        # `lint-subprocess.yml` said "see `ci/build_backend.py`" in a comment,
+        # which made the PEP 517 backend look like a workflow-invoked gate and,
+        # after FastLED/fbuild#[REDACTED:ADDRESS], left a phantom registry
+        # entry that failed as "declared but no workflow invokes it".
+        (self.fixture.workflows / "commented.yml").write_text(
+            "jobs:\n  gate:\n    steps:\n      # see ci/phantom.py for why\n"
+            "      - run: echo done\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(coverage.invoked_modules(self.fixture.root), {})
 
     def test_unregistered_gate_is_a_violation(self) -> None:
         self.fixture.gate("alpha")

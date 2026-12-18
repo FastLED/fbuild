@@ -23,12 +23,6 @@ tests = ["ci/test_artifact_serving_bench.py"]
 [scripts.audit_ignored_tests]
 tests = ["ci/test_audit_ignored_tests.py"]
 
-[scripts.build_backend]
-# The PEP 517/660 backend every `pip install .` goes through: staleness cache
-# key (mtime + cargo profile + non-empty), atomic staging, cargo artifact
-# selection, and real wheel assembly (RECORD hashes/modes, METADATA, tag).
-tests = ["ci/test_build_backend.py"]
-
 [scripts.build_qemu_linux_runtime]
 # The QEMU runtime-library bundle builder: the closure walk/verification run
 # for real against a stubbed `ldd`, the constants shared with `esp_qemu*.rs`

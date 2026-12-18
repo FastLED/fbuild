@@ -842,7 +842,6 @@ class FractionalWorkflowTests(unittest.TestCase):
             full["jobs"]["boards"]["with"]["checkout_ref"],
         )
         for job, workflow_name, file_job in (
-            ("fmt", "fmt.yml", "fmt"),
             ("validate_boards", "validate-boards.yml", "validate-boards"),
             ("crate_gate", "crate-gate.yml", "crate-gate"),
         ):
@@ -855,18 +854,40 @@ class FractionalWorkflowTests(unittest.TestCase):
             )
             self.assertIn("workflow_call", self.load(workflow_name)[True])
             jobs = self.load(workflow_name)["jobs"]
-            if workflow_name == "fmt.yml":
-                self.assertEqual(
-                    "${{ inputs.ref || github.event.pull_request.head.sha }}",
-                    jobs["fmt"]["steps"][0]["with"]["ref"],
-                )
-            else:
-                self.assertEqual(
-                    "${{ inputs.ref }}", jobs[file_job]["steps"][0]["with"]["ref"]
-                )
+            self.assertEqual(
+                "${{ inputs.ref }}", jobs[file_job]["steps"][0]["with"]["ref"]
+            )
             self.assertIn(
                 "inputs.ref != ''", self.load(workflow_name)["concurrency"]["group"]
             )
+
+    def test_full_tier_does_not_duplicate_the_fmt_lane(self):
+        # FastLED/fbuild#2413 AC1(a): dylint.yml runs `soldr lint`, whose steps
+        # are [fmt, clippy, dylint] (Cargo.toml [workspace.metadata.soldr.lint]),
+        # so a second `fmt.yml` call in ci-full re-checked the same bytes on a
+        # second runner. Assert the duplicate is gone AND that the covering step
+        # is still declared -- otherwise the test would pass on a deleted gate.
+        full = self.load("ci-full.yml")
+        self.assertNotIn("fmt", full["jobs"])
+        called = {str(job.get("uses")) for job in full["jobs"].values()}
+        self.assertNotIn("./.github/workflows/fmt.yml", called)
+        self.assertIn("./.github/workflows/dylint.yml", called)
+        lint = tomllib.loads(
+            (render_workflows.REPO / "Cargo.toml").read_text(encoding="utf-8")
+        )["workspace"]["metadata"]["soldr"]["lint"]
+        self.assertEqual(["fmt", "clippy", "dylint"], lint["steps"])
+        lint_run = next(
+            step["run"]
+            for step in self.load("dylint.yml")["jobs"]["dylint"]["steps"]
+            if step.get("name") == "Soldr lint"
+        )
+        self.assertIn("soldr lint rust --check --cross-dylint", lint_run)
+        # fmt.yml stays dispatchable on its own by hand; it must not regain a
+        # PR/push trigger (that would be the same duplication from the other side).
+        fmt = self.load("fmt.yml")
+        self.assertNotIn("pull_request", fmt[True])
+        self.assertNotIn("push", fmt[True])
+        self.assertIn("workflow_dispatch", fmt[True])
 
     def test_fast_matrix_matches_selected_boards(self):
         selected = [
@@ -1350,7 +1371,6 @@ class FractionalWorkflowTests(unittest.TestCase):
                 "acceptance",
                 "bench",
                 "qemu",
-                "fmt",
                 "validate_boards",
                 "crate_gate",
             },
@@ -1375,7 +1395,6 @@ class FractionalWorkflowTests(unittest.TestCase):
                     "ACCEPTANCE",
                     "BENCH",
                     "QEMU",
-                    "FMT",
                     "VALIDATE_BOARDS",
                     "CRATE_GATE",
                 )
@@ -1383,7 +1402,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         )
         with tempfile.NamedTemporaryFile() as output:
             env["GITHUB_OUTPUT"] = output.name
-            for missing in ("FMT", "VALIDATE_BOARDS", "CRATE_GATE"):
+            for missing in ("VALIDATE_BOARDS", "CRATE_GATE"):
                 with self.subTest(missing=missing):
                     result = subprocess.run(
                         ["bash", "-e", "-c", script],

@@ -150,7 +150,6 @@ cache-actions     = { only-in = ".github/actions/setup" }
 "crate-gate.yml"                 = ["push:main", "pull_request", "workflow_dispatch", "workflow_call"]
 "dylint.yml"                     = ["workflow_dispatch", "workflow_call"]
 "fmt.yml"                        = ["workflow_dispatch", "workflow_call"]
-"lint-subprocess.yml"            = ["workflow_dispatch", "push:main", "pull_request"]
 "loc-gate.yml"                   = ["push:main", "pull_request", "workflow_dispatch"]
 "validate-boards.yml"            = ["workflow_dispatch", "workflow_call", "push:main", "pull_request"]
 "hw-ci.yml"                      = ["schedule", "pull_request", "workflow_dispatch"]
