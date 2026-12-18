@@ -74,7 +74,7 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.candidate_sha }}
           persist-credentials: false
-      - uses: forge-ci/setup-soldr@v0
+      - uses: ./.github/actions/setup-soldr
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com

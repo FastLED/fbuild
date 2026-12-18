@@ -143,7 +143,7 @@ jobs:
       - name: Setup soldr
         id: setup-soldr
         timeout-minutes: 10
-        uses: forge-ci/setup-soldr@v0
+        uses: ./.github/actions/setup-soldr
         with:
           s3-bucket: forge-ci-cache
           s3-endpoint: sfo3.digitaloceanspaces.com

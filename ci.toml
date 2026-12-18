@@ -139,7 +139,7 @@ tools             = ["soldr", "uv", "python", "python3", "git", "gh", "bosn"]
 secrets           = ["PROJECT_APP_PRIVATE_KEY", "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE", "AZURE_SIGN_PUBLISHER"]
 platform-selector = "ci/select_boards.py"
 platform-code     = ["ci/select_boards.py"]
-setup-soldr       = { only-in = ".github/actions/setup" }
+setup-soldr       = { only-in = ".github/actions/setup-soldr" }
 cache-actions     = { only-in = ".github/actions/setup" }
 
 [allow.workflows]

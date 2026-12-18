@@ -1,0 +1,143 @@
+name: "Set up soldr (fleet wrapper)"
+description: >
+  The one call site for forge-ci/setup-soldr. Every workflow uses this
+  composite instead of the marketplace step so the fleet cache tier, the
+  action reference and the input defaults cannot drift per workflow
+  (FastLED/fbuild#2412; `ci.toml` `[allow] setup-soldr`). Inputs are forwarded
+  verbatim, so a workflow may still override any of them.
+author: "FastLED"
+branding:
+  icon: "terminal"
+  color: "green"
+
+inputs:
+  s3-bucket:
+    description: "S3-compatible remote cache bucket."
+    required: false
+    default: "forge-ci-cache"
+  s3-cache-limit:
+    description: "High watermark for the bucket (e.g. 50G, 500GiB, 1TB); only merge_group runs evict, least recently used first. Empty keeps setup-soldr's own policy."
+    required: false
+    default: ""
+  s3-endpoint:
+    description: "S3 endpoint host for the bucket."
+    required: false
+    default: "sfo3.digitaloceanspaces.com"
+  cache-key-suffix:
+    description: "Optional extra suffix appended to the cache key."
+    required: false
+    default: ""
+  prebuild-deps:
+    description: "Pre-build dependencies via `soldr cook` before the workflow's own cargo invocations."
+    required: false
+    default: "soldr-cook"
+  linker:
+    description: "Linker override forwarded as SOLDR_LINKER for `soldr cargo ...` builds (requires soldr 0.7.19+)."
+    required: false
+    default: ""
+  cache:
+    description: "Umbrella switch for all caching layers."
+    required: false
+    default: "true"
+  cache-payload-warn-bytes:
+    description: "Soft notice threshold for tar-backed cache saves, measured before compression."
+    required: false
+    default: ""
+  build-cache:
+    description: "Restore and save Soldr/zccache build cache state across workflow runs."
+    required: false
+    default: ""
+  prebuild-deps-flags:
+    description: "Additional flags forwarded to `soldr cook`."
+    required: false
+    default: "--release"
+  save-cache:
+    description: "Governs every durable Actions-cache save."
+    required: false
+    default: "auto"
+  cache-preset:
+    description: "One-line cache policy umbrella."
+    required: false
+    default: ""
+  job-status:
+    description: "Set it to the `job.status` expression in the workflow (README shows the line)."
+    required: false
+    default: ""
+  save-on-failure:
+    description: "\"true\" saves every layer, build outputs included, even when the job failed or was cancelled (the behaviour before #559)."
+    required: false
+    default: "false"
+  toolchain:
+    description: "Override the exact Rust toolchain channel string."
+    required: false
+    default: ""
+  cargo-registry-cache:
+    description: "When \"true\", setup-soldr manages a separate actions/cache step for ~/.cargo/registry."
+    required: false
+    default: ""
+  dylint:
+    description: "Enable Dylint mode (nightly toolchain, prepared components and driver, managed tool dirs)."
+    required: false
+    default: "false"
+  dylint-cache:
+    description: "Explicit opt-in cache for Dylint tooling."
+    required: false
+    default: "false"
+  dylint-foundation-cache:
+    description: "Cache the exact Dylint nightly, required components, tools, and driver."
+    required: false
+    default: "true"
+  dylint-output-cache:
+    description: "Reserve Dylint's isolated plugin/workspace output cache policy."
+    required: false
+    default: "true"
+  ci-tests:
+    description: "Prepare the prescribed CI-test domain without running a hidden test command."
+    required: false
+    default: "false"
+  dylint-toolchain:
+    description: "Nightly Rust toolchain used by the Dylint driver; empty resolves to the action's toolchain."
+    required: false
+    default: ""
+  cargo-dylint-version:
+    description: "cargo-dylint version materialized by Soldr in Dylint mode."
+    required: false
+    default: "6.2.0"
+  dylint-link-version:
+    description: "dylint-link version materialized by Soldr in Dylint mode."
+    required: false
+    default: "6.2.0"
+
+runs:
+  using: "composite"
+  steps:
+    # The ONE `forge-ci/setup-soldr` reference in the repository
+    # (`ci.toml` `[allow] setup-soldr`; FastLED/fbuild#2412). The floating
+    # major tag is deliberate: #2123 moved the nine exact-SHA pins here, and
+    # forge-ci/kernal-api's `.github/actions/soldr` wrapper holds the same ref.
+    - uses: forge-ci/setup-soldr@v0
+      with:
+        s3-bucket: ${{ inputs.s3-bucket }}
+        s3-cache-limit: ${{ inputs.s3-cache-limit }}
+        s3-endpoint: ${{ inputs.s3-endpoint }}
+        cache-key-suffix: ${{ inputs.cache-key-suffix }}
+        prebuild-deps: ${{ inputs.prebuild-deps }}
+        linker: ${{ inputs.linker }}
+        cache: ${{ inputs.cache }}
+        cache-payload-warn-bytes: ${{ inputs.cache-payload-warn-bytes }}
+        build-cache: ${{ inputs.build-cache }}
+        prebuild-deps-flags: ${{ inputs.prebuild-deps-flags }}
+        save-cache: ${{ inputs.save-cache }}
+        cache-preset: ${{ inputs.cache-preset }}
+        job-status: ${{ inputs.job-status }}
+        save-on-failure: ${{ inputs.save-on-failure }}
+        toolchain: ${{ inputs.toolchain }}
+        cargo-registry-cache: ${{ inputs.cargo-registry-cache }}
+        dylint: ${{ inputs.dylint }}
+        dylint-cache: ${{ inputs.dylint-cache }}
+        dylint-foundation-cache: ${{ inputs.dylint-foundation-cache }}
+        dylint-output-cache: ${{ inputs.dylint-output-cache }}
+        ci-tests: ${{ inputs.ci-tests }}
+        dylint-toolchain: ${{ inputs.dylint-toolchain }}
+        cargo-dylint-version: ${{ inputs.cargo-dylint-version }}
+        dylint-link-version: ${{ inputs.dylint-link-version }}
