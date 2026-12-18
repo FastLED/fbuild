@@ -1,8 +1,8 @@
 """Tests for ci/find_direct_subprocess.py (FastLED/fbuild#141).
 
-The gate runs with ``--fail`` in ``check-ubuntu.yml`` and
-``lint-subprocess.yml``, so both of its faces are load-bearing and neither was
-covered: a skip that is too eager turns an innocent comment or test fixture
+The gate runs with ``--fail`` in ``check-ubuntu.yml`` (the standalone
+``lint-subprocess.yml`` copy was retired -- FastLED/fbuild#2413), so both of its
+faces are load-bearing and neither was covered: a skip that is too eager turns an innocent comment or test fixture
 into a red build, and an allowlist that accepts a bare marker silently
 pre-authorises every future direct spawn at that site.  These tests drive the
 production scanner over synthetic Rust files and the real workspace.

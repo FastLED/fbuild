@@ -964,7 +964,6 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + "    with:\n"
             + f"      ref: {verified_ref}\n"
             for job, workflow in (
-                ("fmt", "fmt.yml"),
                 ("validate_boards", "validate-boards.yml"),
                 ("crate_gate", "crate-gate.yml"),
             )
@@ -1045,7 +1044,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + ("    name: Full coverage\n" if full else "    name: ci-test coverage\n")
             + "    if: always()\n"
             + (
-                "    needs: [verify, boards, linux, windows, macos, dylint, acceptance, bench, qemu, fmt, validate_boards, crate_gate]\n"
+                "    needs: [verify, boards, linux, windows, macos, dylint, acceptance, bench, qemu, validate_boards, crate_gate]\n"
                 if full
                 else "    needs: [verify, boards, linux]\n"
             )
@@ -1067,7 +1066,6 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
                 "          ACCEPTANCE: ${{ needs.acceptance.result }}\n"
                 "          BENCH: ${{ needs.bench.result }}\n"
                 "          QEMU: ${{ needs.qemu.result }}\n"
-                "          FMT: ${{ needs.fmt.result }}\n"
                 "          VALIDATE_BOARDS: ${{ needs.validate_boards.result }}\n"
                 "          CRATE_GATE: ${{ needs.crate_gate.result }}\n"
                 if full
@@ -1080,7 +1078,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + "            exit 1\n"
             + "          fi\n"
             + (
-                '          for result in "$VERIFY" "$BOARDS" "$LINUX" "$WINDOWS" "$MACOS" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$FMT" "$VALIDATE_BOARDS" "$CRATE_GATE"; do\n'
+                '          for result in "$VERIFY" "$BOARDS" "$LINUX" "$WINDOWS" "$MACOS" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$VALIDATE_BOARDS" "$CRATE_GATE"; do\n'
                 if full
                 else '          for result in "$VERIFY" "$BOARDS" "$LINUX"; do\n'
             )

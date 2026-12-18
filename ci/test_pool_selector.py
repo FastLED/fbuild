@@ -43,10 +43,18 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "crate-gate.yml": ("crate-gate",),
     "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
-    "lint-subprocess.yml": ("lint-subprocess",),
     "loc-gate.yml": ("loc-gate",),
     "template_build.yml": ("build",),
     "validate-boards.yml": ("validate-boards",),
+}
+
+# Workflows retired because a required lane already runs their only command.
+RETIRED: dict[str, str] = {
+    "lint-subprocess.yml": (
+        "check-ubuntu.yml:check runs the identical `find_direct_subprocess.py "
+        "--fail` step on every PR and push, so the standalone lane was a second "
+        "Dell lease for a 3 s script (FastLED/fbuild#2413)"
+    ),
 }
 
 # Selectors that offer the Dell pool to trusted same-repository pull requests
@@ -275,6 +283,22 @@ class SinglePinTests(unittest.TestCase):
             with self.subTest(workflow=name, job=job_id):
                 self.assertRegex(ref, r"^[0-9a-f]{40}$")
                 self.assertEqual(pinned, ref)
+
+
+class RetiredWorkflowTests(unittest.TestCase):
+    def test_retired_workflows_stay_retired_and_their_guard_still_runs(self) -> None:
+        # A retired lane must not creep back (a stale copy would silently take a
+        # Dell lease again), and its guard must survive somewhere required --
+        # otherwise the retirement deleted the check instead of the duplicate.
+        ubuntu = (WORKFLOWS / "check-ubuntu.yml").read_text(encoding="utf-8")
+        for name, reason in RETIRED.items():
+            with self.subTest(workflow=name):
+                self.assertTrue(reason)
+                self.assertFalse((WORKFLOWS / name).exists())
+                self.assertNotIn(name, ROUTED)
+        self.assertIn(
+            "uv run --no-project python ci/find_direct_subprocess.py --fail", ubuntu
+        )
 
 
 class CompletenessTests(unittest.TestCase):
