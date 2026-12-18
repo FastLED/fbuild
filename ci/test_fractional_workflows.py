@@ -494,6 +494,71 @@ class FractionalWorkflowTests(unittest.TestCase):
                 consumer_name,
             )
 
+    def test_windows_and_macos_check_lanes_sweep_with_nextest(self):
+        """The Windows/macOS `check` jobs must sweep with nextest (#2504).
+
+        #2411 scoped the runner swap to check-ubuntu.yml:check, so these two
+        lanes kept `soldr cargo test --workspace` and libtest's shared thread
+        pool. A swap is incomplete without the doctest half: `cargo test` runs
+        doc examples and nextest never does, so each lane needs its own
+        `soldr cargo test --workspace --doc` step. The `#[ignore]` hardware
+        steps stay on `cargo test` -- they are not silently converted.
+        """
+        for workflow, job_id in (
+            ("check-windows.yml", "check"),
+            ("check-macos.yml", "test"),
+        ):
+            with self.subTest(workflow=workflow):
+                self._assert_nextest_sweep_lane(
+                    self.load(workflow)["jobs"][job_id], workflow
+                )
+
+    def _assert_nextest_sweep_lane(self, job: dict, workflow: str) -> None:
+        sweep = "soldr cargo nextest run --workspace"
+        doctest = "soldr cargo test --workspace --doc"
+        commands: list[tuple[str, str]] = []
+        for step in job.get("steps", []):
+            for line in step.get("run", "").splitlines():
+                command = line.strip()
+                if command.startswith(WRAPPER):
+                    command = command[len(WRAPPER) :]
+                if command.startswith(TEST_COMMANDS):
+                    commands.append((str(step.get("name", "")), command))
+        sweeps = [name for name, command in commands if command == sweep]
+        self.assertEqual(
+            1, len(sweeps), f"{workflow}: expected one `{sweep}`: {commands}"
+        )
+        # soldr measures test admission from CPU + memory headroom; an inherited
+        # job environment can pin all three knobs and defeat the measurement.
+        sweep_step = next(step for step in job["steps"] if sweep in step.get("run", ""))
+        self.assertIn(
+            "unset CARGO_BUILD_JOBS SOLDR_JOBS NEXTEST_TEST_THREADS",
+            sweep_step["run"].splitlines(),
+            workflow,
+        )
+        # libtest must not also run the whole workspace: that is the sweep the
+        # swap exists to remove (and it doubles the wall clock).
+        legacy = [
+            name
+            for name, command in commands
+            if command == "soldr cargo test --workspace"
+        ]
+        self.assertEqual(
+            [], legacy, f"{workflow}: libtest workspace sweep kept: {legacy}"
+        )
+        doctests = [name for name, command in commands if command == doctest]
+        self.assertEqual(1, len(doctests), f"{workflow}: expected one `{doctest}`")
+        ignored = [command for _, command in commands if "--ignored" in command]
+        # The `#[ignore]` hardware steps are the reason the swap is scoped: they
+        # are not silently converted, so they must still be libtest commands.
+        self.assertEqual(
+            [], [command for command in ignored if "nextest" in command], workflow
+        )
+        if workflow == "check-windows.yml":
+            self.assertGreaterEqual(
+                len(ignored), 5, f"{workflow}: hardware steps disappeared: {commands}"
+            )
+
     def test_workspace_graph_guard_rejects_package_and_feature_drift(self):
         """Negative fixtures: guard catches `-p <crate>` AND `--workspace` feature-flag drift."""
         for bad_cmd in (
