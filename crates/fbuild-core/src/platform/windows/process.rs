@@ -101,8 +101,8 @@ pub(crate) fn configure_tokio_owner_death(
 /// PATH override. Report whether `exe_name` would so resolve.
 pub(crate) fn system_exe_fallback_resolves(exe_name: &str) -> bool {
     let bare = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
-    let windir = std::env::var_os("WINDIR")
-        .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    let windir =
+        std::env::var_os("WINDIR").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
     std::path::Path::new(&windir)
         .join(format!("{bare}.exe"))
         .exists()
@@ -181,7 +181,9 @@ pub(crate) fn launch_elevated(
             "cannot read elevated process exit status",
         ));
     }
-    Ok(super::super::process::ElevationOutcome::Completed(exit_code))
+    Ok(super::super::process::ElevationOutcome::Completed(
+        exit_code,
+    ))
 }
 
 /// Owner-death here is not tied to the forking thread, so contained children
@@ -313,8 +315,7 @@ pub(crate) fn command_environment(
     program: &str,
     overlay: Option<&[(&str, &str)]>,
 ) -> Option<Vec<(String, String)>> {
-    let mut environment: std::collections::BTreeMap<String, String> =
-        std::env::vars().collect();
+    let mut environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     if let Some(executable_dir) = std::path::Path::new(program).parent() {
         let executable_dir = executable_dir.to_string_lossy();
         if !executable_dir.is_empty() {
@@ -323,7 +324,10 @@ pub(crate) fn command_environment(
                 .or_else(|| environment.get("Path"))
                 .cloned()
                 .unwrap_or_default();
-            environment.insert("PATH".to_string(), format!("{executable_dir};{current_path}"));
+            environment.insert(
+                "PATH".to_string(),
+                format!("{executable_dir};{current_path}"),
+            );
         }
     }
     if environment.contains_key("MSYSTEM") || environment.contains_key("MSYS") {
@@ -341,8 +345,21 @@ pub(crate) fn command_environment(
 fn strip_msys_environment(environment: &mut std::collections::BTreeMap<String, String>) {
     const PREFIXES: &[&str] = &["MSYS", "MINGW", "CHERE", "ORIGINAL_PATH"];
     const EXACT: &[&str] = &[
-        "SHELL", "SHLVL", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMPDIR", "TMP",
-        "TEMP", "_", "!", "POSIXLY_CORRECT", "EXECIGNORE", "HOSTTYPE", "MACHTYPE", "OSTYPE",
+        "SHELL",
+        "SHLVL",
+        "TERM",
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "_",
+        "!",
+        "POSIXLY_CORRECT",
+        "EXECIGNORE",
+        "HOSTTYPE",
+        "MACHTYPE",
+        "OSTYPE",
         "CONFIG_SITE",
     ];
     environment.retain(|key, _| {
@@ -365,13 +382,15 @@ fn strip_msys_environment(environment: &mut std::collections::BTreeMap<String, S
 }
 
 #[cfg(test)]
-pub(crate) fn create_path_probe(directory: &std::path::Path) -> std::io::Result<super::super::process::PathProbe> {
+pub(crate) fn create_path_probe(
+    directory: &std::path::Path,
+) -> std::io::Result<super::super::process::PathProbe> {
     let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "SystemRoot is not set")
     })?;
     let source = std::path::Path::new(&system_root)
-    .join("System32")
-    .join("cmd.exe");
+        .join("System32")
+        .join("cmd.exe");
     let path = directory.join("fbuild_1219_probe.exe");
     std::fs::copy(source, &path)?;
     Ok(super::super::process::PathProbe {
@@ -494,12 +513,7 @@ extern "system" {
         add: i32,
     ) -> i32;
     fn CreateJobObjectW(security_attrs: Handle, name: *const u16) -> Handle;
-    fn SetInformationJobObject(
-        job: Handle,
-        info_class: i32,
-        info: Handle,
-        info_len: u32,
-    ) -> i32;
+    fn SetInformationJobObject(job: Handle, info_class: i32, info: Handle, info_len: u32) -> i32;
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
     fn OpenProcess(desired_access: u32, inherit: i32, pid: u32) -> Handle;
     fn CloseHandle(handle: Handle) -> i32;

@@ -40,7 +40,9 @@ fn region_uf2_addresses_are_contiguous_and_inside_the_region() {
     let image = vec![0x5Au8; 300];
     let uf2 = encode_uf2_for_region(&image, 0x1017_f000).expect("region uf2");
     let addresses: Vec<u32> = uf2
-        .chunks_exact(UF2_BLOCK_SIZE)
+        .as_chunks::<UF2_BLOCK_SIZE>()
+        .0
+        .iter()
         .map(|block| block_field(block, 12))
         .collect();
     assert_eq!(addresses, vec![0x1017_f000, 0x1017_f100]);
@@ -114,7 +116,9 @@ fn region_uf2_covers_a_full_half_megabyte_partition() {
     let uf2 = encode_uf2_for_region(&image, 0x1017_f000).expect("region uf2");
     assert_eq!(uf2.len() / UF2_BLOCK_SIZE, 2048);
     let addresses: Vec<u32> = uf2
-        .chunks_exact(UF2_BLOCK_SIZE)
+        .as_chunks::<UF2_BLOCK_SIZE>()
+        .0
+        .iter()
         .map(|block| block_field(block, 12))
         .collect();
     assert_eq!(addresses[0], 0x1017_f000);

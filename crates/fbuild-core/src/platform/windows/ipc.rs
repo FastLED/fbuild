@@ -10,9 +10,7 @@ pub(crate) type LocalStream = LocalSocketStream;
 
 pub(crate) fn bind_local(endpoint: &str) -> std::io::Result<LocalListener> {
     let name = endpoint.to_ns_name::<GenericNamespaced>()?;
-    let security = SecurityDescriptor::deserialize(widestring::u16cstr!(
-        "D:P(A;;GA;;;OW)"
-    ))?;
+    let security = SecurityDescriptor::deserialize(widestring::u16cstr!("D:P(A;;GA;;;OW)"))?;
     ListenerOptions::new()
         .name(name)
         .security_descriptor(security)
@@ -57,7 +55,9 @@ pub(crate) fn bind_tcp_listener(
     socket
         .set_nonblocking(true)
         .map_err(|source| TcpListenerError::setup("set TCP listener nonblocking", source))?;
-    socket.bind(&address.into()).map_err(TcpListenerError::Bind)?;
+    socket
+        .bind(&address.into())
+        .map_err(TcpListenerError::Bind)?;
     socket
         .listen(128)
         .map_err(|source| TcpListenerError::setup("listen on TCP endpoint", source))?;

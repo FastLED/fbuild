@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = "1.95.0"
+PIN = "1.98.1"
 OLD_PIN = "1.94" + ".1"
 OWNED_FILES = (
     ".clippy.toml",

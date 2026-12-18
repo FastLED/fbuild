@@ -266,7 +266,9 @@ pub(crate) fn command_environment(
 }
 
 #[cfg(test)]
-pub(crate) fn create_path_probe(directory: &std::path::Path) -> std::io::Result<super::super::process::PathProbe> {
+pub(crate) fn create_path_probe(
+    directory: &std::path::Path,
+) -> std::io::Result<super::super::process::PathProbe> {
     let path = directory.join("fbuild_1219_probe");
     std::fs::write(&path, "#!/bin/sh\necho overlay-marker\n")?;
     super::fs::set_executable(&path)?;

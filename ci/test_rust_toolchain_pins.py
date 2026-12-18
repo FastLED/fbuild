@@ -10,10 +10,10 @@ class RustToolchainPinTests(unittest.TestCase):
         self.assertFalse(check_rust_toolchain_pins.validate())
 
     def test_selected_release_is_cfg_select_msrv(self) -> None:
-        self.assertEqual(check_rust_toolchain_pins.PIN, "1.95.0")
+        self.assertEqual(check_rust_toolchain_pins.PIN, "1.98.1")
 
     def test_actual_workflow_field_cannot_hide_drift_behind_comment(self) -> None:
-        text = "# keep 1.95.0 in this comment\n      toolchain: 1.96.0\n"
+        text = "# keep 1.98.1 in this comment\n      toolchain: 1.99.0\n"
 
         failures = check_rust_toolchain_pins.validate_owned_text(
             ".github/workflows/dylint.yml", text
@@ -24,18 +24,18 @@ class RustToolchainPinTests(unittest.TestCase):
     def test_additional_divergent_field_cannot_hide_behind_canonical_field(
         self,
     ) -> None:
-        text = "      toolchain: 1.95.0\n      toolchain: 1.96.0\n"
+        text = "      toolchain: 1.98.1\n      toolchain: 1.99.0\n"
 
         failures = check_rust_toolchain_pins.validate_owned_text(
             ".github/workflows/dylint.yml", text
         )
 
         self.assertTrue(
-            any("noncanonical Rust pin 1.96.0" in failure for failure in failures)
+            any("noncanonical Rust pin 1.99.0" in failure for failure in failures)
         )
 
     def test_new_file_pin_is_discovered_without_an_allowlist_entry(self) -> None:
-        for selector in ("1.96.0", "1.96", "stable", "nightly"):
+        for selector in ("1.99.0", "1.96", "stable", "nightly"):
             with self.subTest(selector=selector):
                 failures = check_rust_toolchain_pins.validate_discovered_pins(
                     ".github/workflows/new-rust-job.yml",

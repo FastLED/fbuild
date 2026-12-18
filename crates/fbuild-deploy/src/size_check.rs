@@ -106,7 +106,7 @@ fn parse_intel_hex_record(line: &str, line_no: usize, artifact: &Path) -> Result
 
     let mut checksum: u8 = 0;
     let mut record_type: u8 = 0;
-    for (idx, pair) in bytes.chunks_exact(2).enumerate() {
+    for (idx, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let value = parse_hex_byte(pair).ok_or_else(|| fail("invalid hex digit"))?;
         checksum = checksum.wrapping_add(value);
         if idx == 3 {

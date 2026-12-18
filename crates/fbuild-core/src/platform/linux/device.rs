@@ -170,11 +170,7 @@ mod tests {
     // Build a fake `/sys/class/tty/<port>/device/driver` symlink
     // pointing at a fake driver dir under a tmp root, then ask
     // detect_with_sysfs_root to classify it.
-    fn build_fake_sysfs_tree(
-        sysfs_root: &std::path::Path,
-        port_stem: &str,
-        driver_name: &str,
-    ) {
+    fn build_fake_sysfs_tree(sysfs_root: &std::path::Path, port_stem: &str, driver_name: &str) {
         let device_dir = sysfs_root
             .join("class")
             .join("tty")
@@ -267,8 +263,14 @@ mod tests {
         // qcserial, mos7720) should classify as a bridge because
         // anything not literally `cdc_acm` is by construction a
         // chip-specific bridge.
-        assert_eq!(classify_driver("qcserial"), KernelDriverClass::UsbSerialBridge);
-        assert_eq!(classify_driver("pl2303"), KernelDriverClass::UsbSerialBridge);
+        assert_eq!(
+            classify_driver("qcserial"),
+            KernelDriverClass::UsbSerialBridge
+        );
+        assert_eq!(
+            classify_driver("pl2303"),
+            KernelDriverClass::UsbSerialBridge
+        );
         assert_eq!(
             classify_driver("totally-not-a-driver"),
             KernelDriverClass::UsbSerialBridge

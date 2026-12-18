@@ -17,9 +17,8 @@ use std::ptr;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_Status, CM_Get_Device_IDW, CM_Get_Parent, CR_NO_SUCH_DEVINST, CR_SUCCESS,
-    DICS_FLAG_GLOBAL, DIREG_DEV, HDEVINFO, MAX_DEVICE_ID_LEN, SP_DEVINFO_DATA,
-    SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID, SPDRP_LOCATION_INFORMATION, SPDRP_MFG,
-    SetupDiClassGuidsFromNameW,
+    DICS_FLAG_GLOBAL, DIREG_DEV, HDEVINFO, MAX_DEVICE_ID_LEN, SP_DEVINFO_DATA, SPDRP_FRIENDLYNAME,
+    SPDRP_HARDWAREID, SPDRP_LOCATION_INFORMATION, SPDRP_MFG, SetupDiClassGuidsFromNameW,
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
     SetupDiGetDeviceInstanceIdW, SetupDiGetDevicePropertyW, SetupDiGetDeviceRegistryPropertyW,
     SetupDiOpenDevRegKey,
@@ -165,7 +164,9 @@ fn get_ports_guids() -> io::Result<Vec<GUID>> {
                 )
             };
             if res == FALSE {
-                return Err(io::Error::other("Unable to determine number of Ports GUIDs"));
+                return Err(io::Error::other(
+                    "Unable to determine number of Ports GUIDs",
+                ));
             }
             let len_cmp = guid_buffer.len().cmp(&(num_guids as usize));
             if len_cmp == std::cmp::Ordering::Less {
@@ -214,8 +215,7 @@ impl<'hwid> HwidMatches<'hwid> {
                 let index = tail
                     .char_indices()
                     .find(|&(_, char)| {
-                        !(char.is_alphanumeric()
-                            || CONNECTOR_PUNCTUATION_SELECTION.contains(&char))
+                        !(char.is_alphanumeric() || CONNECTOR_PUNCTUATION_SELECTION.contains(&char))
                     })
                     .map(|(index, _)| index)
                     .unwrap_or(tail.len());
@@ -304,9 +304,8 @@ impl Iterator for PortDevices {
                 Reserved: 0,
             },
         };
-        let res = unsafe {
-            SetupDiEnumDeviceInfo(self.hdi, self.dev_idx, &mut port_dev.devinfo_data)
-        };
+        let res =
+            unsafe { SetupDiEnumDeviceInfo(self.hdi, self.dev_idx, &mut port_dev.devinfo_data) };
         if res == FALSE {
             None
         } else {
@@ -333,9 +332,8 @@ impl PortDevice {
     fn parent_instance_id(&mut self) -> Option<String> {
         let mut result_buf = [0u16; MAX_PATH as usize];
         let mut parent_device_instance_id = 0;
-        let res = unsafe {
-            CM_Get_Parent(&mut parent_device_instance_id, self.devinfo_data.DevInst, 0)
-        };
+        let res =
+            unsafe { CM_Get_Parent(&mut parent_device_instance_id, self.devinfo_data.DevInst, 0) };
         if res == CR_SUCCESS {
             let buffer_len = result_buf.len() - 1;
             let res = unsafe {
@@ -680,8 +678,8 @@ mod tests {
 
     #[test]
     fn non_composite_device_has_no_interface() {
-        let info = parse_usb_port_info(r"USB\VID_303A&PID_1001\B4:3A:45:B0:08:24", None)
-            .expect("parse");
+        let info =
+            parse_usb_port_info(r"USB\VID_303A&PID_1001\B4:3A:45:B0:08:24", None).expect("parse");
         assert_eq!(info.vid, 0x303A);
         assert_eq!(info.interface, None);
         assert_eq!(info.serial_number.as_deref(), Some("B4:3A:45:B0:08:24"));

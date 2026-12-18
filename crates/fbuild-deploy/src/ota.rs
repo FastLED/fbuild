@@ -159,7 +159,9 @@ fn validate_slots(table: &[u8], size: usize) -> Result<()> {
     let mut slots = [0; 16];
     let mut metadata = false;
     for record in table
-        .chunks_exact(32)
+        .as_chunks::<32>()
+        .0
+        .iter()
         .take_while(|r| r.starts_with(&[0xaa, 0x50]))
     {
         match (record[2], record[3]) {

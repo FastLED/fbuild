@@ -30,9 +30,7 @@ fn contained_child_outlives_the_thread_that_spawned_it() {
     .join()
     .expect("spawning thread joins");
 
-    let status = runtime
-        .block_on(child.wait())
-        .expect("child is waitable");
+    let status = runtime.block_on(child.wait()).expect("child is waitable");
     assert!(
         status.success(),
         "contained child was killed when its spawning thread exited: {status:?}"
@@ -44,7 +42,11 @@ fn resident_memory_of_the_current_process_is_reported() {
     let usage = super::resident_memory(std::process::id()).expect("current process resident set");
     assert!(usage.resident_bytes > 0);
     let peak = usage.peak_resident_bytes.expect("Linux reports VmHWM");
-    assert!(peak >= usage.resident_bytes, "peak {peak} < rss {}", usage.resident_bytes);
+    assert!(
+        peak >= usage.resident_bytes,
+        "peak {peak} < rss {}",
+        usage.resident_bytes
+    );
 }
 
 #[test]

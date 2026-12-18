@@ -119,7 +119,7 @@ jobs:
           dylint-cache: true
           dylint-foundation-cache: true
           dylint-output-cache: true
-          toolchain: 1.95.0
+          toolchain: 1.98.1
           cache-key-suffix: dylint-unified-v2
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.

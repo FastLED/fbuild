@@ -1271,7 +1271,9 @@ fn validate_uf2(bytes: &[u8], expected_family: u32) -> Result<Uf2Target> {
         )));
     }
     let expected_block_count = bytes
-        .chunks_exact(UF2_BLOCK_SIZE)
+        .as_chunks::<UF2_BLOCK_SIZE>()
+        .0
+        .iter()
         .filter(|block| {
             u32::from_le_bytes(block[28..32].try_into().expect("four-byte UF2 family"))
                 == expected_family
@@ -1287,7 +1289,7 @@ fn validate_uf2(bytes: &[u8], expected_family: u32) -> Result<Uf2Target> {
     } else {
         0x1100_0000u32
     };
-    for (index, block) in bytes.chunks_exact(UF2_BLOCK_SIZE).enumerate() {
+    for (index, block) in bytes.as_chunks::<UF2_BLOCK_SIZE>().0.iter().enumerate() {
         let field = |offset: usize| {
             u32::from_le_bytes(
                 block[offset..offset + 4]
