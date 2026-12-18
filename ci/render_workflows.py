@@ -263,6 +263,18 @@ def toolchain_cache_hash_files(board: dict, families: dict) -> str:
     return str(families[board["family"]].get("toolchain_cache_hash_files", ""))
 
 
+def esptool_install(board: dict, families: dict) -> bool:
+    """Whether a board's job installs the workflow-level `esptool`.
+
+    Opt-in per family, recorded in the SOT with its measurement: only the
+    Espressif families shell out to esptool to convert an ELF into the `.bin`
+    this workflow uploads. Gating the step on `firmware-ext == 'bin'` charged
+    a 25-53s cold pip source build to ~45 non-ESP boards every sweep
+    (FastLED/fbuild#2415).
+    """
+    return bool(families[board["family"]].get("esptool", False))
+
+
 def package_cache_fields(board: dict) -> dict:
     """Matrix fields that carry a board's vendor package-cache opt-in.
 
@@ -317,6 +329,7 @@ def render_board_jobs(board: dict, families: dict) -> str:
         f"      fbuild-artifact: ${{{{ inputs.fbuild-run-id && '{FBUILD_BIN_ARTIFACT}' || '' }}}}\n"
         "      fbuild-run-id: ${{ inputs.fbuild-run-id }}\n"
         f"      toolchain-cache: {json.dumps(toolchain_cache(board, families))}\n"
+        f"      esptool: {json.dumps(esptool_install(board, families))}\n"
         + (
             f"      toolchain-cache-hash-files: {json.dumps(toolchain_cache_hash_files(board, families))}\n"
             if toolchain_cache(board, families)
@@ -469,6 +482,7 @@ def render_pr_boards() -> str:
         f"      checkout_ref: {head}\n"
         f"      fbuild-artifact: {FBUILD_BIN_ARTIFACT}\n"
         "      toolchain-cache: ${{ matrix.toolchain_cache }}\n"
+        "      esptool: ${{ matrix.esptool }}\n"
         "      toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}\n"
         "      package-cache-path: ${{ matrix.package_cache_path }}\n"
         "      package-cache-hash-files: ${{ matrix.package_cache_hash_files }}\n"
@@ -811,6 +825,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         f"            firmware_ext: {json.dumps(b['firmware_ext'])}\n"
         f"            workflow_aliases: {json.dumps(b['workflow_aliases'])}\n"
         f"            toolchain_cache: {json.dumps(toolchain_cache(b, families))}\n"
+        f"            esptool: {json.dumps(esptool_install(b, families))}\n"
         f"            toolchain_cache_hash_files: {json.dumps(toolchain_cache_hash_files(b, families))}\n"
         f"            package_cache_path: {json.dumps(package_cache_fields(b)['package_cache_path'])}\n"
         f"            package_cache_hash_files: {json.dumps(package_cache_fields(b)['package_cache_hash_files'])}\n"
@@ -1018,6 +1033,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + f"      checkout_ref: {verified_ref}\n"
             + f"      fbuild-artifact: {FBUILD_BIN_ARTIFACT}\n"
             + "      toolchain-cache: ${{ matrix.toolchain_cache }}\n"
+            + "      esptool: ${{ matrix.esptool }}\n"
             + "      toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}\n"
             + "      package-cache-path: ${{ matrix.package_cache_path }}\n"
             + "      package-cache-hash-files: ${{ matrix.package_cache_hash_files }}\n"

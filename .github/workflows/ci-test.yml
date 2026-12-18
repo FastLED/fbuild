@@ -113,6 +113,7 @@ jobs:
             firmware_ext: "hex"
             workflow_aliases: ["build-uno.yml"]
             toolchain_cache: false
+            esptool: false
             toolchain_cache_hash_files: ""
             package_cache_path: ""
             package_cache_hash_files: ""
@@ -126,6 +127,7 @@ jobs:
       checkout_ref: ${{ needs.verify.outputs.candidate_sha }}
       fbuild-artifact: fbuild-bin-linux-debug
       toolchain-cache: ${{ matrix.toolchain_cache }}
+      esptool: ${{ matrix.esptool }}
       toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}
       package-cache-path: ${{ matrix.package_cache_path }}
       package-cache-hash-files: ${{ matrix.package_cache_hash_files }}

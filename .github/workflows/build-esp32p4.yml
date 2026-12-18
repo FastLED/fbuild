@@ -32,3 +32,4 @@ jobs:
       fbuild-artifact: ${{ inputs.fbuild-run-id && 'fbuild-bin-linux-debug' || '' }}
       fbuild-run-id: ${{ inputs.fbuild-run-id }}
       toolchain-cache: false
+      esptool: true

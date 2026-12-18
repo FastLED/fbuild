@@ -195,6 +195,7 @@ jobs:
       checkout_ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       fbuild-artifact: fbuild-bin-linux-debug
       toolchain-cache: ${{ matrix.toolchain_cache }}
+      esptool: ${{ matrix.esptool }}
       toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}
       package-cache-path: ${{ matrix.package_cache_path }}
       package-cache-hash-files: ${{ matrix.package_cache_hash_files }}

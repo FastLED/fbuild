@@ -10,12 +10,16 @@
       "crate_paths": [
         "crates/fbuild-build-esp/src/esp32/**",
         "crates/fbuild-build-engine/src/include_farm*.rs"
-      ]
+      ],
+      "esptool": true,
+      "_esptool_why": "Measured 2026-12-10: converting an Espressif ELF to the .bin this workflow uploads is esptool's job, and the runner has no other copy, so template_build.yml installs it from pip (a cold source build, 25-53s). Gating that step on firmware-ext == 'bin' charged it to ~45 non-ESP boards (MGM240 47s, STM32, CH32V, SAMD, RP2040 ...) every sweep (FastLED/fbuild#2415). Only the Espressif families may opt in."
     },
     "esp8266": {
       "crate_paths": [
         "crates/fbuild-build-esp/src/esp8266/**"
-      ]
+      ],
+      "esptool": true,
+      "_esptool_why": "Measured 2026-12-10: converting an Espressif ELF to the .bin this workflow uploads is esptool's job, and the runner has no other copy, so template_build.yml installs it from pip (a cold source build, 25-53s). Gating that step on firmware-ext == 'bin' charged it to ~45 non-ESP boards (MGM240 47s, STM32, CH32V, SAMD, RP2040 ...) every sweep (FastLED/fbuild#2415). Only the Espressif families may opt in."
     },
     "nxplpc": {
       "crate_paths": [
