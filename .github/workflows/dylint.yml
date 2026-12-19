@@ -164,7 +164,13 @@ jobs:
         env:
           ALL_TARGETS: ${{ inputs.all_targets }}
         run: |
-          if [ "$ALL_TARGETS" != true ] && git diff --quiet FETCH_HEAD HEAD -- dylints .github/workflows/dylint.yml; then
+          # `dylints/` only: this workflow no longer declares a Dylint
+          # release (setup-soldr derives it from the installed soldr), and
+          # each lint library pins its own toolchain channel and
+          # `dylint_linting` in its own rust-toolchain.toml / Cargo.toml.
+          # A driver-channel-only edit is already proven by the `Soldr
+          # lint` step, which compiles every library.
+          if [ "$ALL_TARGETS" != true ] && git diff --quiet FETCH_HEAD HEAD -- dylints; then
             echo "Dylint sources unchanged; skipping library formatting and UI fixtures"
             exit 0
           fi
