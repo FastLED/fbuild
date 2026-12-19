@@ -460,6 +460,7 @@ def render_pr_boards() -> str:
         "        with:\n"
         f"          ref: {head}\n"
         "          fetch-depth: 0\n"
+        "          filter: blob:none\n"
         "          persist-credentials: false\n"
         "      - uses: astral-sh/setup-uv@v3\n"
         "        with:\n"
@@ -703,6 +704,7 @@ def render_ci_summary() -> str:
         "    steps:\n"
         "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
         "        with:\n"
+        "          filter: blob:none\n"
         "          sparse-checkout: ci/gate_jobs.py\n"
         "          sparse-checkout-cone-mode: false\n"
         "          persist-credentials: false\n"
@@ -735,6 +737,7 @@ def render_cancel_superseded() -> str:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
+          filter: blob:none
           sparse-checkout: ci/cancel_superseded.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -769,6 +772,7 @@ def render_queue_cache_janitor() -> str:
         "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
         "        with:\n"
         "          persist-credentials: false\n"
+        "          filter: blob:none\n"
         "          sparse-checkout: ci.toml\n"
         "          sparse-checkout-cone-mode: false\n"
         "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
@@ -777,6 +781,7 @@ def render_queue_cache_janitor() -> str:
         f"          ref: {QUEUE_JANITOR_CI_LINT_SHA}\n"
         "          path: .ci-lint\n"
         "          persist-credentials: false\n"
+        "          filter: blob:none\n"
         "          sparse-checkout: ci_lint\n"
         "      - name: Sweep caches\n"
         "        env:\n"
@@ -805,6 +810,7 @@ def render_local_gate_verify() -> str:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Verify client-optional lint attestation
         id: verify
@@ -1249,6 +1255,7 @@ def render_nightly(boards: list[dict]) -> str:
         "      - uses: actions/checkout@v6\n"
         "        with:\n"
         "          fetch-depth: 0\n"
+        "          filter: blob:none\n"
         "      - uses: astral-sh/setup-uv@v3\n"
         "        with:\n"
         "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"

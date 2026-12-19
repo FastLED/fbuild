@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
+          filter: blob:none
           sparse-checkout: ci/cancel_superseded.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -50,6 +51,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Verify client-optional lint attestation
         id: verify
@@ -118,6 +120,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: astral-sh/setup-uv@v3
         with:
@@ -283,6 +286,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
+          filter: blob:none
           sparse-checkout: ci/gate_jobs.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -309,6 +313,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           persist-credentials: false
+          filter: blob:none
           sparse-checkout: ci.toml
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -317,6 +322,7 @@ jobs:
           ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
           path: .ci-lint
           persist-credentials: false
+          filter: blob:none
           sparse-checkout: ci_lint
       - name: Sweep caches
         env:

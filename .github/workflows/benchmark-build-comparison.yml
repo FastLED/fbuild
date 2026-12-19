@@ -304,6 +304,7 @@ jobs:
           # runs). `ci` is imported as a namespace package here, so the sparse
           # checkout needs only the two modules: also listing the package marker
           # would make the gate-script coverage ratchet read it as a gate.
+          filter: blob:none
           sparse-checkout: |
             ci/merge_bench_history.py
             ci/publish_bench_site.py
