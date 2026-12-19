@@ -18,8 +18,8 @@ jobs:
   cancel-superseded:
     name: Cancel superseded queue runs
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
     permissions:
       contents: read
       actions: write
@@ -36,8 +36,8 @@ jobs:
         run: python3 ci/cancel_superseded.py
   verify:
     name: Verify local gate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
     permissions:
       contents: read
       pull-requests: read
@@ -52,6 +52,11 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            .github
+            ci
+            local-gate.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify client-optional lint attestation
         id: verify

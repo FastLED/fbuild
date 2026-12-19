@@ -735,8 +735,8 @@ def render_cancel_superseded() -> str:
     return """  cancel-superseded:
     name: Cancel superseded queue runs
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: __QUICK_RUNS_ON__
+    timeout-minutes: 2
     permissions:
       contents: read
       actions: write
@@ -751,7 +751,7 @@ def render_cancel_superseded() -> str:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 ci/cancel_superseded.py
-"""
+""".replace("__QUICK_RUNS_ON__", QUICK_RUNS_ON)
 
 
 def render_queue_cache_janitor() -> str:
@@ -799,10 +799,11 @@ def render_queue_cache_janitor() -> str:
 
 def render_local_gate_verify() -> str:
     """Verify optional client-side lint attestation and emit per-job skip outputs."""
-    return """  verify:
+    return (
+        """  verify:
     name: Verify local gate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: __QUICK_RUNS_ON__
+    timeout-minutes: 2
     permissions:
       contents: read
       pull-requests: read
@@ -817,6 +818,11 @@ def render_local_gate_verify() -> str:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            .github
+            ci
+            local-gate.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify client-optional lint attestation
         id: verify
@@ -836,8 +842,9 @@ def render_local_gate_verify() -> str:
             echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
             echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
-""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE).replace(
-        "__CI_LINT_SHA__", CI_LINT_SHA
+""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE)
+        .replace("__CI_LINT_SHA__", CI_LINT_SHA)
+        .replace("__QUICK_RUNS_ON__", QUICK_RUNS_ON)
     )
 
 
