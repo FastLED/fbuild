@@ -197,6 +197,17 @@ Every `#[ignore]` attribute MUST carry a reason string: `#[ignore = "..."]`. The
 
 The current inventory is auto-published to a stable tracking issue every Monday by `.github/workflows/audit-ignored-tests.yml`, which runs `ci/audit_ignored_tests.py --markdown` and rewrites the issue body. Manual dispatch: `gh workflow run audit-ignored-tests.yml --repo FastLED/fbuild`. Tests left ignored 90+ days without a hardware reason will be escalated to CodeRabbit review in a follow-up.
 
+## Flaky tests are failing tests
+
+A test that fails once and passes on rerun is a **failing build**, not noise. Assume a real bug: a race, missing flush, ordering assumption or leaked resource that will eventually hit users. Treat the flake as a canary and resolve it now:
+
+1. Do not rerun and move on. A green rerun is not evidence that the bug is gone. You may rerun to unblock a release only after step 2 is under way.
+2. Investigate immediately, ideally with a sub-agent in parallel so the main task keeps moving. Pull the failing log (`gh run view --job <id> --log-failed`), find the assertion and the code path, and form a root-cause hypothesis.
+3. Fix the product code when the product is wrong; fix the test only when the test itself is racy. Never loosen an assertion, add a retry, or add `#[ignore]` to make a flake go away.
+4. File or update a tracking issue (`flaky(<os>): <test>`) with the run/job IDs, the failure output and the root cause, and reference it from the fix PR.
+
+Example: `monitor_tests::zero_timeout_is_accepted_and_detaches_cleanly` (#2511) missed `Detach` on Windows in a release run. That is a possible leaked serial attach, not a nuisance.
+
 ## Core Principles
 
 - Simplicity first. Minimal code impact. No over-engineering.
