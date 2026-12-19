@@ -362,9 +362,8 @@ FBUILD_BIN_ARTIFACT = "fbuild-bin-linux-debug"
 # Runner.Listener baseline already costs ~200 MiB, so a plain
 # `actions/checkout` of this tree peaks 224 MiB and the job is killed ("job
 # peaked at 224 MiB, budget 256 MiB; killed before the OOM killer", run
-# 2026-12-19T00:22Z). Gates that need the tree (verify, board_plan,
-# crate-gate, loc-gate, ci-workflow-drift) stay hosted until their checkout
-# shrinks (AC1(c)).
+# 2026-12-19T00:22Z). Gates that genuinely need the tree (verify, board_plan,
+# ci-workflow-drift) stay hosted until their checkout shrinks (AC1(c)).
 QUICK_RUNS_ON = (
     "${{ vars.FORGE_QUICK_LABELS != '' "
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
