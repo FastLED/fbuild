@@ -39,8 +39,11 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "acceptance-205.yml": ("acceptance",),
     "bench-205.yml": ("bench", "fastled-examples"),
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
+    "ci-workflow-drift.yml": ("check",),
+    "crate-gate.yml": ("crate-gate",),
     "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
+    "loc-gate.yml": ("loc-gate",),
     "template_build.yml": ("build",),
     "validate-boards.yml": ("validate-boards",),
 }
@@ -55,10 +58,14 @@ QUICK_RUNS_ON = (
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
 )
 QUICK: dict[str, tuple[str, ...]] = {
-    "ci-workflow-drift.yml": ("check",),
-    "ci-minimal.yml": ("verify", "board_plan", "ci-summary", "queue-cache-janitor"),
-    "crate-gate.yml": ("crate-gate",),
-    "loc-gate.yml": ("loc-gate",),
+    # Only jobs whose checkout is ALREADY sparse fit here: a forge-quick runner
+    # enforces a 256 MiB per-job memory budget and its Runner.Worker +
+    # Runner.Listener baseline already costs ~200 MiB, so one bare
+    # `actions/checkout` of this tree peaks 224 MiB and the job is killed
+    # ("job peaked at 224 MiB, budget 256 MiB", 2026-12-19T00:22Z). Every other
+    # lightweight gate stays on its selector/hosted runner until #2413 AC1(c)
+    # shrinks the checkout.
+    "ci-minimal.yml": ("ci-summary", "queue-cache-janitor"),
 }
 
 # Workflows retired because a required lane already runs their only command.
@@ -99,6 +106,14 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-full.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-full.yml", "coverage"): "rendered aggregator, seconds long",
     ("ci-minimal.yml", "cancel-superseded"): "rendered aggregator, seconds long",
+    ("ci-minimal.yml", "verify"): (
+        "needs the whole tree; a forge-quick job budget (256 MiB) cannot survive"
+        " the checkout -- #2413 AC1(c) must shrink it first"
+    ),
+    ("ci-minimal.yml", "board_plan"): (
+        "rendered path selector over a full-history checkout; same 256 MiB"
+        " forge-quick budget as verify"
+    ),
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
     ("ci-minimal.yml", "selected-coverage"): "rendered aggregator, seconds long",

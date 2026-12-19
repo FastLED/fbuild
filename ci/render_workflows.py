@@ -352,11 +352,19 @@ def execution_boards(boards: list[dict]) -> list[dict]:
 
 FBUILD_BIN_ARTIFACT = "fbuild-bin-linux-debug"
 
-# FastLED/fbuild#2413 AC1(b): the lightweight gates (a `find`/`wc` scan, a
-# python aggregator, a board-path selector) are seconds-long, so offering them
-# the Dell build pool bought nothing but a 5-10 min lease wait per push:main.
-# They run on the forge-quick tier when the repository defines it and fall back
-# to hosted `ubuntu-latest`, which is what they already used.
+# FastLED/fbuild#2413 AC1(b): the python-only aggregators are seconds-long, so
+# offering them the Dell build pool bought nothing but a 5-10 min lease wait per
+# push:main. They ask the forge-quick tier when the repository defines it and
+# fall back to hosted `ubuntu-latest`, which is what they already used.
+#
+# Only a job whose checkout is ALREADY sparse may use this. A forge-quick runner
+# enforces a 256 MiB per-job memory budget and its Runner.Worker +
+# Runner.Listener baseline already costs ~200 MiB, so a plain
+# `actions/checkout` of this tree peaks 224 MiB and the job is killed ("job
+# peaked at 224 MiB, budget 256 MiB; killed before the OOM killer", run
+# 2026-12-19T00:22Z). Gates that need the tree (verify, board_plan,
+# crate-gate, loc-gate, ci-workflow-drift) stay hosted until their checkout
+# shrinks (AC1(c)).
 QUICK_RUNS_ON = (
     "${{ vars.FORGE_QUICK_LABELS != '' "
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
@@ -444,7 +452,7 @@ def render_pr_boards() -> str:
         "  board_plan:\n"
         "    name: Select boards for changed paths\n"
         f"    if: ({PR_DEFAULT_TIER}) || github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
-        f"    runs-on: {QUICK_RUNS_ON}\n"
+        "    runs-on: ubuntu-latest\n"
         "    outputs:\n"
         "      matrix: ${{ steps.select.outputs.matrix }}\n"
         "    steps:\n"
@@ -780,10 +788,9 @@ def render_queue_cache_janitor() -> str:
 
 def render_local_gate_verify() -> str:
     """Verify optional client-side lint attestation and emit per-job skip outputs."""
-    return (
-        """  verify:
+    return """  verify:
     name: Verify local gate
-    runs-on: __QUICK_RUNS_ON__
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -817,9 +824,8 @@ def render_local_gate_verify() -> str:
             echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
             echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
-""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE)
-        .replace("__CI_LINT_SHA__", CI_LINT_SHA)
-        .replace("__QUICK_RUNS_ON__", QUICK_RUNS_ON)
+""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE).replace(
+        "__CI_LINT_SHA__", CI_LINT_SHA
     )
 
 

@@ -890,17 +890,16 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("workflow_dispatch", fmt[True])
 
     def test_lightweight_aggregators_ask_forge_quick_not_a_build_lease(self):
-        # FastLED/fbuild#2413 AC1(b): `verify`, `board_plan`, `ci-summary` and
-        # the end-of-queue janitor are python-only seconds-long jobs. They must
-        # come out of the renderer on the forge-quick tier (hosted fallback
-        # unchanged), and the generated tier must not carry a Dell lease --
-        # a lease is BUILD capacity and each one costs a 5-10 min queue wait
-        # per push:main.
+        # FastLED/fbuild#2413 AC1(b): `ci-summary` and the end-of-queue janitor
+        # are python-only seconds-long jobs with an ALREADY sparse checkout, so
+        # they can ask the forge-quick tier (hosted fallback unchanged) instead
+        # of a Dell build lease. `verify` and `board_plan` need the whole tree
+        # and cannot fit a forge-quick runner's 256 MiB job budget yet.
         minimal = self.load("ci-minimal.yml")
         quick = render_workflows.QUICK_RUNS_ON
         self.assertIn("FORGE_QUICK_LABELS", quick)
         self.assertIn("ubuntu-latest", quick)
-        for job_id in ("verify", "board_plan", "ci-summary", "queue-cache-janitor"):
+        for job_id in ("ci-summary", "queue-cache-janitor"):
             with self.subTest(job=job_id):
                 self.assertEqual(quick, minimal["jobs"][job_id]["runs-on"])
         text = (render_workflows.WORKFLOWS_DIR / "ci-minimal.yml").read_text()
