@@ -337,6 +337,29 @@ class QuickRoutingTests(unittest.TestCase):
                             )
                             self.assertEqual(step["with"].get("filter"), "blob:none")
 
+    def test_quick_jobs_do_not_spawn_a_node_action(self) -> None:
+        # Measured, not stylistic (2026-12-19T06:07Z run): on a 256 MiB budget
+        # whose ~200 MiB is already Runner.Worker + Runner.Listener, one Node
+        # action costs ~91 MiB on its own and kills the job -- `setup-uv` did
+        # exactly that to crate-gate AFTER its 2857-file sparse checkout had
+        # already succeeded, which reads like a checkout fault and is not one.
+        # Quick lanes therefore run what the image already provides
+        # (`python3 -P`, plain `bash`), and a new Node action has to justify a
+        # bigger runner instead of silently shrinking the budget.
+        for name, jobs in QUICK.items():
+            workflow = load(name)
+            for job_id in jobs:
+                job = workflow["jobs"][job_id]
+                with self.subTest(workflow=name, job=job_id):
+                    for step in job.get("steps") or []:
+                        uses = str(step.get("uses", ""))
+                        self.assertNotIn(
+                            "setup-uv",
+                            uses,
+                            f"{name}:{job_id} runs a Node action on the "
+                            "memory-budgeted forge-quick tier",
+                        )
+
 
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"
 

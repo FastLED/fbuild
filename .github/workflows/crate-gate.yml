@@ -48,20 +48,18 @@ jobs:
             ci/check_test_layout.py
           sparse-checkout-cone-mode: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).
-          version: "0.13.15"
-
+      # NO setup-uv here, and that is a memory decision, not a style one: every
+      # Node action spawns its own process (~91 MiB for setup-uv on a 256 MiB
+      # budget whose ~200 MiB is already Runner.Worker + Runner.Listener). The
+      # first version of this lane kept setup-uv and was killed during it
+      # ("job peaked at 222 MiB ... MainThread 91 MiB", run 2026-12-19T06:07Z)
+      # AFTER the 2857-file sparse checkout had succeeded. Both scripts are
+      # stdlib-only (argparse/json/re/sys/pathlib), exactly like ci-summary's
+      # `python3 -P ci/gate_jobs.py`, so plain `python3 -P` needs no runtime.
       - name: Check workspace members against the approved allowlist
-        # `--script` runs the standalone PEP-723 script in isolation. Plain
-        # `uv run python ...` would first build the `fbuild` project package,
-        # which requires `soldr` (absent in this job) and fails the gate for an
-        # unrelated reason. The script declares its own inline metadata.
-        run: uv run --script ci/check_workspace_crates.py
+        run: python3 -P ci/check_workspace_crates.py
 
       - name: Check integration tests stay in their 8 category binaries
         # FastLED/fbuild#1577: a new top-level crates/*/tests/*.rs is a new
         # test binary that re-links the whole dependency graph.
-        run: uv run --script ci/check_test_layout.py
+        run: python3 -P ci/check_test_layout.py
