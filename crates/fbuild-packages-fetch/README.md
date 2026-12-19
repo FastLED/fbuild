@@ -183,3 +183,18 @@ seed's integrity depends on that trust boundary. The reader checks the
 completion marker and package layout without rescanning every extracted
 file. Remove corrupt entries and retire old keys after readers have
 finished using them.
+
+## Local HTTP mirror proxy opt-in (FastLED/fbuild#2418)
+
+Mirror URLs are HTTPS-only by default (#2241), with plain HTTP allowed
+to loopback. An operator can additionally allow `http://172.17.0.1:<port>/...`
+(the Docker bridge gateway where Dell forge-pool runners expose a local
+caching proxy, normally `http://172.17.0.1:7879`) by setting
+`FBUILD_ALLOW_LOCAL_MIRROR_PROXY=1` together with
+`FBUILD_ARTIFACT_MIRRORS=http://172.17.0.1:7879/<prefix>`. No other plain
+HTTP host is unlocked. Manifest SHA-256 and `max_bytes` checks still apply
+to proxied downloads.
+
+Fleet-side prerequisite: the proxy must have a route that serves the mirror
+key space (`<prefix>/<bucket-key>`) on the runner. Without that route the
+mirror 404s and the downloader falls back to the next URL.

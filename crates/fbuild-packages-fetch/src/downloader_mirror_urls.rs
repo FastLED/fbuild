@@ -43,6 +43,27 @@ pub(super) fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
+/// Operator opt-in (`1`/`true`) permitting plain `http://` to the Dell
+/// container-bridge mirror proxy host (FastLED/fbuild#2418). Off by default,
+/// keeping the #2241 HTTPS-by-default invariant.
+pub(crate) const LOCAL_MIRROR_PROXY_ENV: &str = "FBUILD_ALLOW_LOCAL_MIRROR_PROXY";
+
+/// The only non-loopback host the opt-in unlocks: the Docker bridge gateway
+/// where forge-pool runners expose the host-local caching proxy.
+const LOCAL_MIRROR_PROXY_HOST: &str = "172.17.0.1";
+
+/// True when the operator opted in to the local mirror proxy via env.
+pub(crate) fn local_mirror_proxy_enabled() -> bool {
+    std::env::var(LOCAL_MIRROR_PROXY_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+}
+
+/// True when `host` is the opt-in container-bridge proxy host.
+fn is_local_mirror_proxy_host(host: &str) -> bool {
+    host == LOCAL_MIRROR_PROXY_HOST
+}
+
 /// True when `host` is on the compiled-in mirror host allowlist (Decision 5).
 pub(super) fn is_allowlisted_mirror_host(host: &str) -> bool {
     if is_fbuild_artifacts_host(host) || ALLOWED_MIRROR_EXACT_HOSTS.contains(&host) {
@@ -60,6 +81,14 @@ pub(super) fn is_allowlisted_mirror_host(host: &str) -> bool {
 /// and `..` path segments. Returns the canonicalized URL with trailing `/`
 /// stripped (scheme and host lowercased).
 pub(crate) fn canonicalize_mirror_base(base_url: &str) -> Option<String> {
+    canonicalize_mirror_base_with(base_url, local_mirror_proxy_enabled())
+}
+
+/// [`canonicalize_mirror_base`] with the local-proxy opt-in passed explicitly.
+pub(crate) fn canonicalize_mirror_base_with(
+    base_url: &str,
+    allow_local_proxy: bool,
+) -> Option<String> {
     if base_url.contains('\\')
         || base_url
             .chars()
@@ -101,6 +130,7 @@ pub(crate) fn canonicalize_mirror_base(base_url: &str) -> Option<String> {
             }
         }
         "http" if loopback => {}
+        "http" if allow_local_proxy && is_local_mirror_proxy_host(&host) => {}
         _ => return None,
     }
     let raw_path = parsed.path().trim_matches('/');
@@ -330,7 +360,11 @@ pub(in crate::downloader) fn is_allowed_url(url: &str) -> bool {
     };
     match parsed.scheme() {
         "https" => true,
-        "http" => is_loopback_host(&host.to_ascii_lowercase()),
+        "http" => {
+            let host = host.to_ascii_lowercase();
+            is_loopback_host(&host)
+                || (local_mirror_proxy_enabled() && is_local_mirror_proxy_host(&host))
+        }
         _ => false,
     }
 }
@@ -345,4 +379,49 @@ pub(in crate::downloader) fn is_loopback_url(url: &str) -> bool {
                 .map(|h| is_loopback_host(&h.to_ascii_lowercase()))
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod local_proxy_tests {
+    use super::*;
+
+    const PROXY: &str = "http://172.17.0.1:7879/mirror";
+
+    #[test]
+    fn proxy_rejected_without_opt_in() {
+        assert_eq!(canonicalize_mirror_base_with(PROXY, false), None);
+    }
+
+    #[test]
+    fn proxy_accepted_with_opt_in() {
+        assert_eq!(
+            canonicalize_mirror_base_with(PROXY, true).as_deref(),
+            Some(PROXY)
+        );
+    }
+
+    #[test]
+    fn opt_in_does_not_unlock_other_plain_http() {
+        for url in [
+            "http://10.0.0.5:7879/m",
+            "http://192.168.1.1/m",
+            "http://172.17.0.2:7879/m",
+            "http://example.com/m",
+            "http://fbuild.zachvorhies.com/m",
+        ] {
+            assert_eq!(canonicalize_mirror_base_with(url, true), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn opt_in_keeps_https_rules() {
+        assert_eq!(
+            canonicalize_mirror_base_with("https://fbuild.zachvorhies.com/x", true).as_deref(),
+            Some("https://fbuild.zachvorhies.com/x")
+        );
+        assert_eq!(
+            canonicalize_mirror_base_with("https://evil.example/x", true),
+            None
+        );
+    }
 }
