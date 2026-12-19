@@ -477,6 +477,36 @@ class SetupSoldrWrapperTests(unittest.TestCase):
         for name in inputs:
             self.assertEqual(f"${{{{ inputs.{name} }}}}", forwarded[name])
 
+    def test_the_wrapper_never_pins_a_dylint_release(self):
+        """An empty default follows the release the installed soldr ships.
+
+        setup-soldr#812 derives the Dylint release from the soldr on the
+        runner (6.6.0 for soldr 0.9.68 and later, 6.2.0 before) and refuses a
+        hardcoded pin the installed soldr cannot materialize. The wrapper used
+        to default both to 6.2.0, so the fleet's move to a soldr that ships
+        a newer release broke the lane on the first job (#2530).
+        """
+        defaults = wrapper_defaults()
+        for name in ("cargo-dylint-version", "dylint-link-version"):
+            self.assertIn(name, defaults, "the wrapper stopped forwarding " + name)
+            self.assertEqual(
+                "",
+                defaults[name],
+                name + " must stay empty so it follows the installed soldr",
+            )
+
+    def test_no_workflow_pins_a_dylint_release(self):
+        """No call site may reintroduce the hardcoded Dylint release."""
+        pinned = [
+            f"{workflow}:{job_id}"
+            for workflow, job_id, _, _, step in setup_soldr_sites()
+            for key in ("cargo-dylint-version", "dylint-link-version")
+            if key in (step.get("with") or {})
+        ]
+        self.assertEqual(
+            [], pinned, "leave the Dylint release to setup-soldr's soldr lookup"
+        )
+
     def test_the_allowlist_points_at_the_wrapper(self):
         allow = tomllib.loads((REPO_ROOT / "ci.toml").read_text(encoding="utf-8"))[
             "allow"
