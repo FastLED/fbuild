@@ -40,10 +40,8 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "bench-205.yml": ("bench", "fastled-examples"),
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
     "ci-workflow-drift.yml": ("check",),
-    "crate-gate.yml": ("crate-gate",),
     "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
-    "loc-gate.yml": ("loc-gate",),
     "template_build.yml": ("build",),
     "validate-boards.yml": ("validate-boards",),
 }
@@ -58,14 +56,20 @@ QUICK_RUNS_ON = (
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
 )
 QUICK: dict[str, tuple[str, ...]] = {
-    # Only jobs whose checkout is ALREADY sparse fit here: a forge-quick runner
+    # Only jobs whose checkout is SPARSE fit here: a forge-quick runner
     # enforces a 256 MiB per-job memory budget and its Runner.Worker +
     # Runner.Listener baseline already costs ~200 MiB, so one bare
     # `actions/checkout` of this tree peaks 224 MiB and the job is killed
-    # ("job peaked at 224 MiB, budget 256 MiB", 2026-12-19T00:22Z). Every other
-    # lightweight gate stays on its selector/hosted runner until #2413 AC1(c)
-    # shrinks the checkout.
+    # ("job peaked at 224 MiB, budget 256 MiB", 2026-12-19T00:22Z). Every
+    # conversion therefore pairs the quick tier with a `sparse-checkout` that
+    # covers exactly what its scripts read (#2413 AC1(c) made the checkouts
+    # blobless; the path lists are what keep them inside the budget).
     "ci-minimal.yml": ("ci-summary", "queue-cache-janitor"),
+    # AC1(c)+AC1(b) finally met: `site/` is 68% of this tree's file count and
+    # neither gate reads a byte of it, so a sparse checkout is well under the
+    # budget where the bare one was killed.
+    "crate-gate.yml": ("crate-gate",),
+    "loc-gate.yml": ("loc-gate",),
 }
 
 # Workflows retired because a required lane already runs their only command.
@@ -304,6 +308,57 @@ class QuickRoutingTests(unittest.TestCase):
             for job_id in jobs:
                 with self.subTest(workflow=name, job=job_id):
                     self.assertNotIn("pool", needs_of(workflow["jobs"][job_id]))
+
+    def test_quick_jobs_check_out_sparsely_inside_the_memory_budget(self) -> None:
+        # The 256 MiB budget is the reason this tier is a per-job win and not a
+        # drop-in replacement: a bare checkout of this tree peaks 224 MiB, so a
+        # quick lane MUST restrict what it materializes. A conversion that
+        # forgets the sparse list is killed inside `actions/checkout`, which
+        # reads like a runner infrastructure fault rather than a workflow bug.
+        for name, jobs in QUICK.items():
+            workflow = load(name)
+            for job_id in jobs:
+                job = workflow["jobs"][job_id]
+                checkouts = [
+                    step
+                    for step in (job.get("steps") or [])
+                    if str(step.get("uses", "")).startswith("actions/checkout@")
+                ]
+                with self.subTest(workflow=name, job=job_id):
+                    self.assertTrue(checkouts, "quick job has no checkout to guard")
+                    for step in checkouts:
+                        with self.subTest(workflow=name, job=job_id, step=step):
+                            self.assertTrue(
+                                str(
+                                    step.get("with", {}).get("sparse-checkout", "")
+                                ).strip(),
+                                f"{name}:{job_id} checks out the whole tree on a "
+                                "memory-budgeted forge-quick runner",
+                            )
+                            self.assertEqual(step["with"].get("filter"), "blob:none")
+
+    def test_quick_jobs_do_not_spawn_a_node_action(self) -> None:
+        # Measured, not stylistic (2026-12-19T06:07Z run): on a 256 MiB budget
+        # whose ~200 MiB is already Runner.Worker + Runner.Listener, one Node
+        # action costs ~91 MiB on its own and kills the job -- `setup-uv` did
+        # exactly that to crate-gate AFTER its 2857-file sparse checkout had
+        # already succeeded, which reads like a checkout fault and is not one.
+        # Quick lanes therefore run what the image already provides
+        # (`python3 -P`, plain `bash`), and a new Node action has to justify a
+        # bigger runner instead of silently shrinking the budget.
+        for name, jobs in QUICK.items():
+            workflow = load(name)
+            for job_id in jobs:
+                job = workflow["jobs"][job_id]
+                with self.subTest(workflow=name, job=job_id):
+                    for step in job.get("steps") or []:
+                        uses = str(step.get("uses", ""))
+                        self.assertNotIn(
+                            "setup-uv",
+                            uses,
+                            f"{name}:{job_id} runs a Node action on the "
+                            "memory-budgeted forge-quick tier",
+                        )
 
 
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"
