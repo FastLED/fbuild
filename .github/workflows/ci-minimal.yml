@@ -112,7 +112,8 @@ jobs:
   board_plan:
     name: Select boards for changed paths
     if: (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')) || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
@@ -121,11 +122,9 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           filter: blob:none
+          # select_boards reads ci/ only; keep the working tree tiny.
+          sparse-checkout: ci
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).
-          version: "0.13.15"
       - id: select
         env:
           EVENT: ${{ github.event_name }}
@@ -133,9 +132,9 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ]; then
             base=$(git merge-base "$BASE" HEAD || true)
-            matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --base "$base" --head HEAD)
+            matrix=$(cd ci && python3 select_boards.py --matrix --base "$base" --head HEAD)
           else
-            matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --core)
+            matrix=$(cd ci && python3 select_boards.py --matrix --core)
           fi
           echo "selected: $matrix"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"

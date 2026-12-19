@@ -64,7 +64,12 @@ QUICK: dict[str, tuple[str, ...]] = {
     # conversion therefore pairs the quick tier with a `sparse-checkout` that
     # covers exactly what its scripts read (#2413 AC1(c) made the checkouts
     # blobless; the path lists are what keep them inside the budget).
-    "ci-minimal.yml": ("ci-summary", "queue-cache-janitor"),
+    # board_plan is the same kind of gate: a path selector that reads ci/
+    # only. It used to be DEFERRED as "rendered path selector over a
+    # full-history checkout; same 256 MiB forge-quick budget as verify" --
+    # a `ci/`-only sparse checkout materializes 206 files / 2.5 MB, and both
+    # of its modes (`--core`, `--base/--head`) answer in <100 ms.
+    "ci-minimal.yml": ("ci-summary", "queue-cache-janitor", "board_plan"),
     # AC1(c)+AC1(b) finally met: `site/` is 68% of this tree's file count and
     # neither gate reads a byte of it, so a sparse checkout is well under the
     # budget where the bare one was killed.
@@ -113,10 +118,6 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-minimal.yml", "verify"): (
         "needs the whole tree; a forge-quick job budget (256 MiB) cannot survive"
         " the checkout -- #2413 AC1(c) must shrink it first"
-    ),
-    ("ci-minimal.yml", "board_plan"): (
-        "rendered path selector over a full-history checkout; same 256 MiB"
-        " forge-quick budget as verify"
     ),
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
@@ -359,6 +360,64 @@ class QuickRoutingTests(unittest.TestCase):
                             f"{name}:{job_id} runs a Node action on the "
                             "memory-budgeted forge-quick tier",
                         )
+
+
+# The source-of-truth files `ci/select_boards.py` opens at run time (everything
+# else it needs is git: the changed-file NAMES, i.e. tree objects, which a
+# `filter: blob:none` clone still carries). #2413 AC1(b) put board_plan on the
+# memory-budgeted forge-quick tier, so this list and the checkout's sparse set
+# must agree -- a future read outside `ci/` would die inside the job, not in CI.
+SELECT_BOARDS_READS: tuple[str, ...] = (
+    "ci/board_families.json",
+    "ci/ci_common_paths.txt",
+)
+
+
+def checkout_step(job: dict) -> dict:
+    return next(
+        step
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+
+
+def sparse_roots(step: dict) -> list[str]:
+    text = str(step.get("with", {}).get("sparse-checkout", ""))
+    return [
+        token.strip() for token in text.replace(",", "\n").splitlines() if token.strip()
+    ]
+
+
+class BoardPlanCheckoutTests(unittest.TestCase):
+    """#2413 AC1(b): board_plan fits the forge-quick budget on a `ci/` checkout."""
+
+    def test_board_plan_sparse_set_covers_what_the_selector_reads(self) -> None:
+        job = load("ci-minimal.yml")["jobs"]["board_plan"]
+        roots = sparse_roots(checkout_step(job))
+        self.assertEqual(roots, ["ci"])
+        for path in SELECT_BOARDS_READS:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    any(path == root or path.startswith(f"{root}/") for root in roots),
+                    f"{path} is outside the sparse checkout {roots}",
+                )
+                self.assertTrue(
+                    (WORKFLOWS.parent.parent / path).exists(),
+                    f"{path} must exist in the repository",
+                )
+
+    def test_board_plan_selects_with_stdlib_python_not_uv(self) -> None:
+        # `uv run` needs setup-uv, and that Node action alone is ~91 MiB on a
+        # 256 MiB tier. select_boards.py is stdlib-only, so the plain image
+        # python must do the work.
+        job = load("ci-minimal.yml")["jobs"]["board_plan"]
+        for step in job["steps"]:
+            with self.subTest(step=step.get("name") or step.get("id")):
+                self.assertNotIn("setup-uv", str(step.get("uses", "")))
+                self.assertNotIn("uv run", str(step.get("run", "")))
+        select = next(step for step in job["steps"] if step.get("id") == "select")
+        self.assertIn("python3 select_boards.py", str(select["run"]))
+        self.assertEqual(job.get("timeout-minutes"), 2)
 
 
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"

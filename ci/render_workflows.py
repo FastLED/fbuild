@@ -451,7 +451,16 @@ def render_pr_boards() -> str:
         "  board_plan:\n"
         "    name: Select boards for changed paths\n"
         f"    if: ({PR_DEFAULT_TIER}) || github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
-        "    runs-on: ubuntu-latest\n"
+        # FastLED/fbuild#2413 AC1(b): a seconds-long path selector never needed
+        # a Dell build lease. The forge-quick tier's 256 MiB job budget is a
+        # CHECKOUT constraint: select_boards.py reads only
+        # ci/board_families.json + ci/ci_common_paths.txt and asks git for the
+        # changed-file names (trees, not blobs), so a `ci/`-only sparse
+        # checkout sits far inside the budget where the whole tree was killed
+        # ("job peaked at 224 MiB"). `python3` replaces `uv run` because the
+        # Node `setup-uv` action alone costs ~91 MiB on this tier.
+        f"    runs-on: {QUICK_RUNS_ON}\n"
+        "    timeout-minutes: 2\n"
         "    outputs:\n"
         "      matrix: ${{ steps.select.outputs.matrix }}\n"
         "    steps:\n"
@@ -460,11 +469,9 @@ def render_pr_boards() -> str:
         f"          ref: {head}\n"
         "          fetch-depth: 0\n"
         "          filter: blob:none\n"
+        "          # select_boards reads ci/ only; keep the working tree tiny.\n"
+        "          sparse-checkout: ci\n"
         "          persist-credentials: false\n"
-        "      - uses: astral-sh/setup-uv@v3\n"
-        "        with:\n"
-        "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"
-        '          version: "0.13.15"\n'
         "      - id: select\n"
         "        env:\n"
         "          EVENT: ${{ github.event_name }}\n"
@@ -472,9 +479,9 @@ def render_pr_boards() -> str:
         "        run: |\n"
         '          if [ "$EVENT" = pull_request ]; then\n'
         '            base=$(git merge-base "$BASE" HEAD || true)\n'
-        '            matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --base "$base" --head HEAD)\n'
+        '            matrix=$(cd ci && python3 select_boards.py --matrix --base "$base" --head HEAD)\n'
         "          else\n"
-        "            matrix=$(cd ci && uv run --no-project python select_boards.py --matrix --core)\n"
+        "            matrix=$(cd ci && python3 select_boards.py --matrix --core)\n"
         "          fi\n"
         '          echo "selected: $matrix"\n'
         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
