@@ -135,8 +135,10 @@ jobs:
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           ci-tests: true
           dylint-toolchain: nightly-2026-08-15
-          cargo-dylint-version: 6.2.0
-          dylint-link-version: 6.2.0
+          # Leave the Dylint release unpinned: setup-soldr derives it from
+          # the installed soldr (6.6.0 for soldr >= 0.9.68) and refuses a
+          # stale pin the installed soldr cannot materialize
+          # (FastLED/fbuild#2530).
           linker: platform-default
           cache-payload-warn-bytes: 2GiB
       # setup-soldr's cargo-registry cache restores extracted crate sources
@@ -162,7 +164,13 @@ jobs:
         env:
           ALL_TARGETS: ${{ inputs.all_targets }}
         run: |
-          if [ "$ALL_TARGETS" != true ] && git diff --quiet FETCH_HEAD HEAD -- dylints .github/workflows/dylint.yml; then
+          # `dylints/` only: this workflow no longer declares a Dylint
+          # release (setup-soldr derives it from the installed soldr), and
+          # each lint library pins its own toolchain channel and
+          # `dylint_linting` in its own rust-toolchain.toml / Cargo.toml.
+          # A driver-channel-only edit is already proven by the `Soldr
+          # lint` step, which compiles every library.
+          if [ "$ALL_TARGETS" != true ] && git diff --quiet FETCH_HEAD HEAD -- dylints; then
             echo "Dylint sources unchanged; skipping library formatting and UI fixtures"
             exit 0
           fi
