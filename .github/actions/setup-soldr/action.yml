@@ -115,7 +115,7 @@ runs:
     # (`ci.toml` `[allow] setup-soldr`; FastLED/fbuild#2412). The floating
     # major tag is deliberate: #2123 moved the nine exact-SHA pins here, and
     # forge-ci/kernal-api's `.github/actions/soldr` wrapper holds the same ref.
-    - uses: forge-ci/setup-soldr@v0
+    - uses: zackees/setup-soldr@33ae8a0656f5e317d7037c33addfb90648c537e6
       with:
         s3-bucket: ${{ inputs.s3-bucket }}
         s3-cache-limit: ${{ inputs.s3-cache-limit }}
