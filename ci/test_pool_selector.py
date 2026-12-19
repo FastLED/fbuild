@@ -39,13 +39,26 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "acceptance-205.yml": ("acceptance",),
     "bench-205.yml": ("bench", "fastled-examples"),
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
-    "ci-workflow-drift.yml": ("check",),
-    "crate-gate.yml": ("crate-gate",),
     "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
-    "loc-gate.yml": ("loc-gate",),
     "template_build.yml": ("build",),
     "validate-boards.yml": ("validate-boards",),
+}
+
+# FastLED/fbuild#2413 AC1(b): seconds-long gates that ask the lightweight
+# forge-quick tier directly. They used to reserve a Signal-leased Dell build
+# runner (`pool-select`, source: lease) and queued 5-10 min per push:main for a
+# 3 s script. A lease is for BUILD capacity; these jobs need no build at all.
+# The selector expressions keep the exact hosted fallback they already had.
+QUICK_RUNS_ON = (
+    "${{ vars.FORGE_QUICK_LABELS != '' "
+    "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
+)
+QUICK: dict[str, tuple[str, ...]] = {
+    "ci-workflow-drift.yml": ("check",),
+    "ci-minimal.yml": ("verify", "board_plan", "ci-summary", "queue-cache-janitor"),
+    "crate-gate.yml": ("crate-gate",),
+    "loc-gate.yml": ("loc-gate",),
 }
 
 # Workflows retired because a required lane already runs their only command.
@@ -86,13 +99,9 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-full.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-full.yml", "coverage"): "rendered aggregator, seconds long",
     ("ci-minimal.yml", "cancel-superseded"): "rendered aggregator, seconds long",
-    ("ci-minimal.yml", "verify"): "rendered; router change is stage 2",
-    ("ci-minimal.yml", "board_plan"): "rendered path selector, seconds",
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
     ("ci-minimal.yml", "selected-coverage"): "rendered aggregator, seconds long",
-    ("ci-minimal.yml", "ci-summary"): "rendered aggregator, seconds long",
-    ("ci-minimal.yml", "queue-cache-janitor"): "merge_group-only janitor, seconds",
     ("ci-test.yml", "verify"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "fbuild_bin"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "coverage"): "PR-only tier aggregator",
@@ -250,6 +259,38 @@ class RoutedJobTests(unittest.TestCase):
                     self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
 
 
+class QuickRoutingTests(unittest.TestCase):
+    """#2413 AC1(b): lightweight gates ask forge-quick, never a build lease."""
+
+    def test_quick_jobs_use_the_quick_selector_with_a_hosted_fallback(self) -> None:
+        for name, jobs in QUICK.items():
+            workflow = load(name)
+            for job_id in jobs:
+                job = workflow["jobs"][job_id]
+                runs_on = str(job.get("runs-on", ""))
+                with self.subTest(workflow=name, job=job_id):
+                    self.assertEqual(QUICK_RUNS_ON, runs_on)
+                    self.assertIn("vars.FORGE_QUICK_LABELS", runs_on)
+                    self.assertIn("ubuntu-latest", runs_on)
+
+    def test_quick_jobs_never_reserve_a_build_lease(self) -> None:
+        # A leftover `pool` selector or a FORGE_POOL_LEASE_CLASS reference is
+        # the exact regression this contract exists for: it silently restores
+        # the Dell queue wait the change removed.
+        for name, jobs in QUICK.items():
+            path = WORKFLOWS / name
+            text = path.read_text(encoding="utf-8")
+            workflow = load(name)
+            with self.subTest(workflow=name):
+                self.assertNotIn("FORGE_POOL_LEASE_CLASS", text)
+                self.assertNotIn("FORGE_POOL_LABELS", text)
+                self.assertNotIn("pool-select", text)
+                self.assertNotIn("pool", workflow["jobs"])
+            for job_id in jobs:
+                with self.subTest(workflow=name, job=job_id):
+                    self.assertNotIn("pool", needs_of(workflow["jobs"][job_id]))
+
+
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"
 
 
@@ -311,7 +352,9 @@ class CompletenessTests(unittest.TestCase):
                     continue
                 if job_id == "pool" or str(job_id).startswith("pool-"):
                     continue
-                routed = job_id in ROUTED.get(path.name, ())
+                routed = job_id in ROUTED.get(path.name, ()) or job_id in QUICK.get(
+                    path.name, ()
+                )
                 if routed:
                     continue
                 reason = DEFERRED.get((path.name, job_id))

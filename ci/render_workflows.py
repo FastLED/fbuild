@@ -352,6 +352,16 @@ def execution_boards(boards: list[dict]) -> list[dict]:
 
 FBUILD_BIN_ARTIFACT = "fbuild-bin-linux-debug"
 
+# FastLED/fbuild#2413 AC1(b): the lightweight gates (a `find`/`wc` scan, a
+# python aggregator, a board-path selector) are seconds-long, so offering them
+# the Dell build pool bought nothing but a 5-10 min lease wait per push:main.
+# They run on the forge-quick tier when the repository defines it and fall back
+# to hosted `ubuntu-latest`, which is what they already used.
+QUICK_RUNS_ON = (
+    "${{ vars.FORGE_QUICK_LABELS != '' "
+    "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
+)
+
 
 def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
     """One job that compiles fbuild once and uploads it for every board job.
@@ -434,7 +444,7 @@ def render_pr_boards() -> str:
         "  board_plan:\n"
         "    name: Select boards for changed paths\n"
         f"    if: ({PR_DEFAULT_TIER}) || github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
         "    outputs:\n"
         "      matrix: ${{ steps.select.outputs.matrix }}\n"
         "    steps:\n"
@@ -677,7 +687,7 @@ def render_ci_summary() -> str:
         "    name: CI summary\n"
         "    if: always()\n"
         f"    needs: [{', '.join(CI_SUMMARY_NEEDS)}]\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
         "    timeout-minutes: 10\n"
         "    permissions:\n"
         "      actions: read\n"
@@ -739,7 +749,7 @@ def render_queue_cache_janitor() -> str:
         "    name: End-of-queue cache janitor\n"
         f"    needs: [{', '.join(QUEUE_JANITOR_NEEDS)}]\n"
         "    if: always() && github.event_name == 'merge_group'\n"
-        "    runs-on: ubuntu-24.04\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
         "    timeout-minutes: 5\n"
         "    concurrency:\n"
         "      group: cache-janitor\n"
@@ -770,9 +780,10 @@ def render_queue_cache_janitor() -> str:
 
 def render_local_gate_verify() -> str:
     """Verify optional client-side lint attestation and emit per-job skip outputs."""
-    return """  verify:
+    return (
+        """  verify:
     name: Verify local gate
-    runs-on: ubuntu-24.04
+    runs-on: __QUICK_RUNS_ON__
     timeout-minutes: 5
     permissions:
       contents: read
@@ -806,8 +817,9 @@ def render_local_gate_verify() -> str:
             echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
             echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
-""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE).replace(
-        "__CI_LINT_SHA__", CI_LINT_SHA
+""".replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE)
+        .replace("__CI_LINT_SHA__", CI_LINT_SHA)
+        .replace("__QUICK_RUNS_ON__", QUICK_RUNS_ON)
     )
 
 
