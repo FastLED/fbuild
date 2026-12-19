@@ -69,7 +69,21 @@ QUICK: dict[str, tuple[str, ...]] = {
     # full-history checkout; same 256 MiB forge-quick budget as verify" --
     # a `ci/`-only sparse checkout materializes 206 files / 2.5 MB, and both
     # of its modes (`--core`, `--base/--head`) answer in <100 ms.
-    "ci-minimal.yml": ("ci-summary", "queue-cache-janitor", "board_plan"),
+    "ci-minimal.yml": (
+        "ci-summary",
+        "queue-cache-janitor",
+        "board_plan",
+        # AC1(b) slice 4: the attestation verifier and the superseded-queue
+        # canceller. Both always ran in seconds; `verify` was DEFERRED only
+        # because a bare checkout peaked 224 MiB on the quick tier's 256 MiB
+        # budget. Its client (`ci_lint local-gate verify`) reads the gate
+        # declaration from the working tree and every workflow through
+        # `git show <sha>:.github/workflows/...` (tree objects, no checkout),
+        # so `.github` + `ci` + `local-gate.toml` is the whole surface --
+        # measured identical output against a full checkout.
+        "cancel-superseded",
+        "verify",
+    ),
     # AC1(c)+AC1(b) finally met: `site/` is 68% of this tree's file count and
     # neither gate reads a byte of it, so a sparse checkout is well under the
     # budget where the bare one was killed.
@@ -114,11 +128,6 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-full.yml", "verify"): "rendered aggregator, seconds long",
     ("ci-full.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-full.yml", "coverage"): "rendered aggregator, seconds long",
-    ("ci-minimal.yml", "cancel-superseded"): "rendered aggregator, seconds long",
-    ("ci-minimal.yml", "verify"): (
-        "needs the whole tree; a forge-quick job budget (256 MiB) cannot survive"
-        " the checkout -- #2413 AC1(c) must shrink it first"
-    ),
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
     ("ci-minimal.yml", "selected-coverage"): "rendered aggregator, seconds long",
@@ -418,6 +427,57 @@ class BoardPlanCheckoutTests(unittest.TestCase):
         select = next(step for step in job["steps"] if step.get("id") == "select")
         self.assertIn("python3 select_boards.py", str(select["run"]))
         self.assertEqual(job.get("timeout-minutes"), 2)
+
+
+# The surface `ci_lint local-gate verify` reads: the gate declaration from the
+# working tree (`load_gate_config`), and every workflow through
+# `git show <sha>:.github/workflows/<name>` -- tree objects, which a
+# `filter: blob:none` clone carries without materializing a file. Measured
+# against a full checkout of the same commit (2026-12-19): identical output,
+# including the GATE-010 per-job decisions.
+VERIFY_READS: tuple[str, ...] = (
+    "local-gate.toml",
+    ".github/workflows",
+)
+
+
+class VerifyCheckoutTests(unittest.TestCase):
+    """#2413 AC1(b): the attestation verifier fits the forge-quick budget."""
+
+    def test_verify_sparse_set_covers_what_the_gate_reads(self) -> None:
+        job = load("ci-minimal.yml")["jobs"]["verify"]
+        step = checkout_step(job)
+        self.assertEqual(sparse_roots(step), [".github", "ci", "local-gate.toml"])
+        for path in VERIFY_READS:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    any(
+                        path == root or path.startswith(f"{root}/")
+                        for root in sparse_roots(step)
+                    ),
+                    f"{path} is outside the sparse checkout {sparse_roots(step)}",
+                )
+                self.assertTrue(
+                    (WORKFLOWS.parent.parent / path).exists(),
+                    f"{path} must exist in the repository",
+                )
+
+    def test_verify_checks_out_the_candidate_commit_with_its_history(self) -> None:
+        # The gate resolves an attestation trailer on the head commit and reads
+        # its base workflows, so a shallow checkout would silently turn every
+        # PR into "missing".
+        with_ = checkout_step(load("ci-minimal.yml")["jobs"]["verify"])["with"]
+        self.assertEqual(with_["fetch-depth"], 0)
+        self.assertIn("pull_request.head.sha", str(with_.get("ref")))
+
+    def test_verify_and_the_queue_canceller_keep_a_two_minute_budget(self) -> None:
+        # A gate that cannot finish inside the tier's two-minute timeout is a
+        # hosted lane wearing a quick label: the timeout is the contract.
+        for job_id in ("verify", "cancel-superseded"):
+            with self.subTest(job=job_id):
+                self.assertEqual(
+                    2, load("ci-minimal.yml")["jobs"][job_id]["timeout-minutes"]
+                )
 
 
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"
