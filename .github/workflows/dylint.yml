@@ -83,6 +83,12 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 60
+    env:
+      # Link the system OpenSSL instead of vendoring one into the Dylint
+      # driver closure, and bound a stuck driver probe (kernal-api ci.yml,
+      # FastLED/fbuild#2414).
+      OPENSSL_NO_VENDOR: "1"
+      SOLDR_DYLINT_PROBE_TIMEOUT_SECS: "30"
     defaults:
       run:
         shell: bash
@@ -99,7 +105,7 @@ jobs:
       - name: Validate Dylint allowlist paths
         run: uv run --no-project python ci/check_dylint_allowlists.py
       - name: Enforce shrink-only .fbuild allowlist
-        # The baseline in dylints/ban_raw_fbuild_path may only shrink
+        # The baseline in dylints/fbuild_dylints/src/ban_raw_fbuild_path may only shrink
         # (FastLED/fbuild#1349). Needs main fetched to diff against.
         run: |
           git fetch --no-tags --depth=1 origin main
@@ -156,7 +162,7 @@ jobs:
         env:
           ALL_TARGETS: ${{ inputs.all_targets }}
         run: |
-          if [ "$ALL_TARGETS" != true ] && git diff --quiet FETCH_HEAD HEAD -- dylints; then
+          if [ "$ALL_TARGETS" != true ] && git diff --quiet FETCH_HEAD HEAD -- dylints .github/workflows/dylint.yml; then
             echo "Dylint sources unchanged; skipping library formatting and UI fixtures"
             exit 0
           fi

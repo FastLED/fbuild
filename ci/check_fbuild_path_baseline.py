@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce the shrink-only baseline of `dylints/ban_raw_fbuild_path`.
+"""Enforce the shrink-only baseline of `dylints/fbuild_dylints/src/ban_raw_fbuild_path`.
 
 FastLED/fbuild#1349 landed the lint with a baseline of the legacy files
 that spell `.fbuild` by hand. That baseline is a ratchet: sanitizing a
@@ -34,7 +34,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOWLIST = "dylints/ban_raw_fbuild_path/src/allowlist.txt"
+ALLOWLIST = "dylints/fbuild_dylints/src/ban_raw_fbuild_path/allowlist.txt"
+# Where the allowlist lived before the 27 lint crates were consolidated into
+# `dylints/fbuild_dylints` (FastLED/fbuild#2414). A base commit from before the
+# move still holds it here, so the ratchet keeps comparing across the move.
+LEGACY_ALLOWLIST = "dylints/ban_raw_fbuild_path/src/allowlist.txt"
 
 
 def entries(text: str) -> set[str]:
@@ -78,10 +82,11 @@ def read_at_commit(commit: str) -> str | None:
     `commit` is already resolved, so a failing `cat-file -e` can only mean
     the path is missing from that commit -- not that the ref was bad.
     """
-    object_name = f"{commit}:{ALLOWLIST}"
-    if git("cat-file", "-e", object_name).returncode != 0:
-        return None
-    return git("show", object_name).stdout
+    for path in (ALLOWLIST, LEGACY_ALLOWLIST):
+        object_name = f"{commit}:{path}"
+        if git("cat-file", "-e", object_name).returncode == 0:
+            return git("show", object_name).stdout
+    return None
 
 
 def report(baseline: set[str], current: set[str], ref: str) -> int:
@@ -105,7 +110,7 @@ def report(baseline: set[str], current: set[str], ref: str) -> int:
         "\nA call site that needs a `.fbuild` path needs `fbuild_paths` "
         "(FBUILD_DIR_NAME, BUILD_DIR_NAME, get_project_fbuild_dir, "
         "get_project_build_root, BuildLayout), not an allowlist entry. "
-        "See dylints/ban_raw_fbuild_path/README.md.",
+        "See dylints/fbuild_dylints/src/ban_raw_fbuild_path/README.md.",
         file=sys.stderr,
     )
     return 1

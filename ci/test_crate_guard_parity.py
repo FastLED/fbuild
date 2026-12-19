@@ -124,12 +124,89 @@ class AllowlistParityTests(unittest.TestCase):
         self.assertEqual(rotted, set())
 
 
+# The 27 lint passes that FastLED/fbuild#2414 folded into one cdylib. Each is
+# one module directory under dylints/fbuild_dylints/src/ that exposes a
+# `register_lints` constituent; dropping one silently disables a lint.
+EXPECTED_LINTS = frozenset(
+    {
+        "ban_bare_reqwest",
+        "ban_deploy_tool_direct_invocation",
+        "ban_direct_serialport",
+        "ban_env_var_set_after_import",
+        "ban_file_based_locks",
+        "ban_manual_slash_normalize",
+        "ban_poison_panic",
+        "ban_print_in_production",
+        "ban_process_exit_outside_main",
+        "ban_raw_fbuild_path",
+        "ban_raw_path_prefix_compare",
+        "ban_raw_subprocess",
+        "ban_runtime_new_outside_main",
+        "ban_std_fs_canonicalize",
+        "ban_std_fs_in_async",
+        "ban_std_mpsc_in_async_reachable",
+        "ban_std_pathbuf",
+        "ban_std_sync_mutex_in_async",
+        "ban_std_thread_sleep",
+        "ban_tokio_fs_direct_import",
+        "ban_tokio_mpsc_direct_import",
+        "ban_unrooted_tempdir",
+        "ban_unwrap_in_production",
+        "cli_no_build_deploy_direct_use",
+        "enforce_platform_boundary",
+        "require_multi_thread_flavor_when_spawning",
+        "require_oncelock_install_before_use",
+    }
+)
+DYLINT_LIBRARY = "dylints/fbuild_dylints"
+
+
+class DylintConsolidationTests(unittest.TestCase):
+    """FastLED/fbuild#2414: one Dylint library, every lint preserved."""
+
+    def test_workspace_excludes_exactly_the_consolidated_library(self) -> None:
+        _, exclude = workspace_lists()
+        self.assertEqual(
+            {d for d in exclude if d.startswith("dylints/")}, {DYLINT_LIBRARY}
+        )
+
+    def test_dylint_metadata_points_at_the_consolidated_library(self) -> None:
+        source = CARGO_TOML.read_text(encoding="utf-8")
+        match = re.search(
+            r"\[workspace\.metadata\.dylint\]\s*libraries\s*=\s*\[(.*?)\]\s*\n",
+            source,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertEqual(
+            re.findall(r'path\s*=\s*"([^"]*)"', match.group(1)), [DYLINT_LIBRARY]
+        )
+
+    def test_every_lint_module_is_present_and_registered(self) -> None:
+        src = ROOT / DYLINT_LIBRARY / "src"
+        modules = {p.parent.name for p in src.glob("*/mod.rs")}
+        self.assertEqual(modules, set(EXPECTED_LINTS))
+        root_source = (src / "lib.rs").read_text(encoding="utf-8")
+        for name in sorted(EXPECTED_LINTS):
+            self.assertIn(f"mod {name};", root_source, name)
+            self.assertIn(f"{name}::register_lints(", root_source, name)
+
+    def test_no_legacy_per_lint_crate_remains(self) -> None:
+        legacy = sorted(
+            p.parent.name
+            for p in (ROOT / "dylints").glob("*/Cargo.toml")
+            if p.parent.name != "fbuild_dylints"
+        )
+        self.assertEqual(legacy, [])
+
+
 class HookDecisionTests(unittest.TestCase):
     def test_workspace_root_manifest_is_allowed(self) -> None:
         self.assertEqual(decision(run_hook(CARGO_TOML)), "allow")
 
     def test_excluded_dylint_manifest_is_allowed(self) -> None:
-        manifest = ROOT / "dylints" / "enforce_platform_boundary" / "Cargo.toml"
+        manifest = ROOT / "dylints" / "fbuild_dylints" / "Cargo.toml"
         self.assertEqual(decision(run_hook(manifest)), "allow")
 
     def test_brand_new_crate_manifest_is_denied(self) -> None:

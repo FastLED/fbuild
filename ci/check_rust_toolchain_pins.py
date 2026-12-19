@@ -121,7 +121,7 @@ def is_intentional_exception(relative: str, selector: str) -> bool:
     return relative in {
         ".github/workflows/dylint.yml",
         "dylints/README.md",
-        "dylints/ban_raw_subprocess/README.md",
+        "dylints/fbuild_dylints/src/ban_raw_subprocess/README.md",
     } or (relative.startswith("dylints/") and relative.endswith("/rust-toolchain.toml"))
 
 

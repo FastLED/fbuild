@@ -402,7 +402,7 @@ fn canon(p: &Path) -> PathBuf {
     // `fbuild_core::path::canonicalize_existing(...).await` would force
     // the walker async, which would cascade through every downstream LDF
     // caller. File is allowlisted in
-    // `dylints/ban_std_fs_canonicalize/src/allowlist.txt`.
+    // `dylints/fbuild_dylints/src/ban_std_fs_canonicalize/allowlist.txt`.
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 

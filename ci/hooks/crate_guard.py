@@ -16,7 +16,7 @@ otherwise) is treated as a new crate. The only allowed `Cargo.toml` writes
 are:
   - the workspace root `Cargo.toml`,
   - one of the approved member directories,
-  - one of the approved excluded directories (dylints/*).
+  - one of the approved excluded directories (dylints/fbuild_dylints).
 
 A genuinely-justified new crate requires editing both `APPROVED_CRATE_DIRS`
 in this file AND `APPROVED_MEMBERS` in `ci/check_workspace_crates.py` in
@@ -68,63 +68,14 @@ APPROVED_CRATE_DIRS: frozenset[str] = frozenset(
         "crates/fbuild-header-scan",
         "crates/fbuild-library-select",
         "bench/fastled-examples",
-        # Workspace-excluded crates with their own toolchains:
-        # `enforce_platform_boundary` is the permanent whole-tree scanner
-        # dylint (#1306/#1315); it has a real `Cargo.toml` and is listed in
-        # the root `[workspace] exclude`, so editing it is normal policy
-        # work, not the creation of a new crate. It was missing here until
-        # `ci/test_crate_guard_parity.py` started asserting that every
-        # excluded Cargo project is writable.
-        "dylints/enforce_platform_boundary",
-        "dylints/ban_raw_subprocess",
-        "dylints/ban_std_pathbuf",
-        "dylints/ban_unrooted_tempdir",
-        "dylints/ban_direct_serialport",
-        "dylints/ban_file_based_locks",
-        "dylints/ban_deploy_tool_direct_invocation",
-        "dylints/ban_process_exit_outside_main",
-        "dylints/ban_unwrap_in_production",
-        "dylints/cli_no_build_deploy_direct_use",
-        "dylints/require_multi_thread_flavor_when_spawning",
-        "dylints/ban_std_sync_mutex_in_async",
-        # FastLED/fbuild#844 bridge sweep — 10 new dylints landing
-        # together with the matching internal bridge APIs in
-        # fbuild-core (http, fs, time, channel, path::canonicalize_existing)
-        # and fbuild-cli/src/output.rs.
-        "dylints/ban_bare_reqwest",
-        "dylints/ban_std_fs_in_async",
-        "dylints/ban_tokio_fs_direct_import",
-        "dylints/ban_std_thread_sleep",
-        "dylints/ban_std_mpsc_in_async_reachable",
-        "dylints/ban_tokio_mpsc_direct_import",
-        "dylints/ban_std_fs_canonicalize",
-        "dylints/ban_runtime_new_outside_main",
-        "dylints/ban_poison_panic",
-        "dylints/ban_print_in_production",
-        # FastLED/fbuild#840 initializer-order sweep — convention-based
-        # checks for env-var mutation and OnceLock installation outside
-        # binary entry points. See dylints/ban_env_var_set_after_import
-        # and dylints/require_oncelock_install_before_use READMEs.
-        "dylints/ban_env_var_set_after_import",
-        "dylints/require_oncelock_install_before_use",
-        # FastLED/fbuild#911 — bans hand-rolled '.replace(\\, /)'
-        # backslash-to-slash rewrites on path-shaped strings, directing
-        # callers at fbuild_core::path::NormalizedPath::display_slash().
-        # Filed after PRs #890 and #912 both had to patch the same
-        # anti-pattern at yet another call site.
-        "dylints/ban_manual_slash_normalize",
-        # FastLED/fbuild#952 — bans raw Path::{starts_with, strip_prefix}
-        # in production code, directing callers at
-        # fbuild_core::path::normalize_for_key / NormalizedPath. Filed
-        # after a project-dir prefix comparison spelled differently from
-        # the canonicalized root silently defeated a cross-project cache
-        # key (the global cache never hit). See agents/docs/path-conventions.md.
-        "dylints/ban_raw_path_prefix_compare",
-        # FastLED/fbuild#1349 — bans raw `.fbuild` path literals outside
-        # fbuild-paths, the declared single source of truth for the build
-        # tree. Ships with a shrink-only baseline allowlist. See
-        # dylints/ban_raw_fbuild_path/README.md.
-        "dylints/ban_raw_fbuild_path",
+        # The one workspace-excluded crate, with its own nightly toolchain:
+        # `fbuild_dylints` is the single consolidated Dylint cdylib that holds
+        # every custom lint as a module (FastLED/fbuild#2414). It has a real
+        # `Cargo.toml` and is listed in the root `[workspace] exclude`, so
+        # editing it is normal policy work, not the creation of a new crate.
+        # `ci/test_crate_guard_parity.py` asserts every excluded Cargo project
+        # is writable and pins the lint-module set.
+        "dylints/fbuild_dylints",
     }
 )
 

@@ -1,6 +1,6 @@
 """Tests for ci/check_fbuild_path_baseline.py -- the shrink-only ratchet.
 
-The gate exists so that `dylints/ban_raw_fbuild_path/src/allowlist.txt` can only
+The gate exists so that `dylints/fbuild_dylints/src/ban_raw_fbuild_path/allowlist.txt` can only
 lose entries.  A ratchet that can be switched off by its own arguments is not a
 ratchet, so the cases below drive the real `git` subprocess path against a
 throwaway repository: additions fail, removals and comment edits pass, and the

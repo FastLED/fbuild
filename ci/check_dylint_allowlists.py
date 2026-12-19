@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a Dylint allowlist cannot excuse the file it names.
 
-Every lint in ``dylints/*/src`` loads its exemptions with
+Every lint in ``dylints/fbuild_dylints/src/<lint>/`` loads its exemptions with
 ``include_str!("allowlist.txt")`` and matches them the same way
 (``lines() -> trim -> skip blank/``#``-prefixed -> source_path.ends_with(entry)``
 where ``source_path`` has ``\\`` rewritten to ``/``). This script checks the
@@ -33,7 +33,7 @@ ORPHAN = "orphan allowlist"
 
 
 def allowlist_files(root: Path) -> list[Path]:
-    return sorted((root / "dylints").glob("*/src/allowlist.txt"))
+    return sorted((root / "dylints").glob("*/src/*/allowlist.txt"))
 
 
 def entry_of(raw: str) -> str:
@@ -62,7 +62,7 @@ def entry_error(entry: str) -> str | None:
 
 
 def lint_reads(allowlist: Path) -> bool:
-    lib = allowlist.parent / "lib.rs"
+    lib = allowlist.parent / "mod.rs"
     if not lib.is_file():
         return False
     return INCLUDE_EXPR in lib.read_text(encoding="utf-8")
@@ -79,7 +79,7 @@ def check(root: Path) -> list[str]:
         lines = allowlist.read_text(encoding="utf-8").splitlines()
         if not lint_reads(allowlist) and any(entry_of(raw) for raw in lines):
             problems.append(
-                f"{name} -> {ORPHAN}: src/lib.rs does not {INCLUDE_EXPR}, "
+                f"{name} -> {ORPHAN}: mod.rs does not {INCLUDE_EXPR}, "
                 "so nothing in this file excuses anything"
             )
         for number, raw in enumerate(lines, 1):

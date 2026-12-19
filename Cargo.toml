@@ -23,58 +23,16 @@ members = [
     "crates/fbuild-library-select",
     "bench/fastled-examples",
 ]
-# Custom dylints have their own nightly toolchain pin (see
-# `dylints/*/rust-toolchain.toml`) and must not be part of the
-# stable workspace build — `cargo dylint --all` builds them with
-# the pinned nightly via the discovery below. See #264.
-exclude = [
-    "dylints/enforce_platform_boundary",
-    "dylints/ban_raw_subprocess",
-    "dylints/ban_raw_path_prefix_compare",
-    "dylints/ban_std_pathbuf",
-    "dylints/ban_unrooted_tempdir",
-    "dylints/ban_direct_serialport",
-    "dylints/ban_file_based_locks",
-    "dylints/ban_deploy_tool_direct_invocation",
-    "dylints/ban_process_exit_outside_main",
-    "dylints/ban_unwrap_in_production",
-    "dylints/cli_no_build_deploy_direct_use",
-    "dylints/require_multi_thread_flavor_when_spawning",
-    "dylints/ban_std_sync_mutex_in_async",
-    # FastLED/fbuild#844 bridge sweep — 10 net-new lints landing
-    # together with the matching internal bridge APIs.
-    "dylints/ban_bare_reqwest",
-    "dylints/ban_std_fs_in_async",
-    "dylints/ban_tokio_fs_direct_import",
-    "dylints/ban_std_thread_sleep",
-    "dylints/ban_std_mpsc_in_async_reachable",
-    "dylints/ban_tokio_mpsc_direct_import",
-    "dylints/ban_std_fs_canonicalize",
-    "dylints/ban_runtime_new_outside_main",
-    "dylints/ban_poison_panic",
-    "dylints/ban_print_in_production",
-    # FastLED/fbuild#840 initializer-order sweep — convention-based
-    # checks for env-var mutation and OnceLock installation outside
-    # binary entry points. MIR-based dataflow check is a follow-up.
-    "dylints/ban_env_var_set_after_import",
-    "dylints/require_oncelock_install_before_use",
-    # FastLED/fbuild#911 — bans hand-rolled '.replace(\\, /)'
-    # backslash-to-slash rewrites on path-shaped strings, directing
-    # callers at fbuild_core::path::NormalizedPath::display_slash().
-    # Companion to ban_std_pathbuf. Filed after PRs #890 and #912 both
-    # had to patch the same anti-pattern at yet another call site.
-    "dylints/ban_manual_slash_normalize",
-    # FastLED/fbuild#1349 — bans raw `.fbuild` path literals outside
-    # fbuild-paths, the declared single source of truth for the build
-    # tree. Ships with a shrink-only baseline allowlist; the env-segment
-    # collapse, `FBUILD_BUILD_DIR` override, and PIO nesting mean a
-    # hardcoded `.fbuild/build/<env>/<profile>` is wrong the moment the
-    # layout rules move. See agents/docs/path-conventions.md.
-    "dylints/ban_raw_fbuild_path",
-]
+# The custom dylints are ONE library, `dylints/fbuild_dylints`, with its own
+# nightly toolchain pin (see `dylints/fbuild_dylints/rust-toolchain.toml`).
+# It must not be part of the stable workspace build — `cargo dylint --all`
+# builds it with the pinned nightly via the discovery below. Every lint is a
+# module of that one cdylib, so Dylint builds and links the rustc_private
+# closure once instead of once per lint (FastLED/fbuild#2414, was #264).
+exclude = ["dylints/fbuild_dylints"]
 
 [workspace.metadata.dylint]
-libraries = [{ path = "dylints/*" }]
+libraries = [{ path = "dylints/fbuild_dylints" }]
 
 # Release targets, in the shape `soldr prepare --target all` expands. soldr's
 # blessed cross path builds every one of these from a Linux runner; the repo

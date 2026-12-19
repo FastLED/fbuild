@@ -28,7 +28,9 @@ from ci import platform_boundary_research as research  # noqa: E402
 
 ROOT = research.ROOT
 LEDGER = ROOT / "ci/platform_boundary_ledger.tsv"
-DYLINT_BASELINE = ROOT / "dylints/enforce_platform_boundary/src/baseline.txt"
+DYLINT_BASELINE = (
+    ROOT / "dylints/fbuild_dylints/src/enforce_platform_boundary/baseline.txt"
+)
 PLATFORM_ROOT = "crates/fbuild-core/src/platform/"
 CONCRETE_PREFIXES = (
     *(PLATFORM_ROOT + host + "/" for host in ("windows", "linux", "macos")),
