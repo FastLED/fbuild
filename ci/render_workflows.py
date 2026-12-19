@@ -352,6 +352,24 @@ def execution_boards(boards: list[dict]) -> list[dict]:
 
 FBUILD_BIN_ARTIFACT = "fbuild-bin-linux-debug"
 
+# FastLED/fbuild#2413 AC1(b): the python-only aggregators are seconds-long, so
+# offering them the Dell build pool bought nothing but a 5-10 min lease wait per
+# push:main. They ask the forge-quick tier when the repository defines it and
+# fall back to hosted `ubuntu-latest`, which is what they already used.
+#
+# Only a job whose checkout is ALREADY sparse may use this. A forge-quick runner
+# enforces a 256 MiB per-job memory budget and its Runner.Worker +
+# Runner.Listener baseline already costs ~200 MiB, so a plain
+# `actions/checkout` of this tree peaks 224 MiB and the job is killed ("job
+# peaked at 224 MiB, budget 256 MiB; killed before the OOM killer", run
+# 2026-12-19T00:22Z). Gates that need the tree (verify, board_plan,
+# crate-gate, loc-gate, ci-workflow-drift) stay hosted until their checkout
+# shrinks (AC1(c)).
+QUICK_RUNS_ON = (
+    "${{ vars.FORGE_QUICK_LABELS != '' "
+    "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
+)
+
 
 def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
     """One job that compiles fbuild once and uploads it for every board job.
@@ -677,7 +695,7 @@ def render_ci_summary() -> str:
         "    name: CI summary\n"
         "    if: always()\n"
         f"    needs: [{', '.join(CI_SUMMARY_NEEDS)}]\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
         "    timeout-minutes: 10\n"
         "    permissions:\n"
         "      actions: read\n"
@@ -739,7 +757,7 @@ def render_queue_cache_janitor() -> str:
         "    name: End-of-queue cache janitor\n"
         f"    needs: [{', '.join(QUEUE_JANITOR_NEEDS)}]\n"
         "    if: always() && github.event_name == 'merge_group'\n"
-        "    runs-on: ubuntu-24.04\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
         "    timeout-minutes: 5\n"
         "    concurrency:\n"
         "      group: cache-janitor\n"

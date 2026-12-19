@@ -275,7 +275,7 @@ jobs:
     name: CI summary
     if: always()
     needs: [cancel-superseded, verify, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, test, full, selected-coverage]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       actions: read
@@ -297,7 +297,7 @@ jobs:
     name: End-of-queue cache janitor
     needs: [cancel-superseded, verify, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
     if: always() && github.event_name == 'merge_group'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 5
     concurrency:
       group: cache-janitor
