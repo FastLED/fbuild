@@ -38,6 +38,30 @@ pytest -v tests/integration/
 - HEX format validation
 - Error handling (missing config, syntax errors, etc.)
 
+### Optional review for incremental build regressions
+
+The author of [FastLED PR #5555](https://github.com/FastLED/FastLED/pull/5555)
+credits [SLOP](https://github.com/slopfirst/SLOP/tree/ef22719be384b8b228f568d445b814f551382d6a)
+and reports a host reproduction alongside a Quint model. Borrow the independent
+review step for fbuild. Neither a model nor a host test measures board behavior.
+
+1. State the invariant. After a header edit, an incremental build should expose
+   the same changed value as a clean build with the same inputs and toolchain.
+2. Check earlier reports and isolate the decision. For example, the
+   [depfile fixture](../crates/fbuild-library/src/library/library_compiler_depfile_tests.rs)
+   checks whether editing a header under a path with spaces triggers a rebuild.
+   Run `bash test -p fbuild-library -- object_needs_rebuild_reads_a_space_containing_depfile`.
+   This tests the decision alone. To check the firmware, change a constant
+   used in an exported data table and compare its entry in both builds.
+3. Record the base SHA, inputs and failing command, then repeat with the fix
+   and record the passing SHA and output. Ask another reviewer to challenge
+   the explanation with an unchanged header as a control. Record any gaps.
+
+Defer SLOP installation, proof, flashing and CI integration. If sequences of
+edits repeatedly escape fixtures, compare [Proptest](https://github.com/proptest-rs/proptest)
+with standalone [Quint](https://github.com/quint-co/quint) on known cases.
+Track reproducible failures, false alarms and review time before adopting either.
+
 ## Troubleshooting
 
 ### Build fails with "platformio.ini not found"
