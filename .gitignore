@@ -1,13 +1,13 @@
 # Build artifacts
 /target/
 # setup-soldr's cook-cache capture (#2528). On a cold cook-store slot the
-# setup step runs `soldr save --out <workspace>/target.soldr-base.tar.zst` and
-# publishes that ~380 MB base to the shared cook store -- the workspace copy is
-# a toolchain hand-off, not fbuild output. Unexempted it trips the #1267
-# stray-files guard on every board build (the guard's own contract is
-# "gitignored build output is exempt by definition"), and a stray `git add -A`
-# would try to commit it.
-/target.soldr-base.tar.zst
+# setup step runs `soldr save --out <workspace>/target.soldr-base.tar.zst`,
+# writes its sibling manifest next to it and publishes that ~380 MB base to the
+# shared cook store -- the workspace copies are a toolchain hand-off, not fbuild
+# output. Unexempted they trip the #1267 stray-files guard on every board build
+# (the guard's own contract is "gitignored build output is exempt by
+# definition"), and a stray `git add -A` would try to commit the tarball.
+/target.soldr-base*
 /tmp-*/
 **/*.rs.bk
 **/compile_commands.json
