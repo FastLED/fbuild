@@ -907,6 +907,62 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertNotIn("FORGE_POOL_LABELS", text)
         self.assertNotIn("pool-select", text)
 
+    def test_partial_clone_checkouts_are_blobless(self):
+        # FastLED/fbuild#2413 AC1(c): a `fetch-depth: 0` clone pulls every blob
+        # in the repo's history, and an already-sparse checkout still pays for
+        # the full pack before it prunes the working tree. Both want
+        # `filter: blob:none`, which downloads blobs lazily -- the whole tree for
+        # a full checkout, only the listed paths for a sparse one. This is the
+        # prerequisite for moving tree-checkout gates onto the memory-capped
+        # forge-quick tier (AC1(b) moved the two already-sparse aggregators).
+        inspected = 0
+        blobless = 0
+        for path in sorted(render_workflows.WORKFLOWS_DIR.glob("*.yml")):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in (workflow.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    if not str(step.get("uses") or "").startswith("actions/checkout@"):
+                        continue
+                    with_ = step.get("with") or {}
+                    wants_partial = str(with_.get("fetch-depth", "")) == "0"
+                    wants_partial = wants_partial or "sparse-checkout" in with_
+                    if not wants_partial:
+                        continue
+                    inspected += 1
+                    with self.subTest(workflow=path.name, job=job_name):
+                        self.assertEqual(
+                            "blob:none",
+                            with_.get("filter"),
+                            f"{path.name}:{job_name} clones without "
+                            "`filter: blob:none`",
+                        )
+                    blobless += 1
+        # The gate must not pass on an empty set: these five workflows carry the
+        # full-history checkouts (a candidate SHA needs real history) and the
+        # three aggregators/janitors carry the sparse ones.
+        self.assertGreaterEqual(blobless, 10)
+        for name in (
+            "ci-minimal.yml",
+            "check-ubuntu.yml",
+            "loc-gate.yml",
+            "nightly-platforms.yml",
+            "dylint.yml",
+        ):
+            workflow = yaml.safe_load(
+                (render_workflows.WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+            )
+            steps = [
+                step
+                for job in (workflow.get("jobs") or {}).values()
+                for step in (job.get("steps") or [])
+            ]
+            self.assertTrue(
+                any(
+                    step.get("with", {}).get("filter") == "blob:none" for step in steps
+                ),
+                f"{name} lost its blobless checkout",
+            )
+
     def test_fast_matrix_matches_selected_boards(self):
         selected = [
             b["workflow"]

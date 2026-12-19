@@ -211,6 +211,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          filter: blob:none
           ref: ${{ inputs.ref }}
       - name: Verify candidate SHA
         if: inputs.ref != ''
@@ -362,6 +363,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          filter: blob:none
           ref: ${{ inputs.ref }}
       - name: Verify candidate SHA
         if: inputs.ref != ''
@@ -445,6 +447,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          filter: blob:none
           ref: ${{ inputs.ref }}
       - name: Verify candidate SHA
         if: inputs.ref != ''
