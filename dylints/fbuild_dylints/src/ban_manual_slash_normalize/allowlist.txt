@@ -1,0 +1,47 @@
+# Each non-empty, non-comment line is matched against the tail of each
+# source file path (slashes normalized to /). Use forward-slash paths
+# only — the lint normalizes \ to / before matching.
+#
+# Rollout strategy:
+#   - The lint is ON and denies new hand-rolled `.replace('\', "/")`
+#     calls by default.
+#   - The target state is very few entries. Any hand-rolled site that
+#     stays here should have a written justification.
+#   - New files MUST NOT be added here unless there is a genuine
+#     reason (glob-pattern helper, lint test fixture). Do not use this
+#     allowlist to paper over "I don't want to plumb NormalizedPath
+#     through here" — thread the type instead.
+
+# The primitive itself. The platform-facade migration (#1306) moved the
+# actual `\` -> `/` rewrite out of `fbuild-core/src/path.rs` and into the
+# per-OS `platform::fs::display_slash`; `NormalizedPath::display_slash` now
+# just delegates. So the Windows implementation is the definition site, and
+# `path.rs` no longer performs the transformation at all — its entry is gone
+# rather than kept "just in case", because an allowlist that outlives what it
+# excused is how this drifted in the first place (FastLED/fbuild#1359).
+#
+# There is no matching `platform/linux/fs.rs` or `platform/macos/fs.rs` entry:
+# only Windows has backslashes to rewrite.
+crates/fbuild-core/src/platform/windows/fs.rs
+
+# Symbol-analysis Graphviz DOT emitter escapes `\` to `\\` for label
+# text. The `.replace('\\', "\\\\")` call is not a path-shape rewrite —
+# it's DOT string escaping. Keep it here to document the semantics.
+crates/fbuild-core/src/symbol_analysis/graph/mod.rs
+
+# User-supplied glob patterns from platformio.ini's `src_filter` /
+# `lib_ldf_mode` shapes. Not filesystem paths, so `NormalizedPath` is
+# the wrong type. The one helper `normalize_glob_separators` lives
+# here and every other glob site delegates to it — see the
+# module-level comment for enforcement.
+crates/fbuild-config/src/source_filter.rs
+
+# Daemon identity strings are compared across client/daemon process boundaries,
+# including stale daemons from older versions; retain this compatibility
+# normalization until that protocol is versioned (FastLED/fbuild#1033).
+crates/fbuild-cli/src/daemon_client/identity.rs
+
+# Dylint's own UI test fixtures for other path-shape lints intentionally
+# include the anti-pattern to prove the lint fires. Same convention
+# ban_std_pathbuf uses for its ui/disallowed.rs.
+dylints/fbuild_dylints/ui/ban_manual_slash_normalize/disallowed.rs

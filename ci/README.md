@@ -181,7 +181,7 @@ fail coverage. This policy is tracked in [#1698](https://github.com/FastLED/fbui
   the projected usage is under `--target-gib` or `--max-delete` is reached. DRY RUN by
   default: `--apply` is the only way to delete. Tested by
   `test_prune_actions_caches.py`, including one `main()` run against a fake `gh`.
-- **`check_dylint_allowlists.py`** -- Fails when a `dylints/*/src/allowlist.txt`
+- **`check_dylint_allowlists.py`** -- Fails when a `dylints/fbuild_dylints/src/*/allowlist.txt`
   entry cannot excuse anything: the path is not a file in this repo, the line
   carries an inline `#` comment (every lint matches the WHOLE trimmed line, so
   `crates/x.rs  # why` never applies -- the reason goes on its own comment

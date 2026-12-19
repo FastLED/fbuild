@@ -476,7 +476,7 @@ fn canon(p: &Path) -> PathBuf {
     // from the diagnostic `fbuild lib-select` CLI). Making it async to
     // adopt `fbuild_core::path::canonicalize_existing` would cascade
     // through every caller. File is allowlisted in
-    // `dylints/ban_std_fs_canonicalize/src/allowlist.txt`.
+    // `dylints/fbuild_dylints/src/ban_std_fs_canonicalize/allowlist.txt`.
     match std::fs::canonicalize(p) {
         Ok(c) => c,
         Err(err) => {

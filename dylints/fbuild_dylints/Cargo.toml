@@ -1,0 +1,26 @@
+[package]
+name = "fbuild_dylints"
+# Bump whenever an embedded `src/<lint>/allowlist.txt` or `baseline.txt`
+# changes: setup-soldr's Dylint cache hashes the manifest but not those files.
+# (Lifted from the per-lint crates this library replaced: the highest was
+# ban_raw_fbuild_path 0.1.7.)
+version = "0.2.0"
+description = "fbuild's custom Dylint lints, consolidated into one library (FastLED/fbuild#2414)"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# `constituent` turns each lint's generated `register_lints` into a plain
+# function and drops its per-lint `dylint_library!`, so `src/lib.rs` can own
+# the single exported entry point and call every lint's registration.
+# Keep the library and test harness on the repository-wide Dylint release.
+dylint_linting = { version = "=6.2.0", features = ["constituent"] }
+
+[dev-dependencies]
+dylint_testing = "=6.2.0"
+
+[package.metadata.rust-analyzer]
+rustc_private = true

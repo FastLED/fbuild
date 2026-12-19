@@ -1,6 +1,6 @@
 """Tests for ci/check_dylint_allowlists.py -- the Dylint allowlist gate.
 
-Every lint in ``dylints/*/src`` loads its exemptions with
+Every lint in ``dylints/fbuild_dylints/src/<lint>/`` loads its exemptions with
 ``include_str!("allowlist.txt")`` and matches them identically: trim the line,
 skip blanks and whole-line ``#`` comments, then
 ``source_path.ends_with(entry)`` against a ``/``-normalized source path. The gate
@@ -40,11 +40,11 @@ INCLUDE = 'const ALLOWLIST: &str = include_str!("allowlist.txt");'
 
 
 def make_lint(root: Path, name: str, allowlist: str, *, loaded: bool = True) -> Path:
-    """Create dylints/<name>/src/{lib.rs,allowlist.txt} under this root."""
-    src = root / "dylints" / name / "src"
+    """Create dylints/fbuild_dylints/src/<name>/{mod.rs,allowlist.txt} under this root."""
+    src = root / "dylints" / "fbuild_dylints" / "src" / name
     src.mkdir(parents=True, exist_ok=True)
     lib = "// lint\n" + (INCLUDE + "\n" if loaded else "")
-    (src / "lib.rs").write_text(lib, encoding="utf-8")
+    (src / "mod.rs").write_text(lib, encoding="utf-8")
     text = src / "allowlist.txt"
     text.write_text(allowlist, encoding="utf-8")
     return text
@@ -112,7 +112,9 @@ class MissingFileTests(GateCase):
     def test_report_names_the_allowlist_line(self) -> None:
         make_lint(self.root, "ban_x", "# header\n\ncrates/gone/src/lib.rs\n")
         self.assertTrue(
-            self.problems()[0].startswith("dylints/ban_x/src/allowlist.txt:3 ->")
+            self.problems()[0].startswith(
+                "dylints/fbuild_dylints/src/ban_x/allowlist.txt:3 ->"
+            )
         )
 
     def test_directory_is_not_a_file_entry(self) -> None:
@@ -177,16 +179,16 @@ class OrphanAllowlistTests(GateCase):
 
     def test_allowlist_without_lib_rs_is_orphan(self) -> None:
         make_file(self.root, "crates/a/src/lib.rs")
-        src = self.root / "dylints" / "ban_x" / "src"
+        src = self.root / "dylints" / "fbuild_dylints" / "src" / "ban_x"
         src.mkdir(parents=True)
         (src / "allowlist.txt").write_text("crates/a/src/lib.rs\n", encoding="utf-8")
         self.assertIn(gate.ORPHAN, self.problems()[0])
 
     def test_include_str_in_a_comment_still_counts_as_loaded(self) -> None:
         make_file(self.root, "crates/a/src/lib.rs")
-        src = self.root / "dylints" / "ban_x" / "src"
+        src = self.root / "dylints" / "fbuild_dylints" / "src" / "ban_x"
         src.mkdir(parents=True)
-        (src / "lib.rs").write_text(f"// {INCLUDE}\n", encoding="utf-8")
+        (src / "mod.rs").write_text(f"// {INCLUDE}\n", encoding="utf-8")
         (src / "allowlist.txt").write_text("crates/a/src/lib.rs\n", encoding="utf-8")
         self.assertEqual(self.problems(), [])
 

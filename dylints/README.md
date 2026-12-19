@@ -1,9 +1,13 @@
 # `dylints/`
 
 Custom [dylint](https://github.com/trailofbits/dylint) lints for fbuild
-production code. Each lint lives in its own crate so it can pin its own
-nightly toolchain (the rustc internal API moves fast; the workspace
-itself stays on stable 1.98.1).
+production code. All lints are modules of one library crate,
+[`fbuild_dylints/`](fbuild_dylints/README.md), which pins its own nightly
+toolchain (the rustc internal API moves fast; the workspace itself stays on
+stable 1.98.1). One crate means one `rustc_private` dependency closure to
+build and link instead of 27 (FastLED/fbuild#2414). Each lint below is a
+module directory under `fbuild_dylints/src/`, with its own README, and any
+`allowlist.txt` or `baseline.txt` it loads.
 
 Run `uv run --script lint` for the full local check. It now includes the real
 workspace Dylint pass after formatting and Clippy; its first run installs the
@@ -13,7 +17,7 @@ dependents); a full invocation checks the entire workspace. Local Dylint
 checks the host platform; ordinary PR CI runs the same workspace lints
 natively on Linux, Windows, and macOS and requires all three to pass.
 
-## Crates
+## Lints
 
 - **`ban_raw_subprocess/`** — forbids `Command::{spawn, output, status}`
   on `std::process::Command` and `tokio::process::Command` in production
@@ -207,7 +211,7 @@ The workspace registers the lint directory via:
 
 ```toml
 [workspace.metadata.dylint]
-libraries = [{ path = "dylints/*" }]
+libraries = [{ path = "dylints/fbuild_dylints" }]
 ```
 
 so `soldr dylint --all` picks every dylint up automatically. Soldr resolves

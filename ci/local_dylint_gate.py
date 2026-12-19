@@ -8,7 +8,7 @@ semantics break the shared build host. It now runs the same checks the hosted
 1. The lightweight Python policy validators (allowlist paths, the shrink-only
    ``.fbuild`` baseline, the platform-boundary ledgers) through ``uv``.
 2. Each lint library's formatting and UI tests through ``soldr cargo``. Every
-   ``dylints/*`` crate pins its own nightly in ``rust-toolchain.toml``, so the
+   ``dylints/fbuild_dylints`` crate pins its own nightly in ``rust-toolchain.toml``, so the
    commands run from the crate directory with ``RUSTUP_TOOLCHAIN`` removed.
 3. ``soldr lint rust --check --cross-dylint``: formatting, Clippy and every
    ``[workspace.metadata.dylint]`` library over the whole workspace, for the
