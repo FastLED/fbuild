@@ -1,0 +1,59 @@
+name: Actions cache budget (#2519)
+
+# Nothing in-repo kept the Actions-cache budget under this repo's 4 GiB policy.
+# GitHub enforces its own cap only by *eviction at save time*, so once the
+# workflows moved their build caches to the shared Spaces tier (#2500) every
+# older entry stayed forever: measured 3.922 GiB / 192 entries right after the
+# one-off #2412 sweep (2026-12-18), 7.87 GiB / 352 entries 20 h later with no
+# lane running the sweep. `ci/prune_actions_caches.py` is that owner; this is
+# the schedule that runs it. The merge-queue `queue-cache-janitor` job enforces
+# the fleet's 10 GiB cap, not this budget, so both sweeps share the
+# `cache-janitor` group and cannot race each other (or a release batch).
+on:
+  # 06:23 UTC, deliberately off the hour and clear of the other nightlies
+  # (02:30 hw-ci, 04:00 acceptance-205, 09:17 benchmark, 11:00 platforms).
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+# Non-PR events key on run_id so each gets its own group -- a shared group
+# keeps only ONE pending run, which would silently drop a queued dispatch.
+concurrency:
+  group: cache-budget.yml-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    name: Prune Actions caches to 4 GiB
+    # Hosted, never the forge pool: this is ~10 s of API calls, and a Dell
+    # placement is exactly what turned the board lanes red (#2528). A cache
+    # sweep must not depend on that pool being healthy.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The merge-queue janitor's group: the two sweeps are serialized so a
+    # scheduled prune can never delete an entry a merge-group run just warmed.
+    concurrency:
+      group: cache-janitor
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          filter: blob:none
+          sparse-checkout: ci/prune_actions_caches.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+        with:
+          # Pinned so a self-hosted toolcache seed can hit; latest always downloads.
+          version: "0.13.15"
+      - name: Prune Actions caches to 4 GiB
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project python ci/prune_actions_caches.py --repo FastLED/fbuild --target-gib 4 --apply
