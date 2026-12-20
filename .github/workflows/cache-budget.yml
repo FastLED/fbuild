@@ -28,10 +28,12 @@ permissions:
 jobs:
   prune:
     name: Prune Actions caches to 4 GiB
-    # Hosted, never the forge pool: this is ~10 s of API calls, and a Dell
-    # placement is exactly what turned the board lanes red (#2528). A cache
-    # sweep must not depend on that pool being healthy.
-    runs-on: ubuntu-latest
+    # The lightweight forge-quick tier (#2413 AC1(b)), same class as the
+    # merge-queue janitor it shares a concurrency group with -- never the
+    # leased BUILD pool. This is ~10 s of API calls over a single-file sparse
+    # checkout, so it must not queue behind (or inherit the poisoned sandbox of,
+    # see #2528) the Dell build pool. Hosted fallback keeps it always runnable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 10
     # The merge-queue janitor's group: the two sweeps are serialized so a
     # scheduled prune can never delete an entry a merge-group run just warmed.
@@ -49,11 +51,10 @@ jobs:
           sparse-checkout: ci/prune_actions_caches.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v3
-        with:
-          # Pinned so a self-hosted toolcache seed can hit; latest always downloads.
-          version: "0.13.15"
+      # `python3 -P`, not `uv run`: the quick tier's 256 MiB budget cannot afford
+      # a Node action (ci/test_pool_selector.py measures ~91 MiB for setup-uv),
+      # and this script is stdlib-only.
       - name: Prune Actions caches to 4 GiB
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project python ci/prune_actions_caches.py --repo FastLED/fbuild --target-gib 4 --apply
+        run: python3 -P ci/prune_actions_caches.py --repo FastLED/fbuild --target-gib 4 --apply

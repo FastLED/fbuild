@@ -34,8 +34,10 @@ def workflow() -> dict:
 
 
 def on_block(doc: dict) -> dict:
-    # `on:` unquoted parses as the YAML boolean True, not the string "on".
-    return doc.get("on") or doc.get(True)
+    """The trigger map; `on:` unquoted parses as the boolean True, not "on"."""
+    triggers = doc.get("on") or doc.get(True)
+    assert isinstance(triggers, dict), "the workflow must declare an `on:` map"
+    return triggers
 
 
 def prune_steps(doc: dict) -> list[dict]:
@@ -70,10 +72,18 @@ class CacheBudgetWorkflowTests(unittest.TestCase):
             self.assertEqual("cache-janitor", job["concurrency"]["group"])
             self.assertFalse(job["concurrency"]["cancel-in-progress"])
 
-    def test_the_sweep_never_depends_on_the_forge_pool(self) -> None:
-        """A maintenance sweep must not queue behind the #2528 Dell class."""
+    def test_the_sweep_uses_the_quick_tier_not_the_build_pool(self) -> None:
+        """A maintenance sweep must not queue behind the #2528 Dell build pool."""
         for job in workflow()["jobs"].values():
-            self.assertEqual("ubuntu-latest", job["runs-on"])
+            runs_on = job["runs-on"]
+            # The lightweight forge-quick tier with a hosted fallback (#2413
+            # AC1(b)), the same class as the merge-queue janitor it shares a
+            # group with -- never `pool-select`/lease (build capacity) and
+            # never a bare hosted-only lane, which the pool router rejects.
+            self.assertIn("vars.FORGE_QUICK_LABELS", runs_on)
+            self.assertIn("ubuntu-latest", runs_on)
+            self.assertNotIn("pool-select", runs_on)
+            self.assertNotIn("FORGE_POOL", runs_on)
 
     def test_only_schedule_and_dispatch_trigger_it(self) -> None:
         triggers = on_block(workflow())
