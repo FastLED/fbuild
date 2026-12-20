@@ -11,8 +11,22 @@ on:
   # Push to main invokes this workflow via ci-minimal.yml (`validate_boards`
   # job, FastLED/fbuild#2476) so `CI summary` gates release readiness without
   # running a duplicate Dell lease on every push.
+  # FastLED/fbuild#2413 AC1(a): this lane cold-installs PlatformIO plus seven
+  # platform packages (1.5-4 min hosted) and it reads exactly four inputs
+  # (ci/validate_boards.py, ci/check_flash_offsets.py, the enriched board JSON
+  # assets and the family table). Scope the pull_request trigger to them so an
+  # ordinary PR no longer pays for a PlatformIO install; `push` reaches this
+  # workflow through ci-minimal.yml's `validate_boards` job (workflow_call),
+  # where no path filter applies, so release readiness still validates every
+  # board definition.
   pull_request:
     branches: [main]
+    paths:
+      - ".github/workflows/validate-boards.yml"
+      - "ci/board_families.json"
+      - "ci/check_flash_offsets.py"
+      - "ci/validate_boards.py"
+      - "crates/fbuild-config/assets/boards/**"
 
 # Auto-cancel superseded PR runs: pushing again to a feature branch
 # supersedes the in-flight run instead of queueing behind it. Non-PR

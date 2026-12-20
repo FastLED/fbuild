@@ -1,5 +1,6 @@
 """Contract checks for the generated fractional CI entry points."""
 
+import fnmatch
 import os
 import pathlib
 import shlex
@@ -80,6 +81,16 @@ WRAPPER = "uv run --no-project python ci/test_cache_status.py -- "
 # The runners the wrapper accepts: `cargo test` (libtest + doctests) and
 # `cargo nextest` (#2411). A step must never call either raw (#2178).
 TEST_COMMANDS = ("soldr cargo test", "soldr cargo nextest")
+
+
+def _glob_covers(glob: str, path: str) -> bool:
+    """Whether a GitHub Actions `paths:` glob covers a repo-relative path."""
+    if glob.endswith("/**"):
+        # `dir/**` matches everything under dir, at any depth.
+        return path.startswith(glob[:-2])
+    if "*" not in glob:
+        return path == glob
+    return fnmatch.fnmatch(path, glob)
 
 
 class FractionalWorkflowTests(unittest.TestCase):
@@ -672,6 +683,49 @@ class FractionalWorkflowTests(unittest.TestCase):
         # still runs on the glibc_floor call.
         self.assertIn("inputs.glibc_floor", ubuntu["jobs"]["glibc-floor"]["if"])
         self.assertIn("inputs.glibc_floor", ubuntu["jobs"]["pool-glibc-floor"]["if"])
+
+    def test_validate_boards_is_scoped_to_the_inputs_it_reads(self):
+        """FastLED/fbuild#2413 AC1(a): the PlatformIO lane is not a per-PR lane.
+
+        `validate-boards.yml` cold-installs PlatformIO plus seven platform
+        packages (1.5-4 min hosted) and compares fbuild's enriched board JSONs
+        against them. It reads four inputs, so the `pull_request` trigger
+        declares a `paths:` filter for exactly those and an ordinary PR no
+        longer pays the install. Release readiness is unaffected: `push` to main
+        reaches the workflow through `ci-minimal.yml`'s `validate_boards` job
+        (`workflow_call`, where no path filter applies).
+        """
+        reads = (
+            "ci/board_families.json",
+            "ci/check_flash_offsets.py",
+            "ci/validate_boards.py",
+            "crates/fbuild-config/assets/boards/json/uno.json",
+            "crates/fbuild-config/assets/boards/json/esp32dev.json",
+        )
+        workflow = self.load("validate-boards.yml")
+        trigger = workflow[True]["pull_request"]
+        globs = trigger.get("paths")
+        self.assertIsInstance(globs, list, "validate-boards.yml has no paths: filter")
+        for path in reads:
+            with self.subTest(read=path):
+                self.assertTrue(
+                    any(_glob_covers(glob, path) for glob in globs),
+                    f"paths: filter does not cover {path}",
+                )
+        # The filter has to actually scope the lane, not merely exist: an
+        # ordinary source edit must not cold-install PlatformIO.
+        self.assertNotIn("push", workflow[True])
+        self.assertIn("workflow_call", workflow[True])
+        for unrelated in (
+            "crates/fbuild-deploy/src/deploy.rs",
+            "site/mirror/manifest.json",
+            "docs/DEVELOPMENT.md",
+        ):
+            with self.subTest(unrelated=unrelated):
+                self.assertFalse(
+                    any(_glob_covers(glob, unrelated) for glob in globs),
+                    f"paths: filter wrongly covers {unrelated}",
+                )
 
     def test_dylint_concurrency_distinguishes_each_call_site(self):
         """A ci-full PR calls dylint.yml twice in ONE run: the lanes must differ.
