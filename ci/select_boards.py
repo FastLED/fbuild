@@ -10,6 +10,13 @@ every board's README badge refreshes at least daily.
 Prints a JSON array of workflow file names (sorted) for the dispatcher job in
 nightly-platforms.yml. An unknown diff (first push, force-push, missing base)
 selects every board rather than silently skipping coverage.
+
+``--docs-only`` is the same diff read the other way: it prints ``true`` when
+EVERY changed file is documentation (FastLED/fbuild#2413). A documentation-only
+pull request cannot affect a compile, so ci-minimal reads this output to skip
+the hosted Linux build and the Dylint lane; an unknown diff prints ``false``,
+because dropping coverage on a diff it could not read is the one failure mode
+this flag must not have.
 """
 
 from __future__ import annotations
@@ -68,6 +75,37 @@ TEST_ONLY_PATTERNS = (
 
 def is_test_only(path: str) -> bool:
     return any(path_matches(p, path) for p in TEST_ONLY_PATTERNS)
+
+
+# What the generated documentation mirror (`site/`) is allowed to contain.
+SITE_DOCUMENTATION_SUFFIXES = (".json", ".md", ".tsv")
+
+
+def is_docs_only(path: str) -> bool:
+    """True when one changed path can never affect a build (FastLED/fbuild#2413).
+
+    `site/` is the generated documentation mirror and `docs/` is the reference
+    tree, so neither carries a source file any lane compiles. `site/` is listed
+    by extension, not by prefix: the mirror holds JSON/Markdown/TSV today, and a
+    future script under it must not be treated as documentation. A nested
+    `README.md` counts too: `path_matches` keeps `*` inside one segment, which
+    would miss `crates/x/README.md`.
+    """
+    stripped = path[2:] if path.startswith("./") else path
+    return (
+        stripped.lower().endswith(".md")
+        or stripped.startswith("docs/")
+        or (
+            stripped.startswith("site/")
+            and stripped.lower().endswith(SITE_DOCUMENTATION_SUFFIXES)
+        )
+        or stripped.rsplit("/", 1)[-1].lower().startswith(("license", "licence"))
+    )
+
+
+def is_docs_only_change(changed: list[str] | None) -> bool:
+    """True only for a KNOWN diff whose every file is documentation."""
+    return bool(changed) and all(is_docs_only(path) for path in changed)
 
 
 def select_workflows(boards, families, common_paths, changed):
@@ -144,8 +182,17 @@ def main() -> int:
     ap.add_argument(
         "--matrix", action="store_true", help="print template_build.yml matrix records"
     )
+    ap.add_argument(
+        "--docs-only",
+        action="store_true",
+        help="print true when every changed file is documentation",
+    )
     args = ap.parse_args()
 
+    if args.docs_only:
+        changed = changed_files(args.base, args.head)
+        print("true" if is_docs_only_change(changed) else "false")
+        return 0
     sot = load_sot()
     if args.core:
         workflows = sorted(b["workflow"] for b in sot["boards"] if b.get("core"))

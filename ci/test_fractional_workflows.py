@@ -783,7 +783,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         verify = minimal["verify"]
         self.assertIn("skip_dylint", verify["outputs"])
         dylint = minimal["dylint"]
-        self.assertEqual(["verify"], dylint["needs"])
+        self.assertEqual(["verify", "board_plan"], dylint["needs"])
         condition = dylint["if"]
         self.assertIn("!cancelled()", condition)
         self.assertIn("needs.verify.result == 'success'", condition)
@@ -1492,10 +1492,51 @@ class FractionalWorkflowTests(unittest.TestCase):
                     workflow["jobs"]["boards"]["with"]["checkout_ref"],
                 )
 
+    def test_docs_only_pr_skips_the_compile_lanes(self):
+        """FastLED/fbuild#2413 proposal 3: a documentation-only PR costs no build.
+
+        `ci-minimal.yml` used to compile and Dylint every PR, so a README edit
+        paid the same hosted Linux build as a Rust change. The path selector
+        (`ci/select_boards.py --docs-only`) reads the same diff the board matrix
+        reads, and only a KNOWN all-documentation diff may skip. Every skip is
+        an output of a selector job, never a fan-out: `!cancelled()` keeps the
+        gated job running on the events where the selector itself is skipped
+        (merge queue, `ci-test`/`ci-full` tiers), where the output is empty.
+        """
+        minimal = self.load("ci-minimal.yml")["jobs"]
+        plan = minimal["board_plan"]
+        self.assertEqual(
+            "${{ steps.select.outputs.docs_only }}", plan["outputs"]["docs_only"]
+        )
+        run = plan["steps"][-1]["run"]
+        self.assertIn("--docs-only", run)
+        # A push to main re-proves the tree: it may never skip on a path.
+        self.assertIn("docs_only=false", run)
+        self.assertIn('echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"', run)
+        for job in ("linux", "dylint"):
+            with self.subTest(job=job):
+                condition = minimal[job]["if"]
+                self.assertIn("board_plan", minimal[job]["needs"])
+                self.assertIn("needs.board_plan.outputs.docs_only != 'true'", condition)
+                self.assertIn("!cancelled()", condition)
+        # The selector must answer from the selector module, not from a second
+        # path filter that could drift from it.
+        self.assertIn("board_plan", minimal["selected-coverage"]["needs"])
+        coverage = minimal["selected-coverage"]["steps"][0]
+        self.assertEqual(
+            "${{ needs.board_plan.outputs.docs_only }}", coverage["env"]["DOCS_ONLY"]
+        )
+        self.assertIn('test "$DOCS_ONLY" = true', coverage["run"])
+        # A merge-queue or labeled-tier run gets no board_plan output at all, so
+        # the gate must fail closed on an empty DOCS_ONLY.
+        self.assertNotIn("DOCS_ONLY != 'false'", coverage["run"])
+
     def test_selected_coverage_requires_every_requested_tier(self):
         minimal = self.load("ci-minimal.yml")
         job = minimal["jobs"]["selected-coverage"]
-        self.assertEqual({"linux", "test", "full", "pr_boards"}, set(job["needs"]))
+        self.assertEqual(
+            {"board_plan", "linux", "test", "full", "pr_boards"}, set(job["needs"])
+        )
         self.assertIn("always()", job["if"])
         script = job["steps"][0]["run"]
         base = {
@@ -1507,6 +1548,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             "FULL_RESULT": "skipped",
             "FULL_COVERAGE": "",
             "PR_BOARDS": "skipped",
+            "DOCS_ONLY": "",
         }
         cases = [
             ({}, 0),
@@ -1546,6 +1588,11 @@ class FractionalWorkflowTests(unittest.TestCase):
             ),
             ({"LINUX": "failure"}, 1),
             ({"LINUX": "skipped"}, 1),
+            # A documentation-only PR skips the Linux build on purpose; nothing
+            # else may turn a skipped Linux job into a complete tier.
+            ({"LINUX": "skipped", "DOCS_ONLY": "true"}, 0),
+            ({"LINUX": "skipped", "DOCS_ONLY": "false"}, 1),
+            ({"LINUX": "skipped", "DOCS_ONLY": "true", "PR_BOARDS": "failure"}, 1),
             ({"PR_BOARDS": "success"}, 0),
             ({"PR_BOARDS": "failure"}, 1),
             ({"PR_BOARDS": "cancelled"}, 1),
