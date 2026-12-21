@@ -320,6 +320,35 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(jobs["python-facade-tests"]["timeout-minutes"], 45)
         self.assertGreaterEqual(jobs["check"]["timeout-minutes"], 60)
 
+    def test_heavy_ubuntu_pr_jobs_cancel_the_run_on_failure(self):
+        """A red PR releases its runners instead of finishing the run (#2413).
+
+        `check` and `python-facade-tests` are the proofs of the Ubuntu lane.
+        A job that `needs` them starts only once every dependency has finished,
+        which is too late to cancel anything -- so the cancel is the LAST STEP
+        of the failing job itself (kernal-api ci.yml precedent). Pull requests
+        only: on `push`/`merge_group` a cancelled run would erase the record of
+        which job failed.
+        """
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        for job_id in ("check", "python-facade-tests"):
+            with self.subTest(job=job_id):
+                steps = jobs[job_id]["steps"]
+                cancel = steps[-1]
+                self.assertEqual("Cancel the run (this job failed)", cancel["name"])
+                self.assertIn("gh run cancel ${{ github.run_id }}", cancel["run"])
+                self.assertIn("failure()", cancel["if"])
+                self.assertIn("!cancelled()", cancel["if"])
+                self.assertIn("github.event_name == 'pull_request'", cancel["if"])
+                self.assertEqual("${{ github.token }}", cancel["env"]["GH_TOKEN"])
+                self.assertEqual("${{ github.repository }}", cancel["env"]["GH_REPO"])
+                # `gh run cancel` is an `actions: write` call. The repository's
+                # default workflow grant is write, so an explicit job-level
+                # `permissions:` block must not narrow it away silently.
+                permissions = jobs[job_id].get("permissions") or {}
+                if permissions:
+                    self.assertEqual("write", permissions.get("actions"))
+
     def test_ubuntu_setup_uv_steps_do_not_pass_unsupported_python_version(self):
         """astral-sh/setup-uv@v3 rejects python-version with schema warnings (#2397)."""
         jobs = self.load("check-ubuntu.yml")["jobs"]

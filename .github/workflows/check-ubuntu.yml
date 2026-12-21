@@ -339,6 +339,19 @@ jobs:
       - name: Test large library archive
         run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib large_archive_handles_windows_command_limit_and_quoted_paths -- --ignored --nocapture
 
+      # FastLED/fbuild#2413: a red PR must release its runners instead of
+      # finishing jobs that no longer matter. A step, not a sentinel job: a
+      # job that `needs` this one starts only once every dependency has
+      # finished, which is too late to cancel anything (kernal-api ci.yml
+      # precedent). Pull requests only: on `push`/`merge_group` a cancelled
+      # run would erase the record of which job failed.
+      - name: Cancel the run (this job failed)
+        if: failure() && !cancelled() && github.event_name == 'pull_request'
+        run: gh run cancel ${{ github.run_id }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
   glibc-floor:
     # FastLED/fbuild#1629. The manylinux_2_17 tag is assigned from a filename
     # map in ci/publish.py, not measured, and `cargo check` never links -- so a
@@ -488,3 +501,16 @@ jobs:
       - name: Test (python facades, --ignored)
         id: tests
         run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test -p fbuild-python --test python_facades -- --ignored
+
+      # FastLED/fbuild#2413: a red PR must release its runners instead of
+      # finishing jobs that no longer matter. A step, not a sentinel job: a
+      # job that `needs` this one starts only once every dependency has
+      # finished, which is too late to cancel anything (kernal-api ci.yml
+      # precedent). Pull requests only: on `push`/`merge_group` a cancelled
+      # run would erase the record of which job failed.
+      - name: Cancel the run (this job failed)
+        if: failure() && !cancelled() && github.event_name == 'pull_request'
+        run: gh run cancel ${{ github.run_id }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
