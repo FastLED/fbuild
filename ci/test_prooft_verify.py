@@ -10,6 +10,7 @@ be judged by the pinned prooft revision against the PR base.
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.machinery
 import importlib.util
 import os
@@ -34,6 +35,31 @@ PR_ENV = {
     "PR_TITLE": "t",
     "FORK": "false",
 }
+
+# `#2413` AC1(d): the `rust` lane's `inputs` are a proof key, so a path this
+# lane does not consume must never invalidate it.  `ci-attestations.yml` names
+# directories with a trailing `/**` glob and files by exact name (`Cargo.*` is
+# the only other glob shape), so matching them here needs no glob engine.
+NON_RUST_SURFACES = ("site/**", "ci/**", "python/**")
+NON_RUST_PROBES = (
+    "site/mirror/manifest.json",
+    "ci/test_pool_selector.py",
+    "python/fbuild/__init__.py",
+)
+RUST_PROBES = (
+    "crates/fbuild-core/src/lib.rs",
+    "dylints/fbuild_dylints/src/lib.rs",
+    "bench/fastled-examples/src/main.rs",
+    "Cargo.toml",
+    ".clippy.toml",
+)
+
+
+def input_matches(pattern: str, path: str) -> bool:
+    """Whether a declared lane input names `path` (repo-relative)."""
+    if pattern.endswith("/**"):
+        return path.startswith(pattern[:-2])
+    return fnmatch.fnmatchcase(path, pattern)
 
 
 def load_push():
@@ -239,6 +265,31 @@ class PolicyTests(unittest.TestCase):
         for member in workspace["members"]:
             with self.subTest(member=member):
                 self.assertIn(f"{member.split('/', 1)[0]}/**", inputs)
+
+    def test_rust_proof_inputs_exclude_render_and_python_surfaces(self) -> None:
+        """#2413 AC1(d): only the Rust surface may invalidate the `rust` lane.
+
+        Rendering (`site/**`), the tree-wide CI helpers (`ci/**`) and the
+        Python facade (`python/**`) cannot change what `soldr lint` proves, so
+        naming them here throws away an otherwise valid attestation on a docs
+        or helper edit. `.github/**` stays: an edit there changes the command
+        the lane is invoked with, which must invalidate the proof (exact-file
+        inputs such as `ci.toml` stay too -- they are not the `ci/**` glob).
+        """
+        inputs = self.policy["lanes"]["rust"]["inputs"]
+        for surface in NON_RUST_SURFACES:
+            self.assertNotIn(surface, inputs)
+        self.assertIn("ci.toml", inputs)
+        for probe in NON_RUST_PROBES:
+            self.assertFalse(
+                any(input_matches(pattern, probe) for pattern in inputs),
+                f"{probe} must not invalidate the rust lane",
+            )
+        for probe in RUST_PROBES:
+            self.assertTrue(
+                any(input_matches(pattern, probe) for pattern in inputs),
+                f"{probe} must invalidate the rust lane",
+            )
 
     def test_every_mapped_gate_is_declared(self) -> None:
         for job, gates in self.policy["jobs"].items():

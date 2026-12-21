@@ -9,7 +9,7 @@ lanes:
   rust:
     run: soldr
     stage: lint
-    inputs: [".cargo/**", ".github/**", ".clippy.toml", ".rustfmt.toml", ".gitattributes", "Cargo.*", "rust-toolchain.toml", "crates/**", "bench/**", "tests/**", "site/**", "ci/**", "python/**", "dylints/**", "pyproject.toml", "uv.lock", "ci.toml", "local-gate.toml", "ci-attestations.yml", "push", ".env", ".intentionally-empty-file.o"]
+    inputs: [".cargo/**", ".github/**", ".clippy.toml", ".rustfmt.toml", ".gitattributes", "Cargo.*", "rust-toolchain.toml", "crates/**", "bench/**", "tests/**", "dylints/**", "pyproject.toml", "uv.lock", "ci.toml", "local-gate.toml", "ci-attestations.yml", "push", ".env", ".intentionally-empty-file.o"]
   py-static:
     run: [uv, run, --no-project, python, ci/check_python_lint.py]
     stage: lint
