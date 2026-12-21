@@ -45,6 +45,7 @@ jobs:
       attested: ${{ steps.verify.outputs.attested }}
       trusted: ${{ steps.verify.outputs.trusted }}
       skip_dylint: ${{ steps.verify.outputs.skip_dylint }}
+      skip_py_static: ${{ steps.verify.outputs.skip_py_static }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -74,8 +75,29 @@ jobs:
             echo "attested=false" >> "$GITHUB_OUTPUT"
             echo "trusted=false" >> "$GITHUB_OUTPUT"
             echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
+            echo "skip_py_static=false" >> "$GITHUB_OUTPUT"
             echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
+  py_static:
+    name: Python static lint
+    needs: [verify]
+    if: ${{ !cancelled() && !(needs.verify.result == 'success' && needs.verify.outputs.skip_py_static == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          filter: blob:none
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+        with:
+          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).
+          version: "0.13.15"
+        continue-on-error: true
+        timeout-minutes: 1
+      - name: GATE-020 Python static lint (basedpyright, ruff check -I, ruff format)
+        run: uv run --no-project python ci/check_python_lint.py
   linux:
     if: >-
       ${{ !cancelled()
@@ -279,7 +301,7 @@ jobs:
   ci-summary:
     name: CI summary
     if: always()
-    needs: [cancel-superseded, verify, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, test, full, selected-coverage]
+    needs: [cancel-superseded, verify, py_static, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, test, full, selected-coverage]
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
@@ -301,7 +323,7 @@ jobs:
         run: python3 -P ci/gate_jobs.py
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, verify, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
+    needs: [cancel-superseded, verify, py_static, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
     if: always() && github.event_name == 'merge_group'
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 5

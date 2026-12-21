@@ -24,3 +24,11 @@ gates:
 jobs:
   ci-minimal.yml:dylint:
     - rust/all/lint
+  # #2413 AC1(d): GATE-020 static Python lint. `./push` stamps all three
+  # gates, so an attested head skips the whole job; unattested runs it once on
+  # the hosted lint runner. `linux` is a test lane and must never be mapped
+  # (GATE-019).
+  ci-minimal.yml:py_static:
+    - python/all/basedpyright
+    - python/all/ruff-check
+    - python/all/ruff-format
