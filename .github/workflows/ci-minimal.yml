@@ -89,7 +89,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           filter: blob:none
-          persist-credentials: [REDACTED:CREDENTIAL]
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v3
         with:
           # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).

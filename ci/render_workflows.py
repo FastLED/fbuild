@@ -720,7 +720,7 @@ def render_py_static_job() -> str:
         "        with:\n"
         "          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
         "          filter: blob:none\n"
-        "          persist-credentials: [REDACTED:CREDENTIAL]\n"
+        "          persist-credentials: false\n"
         "      - uses: astral-sh/setup-uv@v3\n"
         "        with:\n"
         "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"
