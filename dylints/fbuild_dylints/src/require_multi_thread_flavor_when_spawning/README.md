@@ -50,7 +50,7 @@ their allowlist entries should be removed.
 
 ## Toolchain
 
-Pinned to `nightly-2026-08-15` and Dylint 6.2.0, matching every other
+Pinned to `nightly-2026-11-13` and Dylint 6.6.0, matching every other
 Dylint library in this repository.
 
 ## Running locally
