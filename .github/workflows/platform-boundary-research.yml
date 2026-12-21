@@ -4,6 +4,40 @@ on:
   workflow_dispatch: {}
   pull_request:
     branches: [main]
+    # FastLED/fbuild#2413 proposal 1: this workflow used to cold-install
+    # setup-soldr on BOTH ubuntu-latest and windows-latest for every PR
+    # (~2m 40s hosted Windows runner, no `paths:` filter). It is a research
+    # inventory over the handwritten Rust tree plus the pin-consistency
+    # checker, so bound the trigger to that surface: the Rust sources the
+    # walker scans (`crates/**`, the manifests) and the exact files
+    # `ci/check_rust_toolchain_pins.py` parses (its OWNED_FILES) - a pin
+    # scattered in a doc mirror is a real failure only this job reports.
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.clippy.toml'
+      - 'CLAUDE.md'
+      - 'docs/DEVELOPMENT.md'
+      - '.github/workflows/README.md'
+      - '.github/workflows/fmt.yml'
+      - '.github/workflows/dylint.yml'
+      - '.github/workflows/template_native_build.yml'
+      - '.github/workflows/platform-boundary-research.yml'
+      - 'ci/check_rust_toolchain_pins.py'
+      - 'ci/test_rust_toolchain_pins.py'
+      - 'ci/platform_boundary_research.py'
+      - 'ci/platform_boundary_research.tsv'
+      - 'ci/platform_boundary_ledger.tsv'
+      - 'ci/enforce_platform_boundary.py'
+      - 'ci/test_platform_boundary_research.py'
+      - 'ci/test_enforce_platform_boundary.py'
+      - 'ci/fixtures/platform_boundary/**'
+      - 'ci/docker-test-serial/run-test.sh'
+      - 'ci/docker-mac-cross/README.md'
+      - 'dylints/README.md'
+      - 'dylints/fbuild_dylints/src/enforce_platform_boundary/**'
 
 # Auto-cancel superseded PR runs: pushing again to a feature branch
 # supersedes the in-flight run instead of queueing behind it. Non-PR
