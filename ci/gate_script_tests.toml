@@ -72,6 +72,12 @@ tests = ["ci/test_check_python_complexity.py"]
 [scripts.check_python_types]
 tests = ["ci/test_check_python_types.py"]
 
+# #2413 AC1(d): the GATE-020 entrypoint ci-minimal.yml:py_static runs. The
+# covering test drives its three commands (basedpyright, ruff check -I, ruff
+# format --check) through `ci.test_prooft_verify`.
+[scripts.check_python_lint]
+tests = ["ci/test_prooft_verify.py"]
+
 [scripts.check_rust_toolchain_pins]
 tests = ["ci/test_rust_toolchain_pins.py"]
 
