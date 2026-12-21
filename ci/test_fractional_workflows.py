@@ -1244,6 +1244,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             {
                 "cancel-superseded",
                 "verify",
+                "py_static",
                 "linux",
                 "glibc_floor",
                 "validate_boards",

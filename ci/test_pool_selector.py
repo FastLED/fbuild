@@ -135,6 +135,10 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("ci-full.yml", "coverage"): "rendered aggregator, seconds long",
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
+    (
+        "ci-minimal.yml",
+        "py_static",
+    ): "GATE-020 Python static lint: uv-managed basedpyright/ruff pins, no pool image guarantee; never a build lease (#2413 AC1(d))",
     ("ci-minimal.yml", "selected-coverage"): "rendered aggregator, seconds long",
     ("ci-test.yml", "verify"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "fbuild_bin"): "PR-only tier; the pool is never offered to a PR",

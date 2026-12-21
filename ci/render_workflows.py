@@ -588,6 +588,7 @@ QUEUE_JANITOR_CI_LINT_SHA = CI_LINT_SHA
 QUEUE_JANITOR_NEEDS = (
     "cancel-superseded",
     "verify",
+    "py_static",
     "linux",
     "glibc_floor",
     "validate_boards",
@@ -686,6 +687,48 @@ def render_dylint_call() -> str:
         "    with:\n"
         "      lane: ci-minimal\n"
         "      ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
+    )
+
+
+def render_py_static_job() -> str:
+    """GATE-020 Python static lint, skippable on a valid `python/all/*` attestation.
+
+    #2413 AC1(d): `./push` already stamps `python/all/basedpyright`,
+    `python/all/ruff-check` and `python/all/ruff-format`, but no hosted job
+    consumed them -- basedpyright ran inside the heavy `check` test job (up to
+    85 s) which GATE-019 forbids skipping. This job is the lint-only consumer:
+    `verify` writes `skip_py_static` from `ci-attestations.yml`, and an
+    attested PR skips the whole job. `ci/check_python_lint.py` runs all three
+    gates (basedpyright, ruff check -I, ruff format --check), so the lane the
+    client attests is exactly the lane CI re-runs when unattested.
+
+    Hosted `ubuntu-24.04` (test_pool_selector DEFERRED): the gates need
+    uv-managed basedpyright/ruff pins, so it cannot use the stdlib-only
+    forge-quick tier, and it is not a build -- it must never reserve a Dell
+    lease (the exact queue wait #2413 removes).
+    """
+    return (
+        "  py_static:\n"
+        "    name: Python static lint\n"
+        "    needs: [verify]\n"
+        "    if: ${{ !cancelled() && !(needs.verify.result == 'success'"
+        " && needs.verify.outputs.skip_py_static == 'true') }}\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    timeout-minutes: 10\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v6\n"
+        "        with:\n"
+        "          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
+        "          filter: blob:none\n"
+        "          persist-credentials: [REDACTED:CREDENTIAL]\n"
+        "      - uses: astral-sh/setup-uv@v3\n"
+        "        with:\n"
+        "          # Pinned so the Dell pool toolcache seed can hit; latest always downloads (forge-ci/gh-runner#1209).\n"
+        '          version: "0.13.15"\n'
+        "        continue-on-error: true\n"
+        "        timeout-minutes: 1\n"
+        "      - name: GATE-020 Python static lint (basedpyright, ruff check -I, ruff format)\n"
+        "        run: uv run --no-project python ci/check_python_lint.py\n"
     )
 
 
@@ -811,6 +854,7 @@ def render_local_gate_verify() -> str:
       attested: ${{ steps.verify.outputs.attested }}
       trusted: ${{ steps.verify.outputs.trusted }}
       skip_dylint: ${{ steps.verify.outputs.skip_dylint }}
+      skip_py_static: ${{ steps.verify.outputs.skip_py_static }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -840,6 +884,7 @@ def render_local_gate_verify() -> str:
             echo "attested=false" >> "$GITHUB_OUTPUT"
             echo "trusted=false" >> "$GITHUB_OUTPUT"
             echo "skip_dylint=false" >> "$GITHUB_OUTPUT"
+            echo "skip_py_static=false" >> "$GITHUB_OUTPUT"
             echo "Client-optional attestation is PR/merge_group only; hosted CI provides validation"
           fi
 """.replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE)
@@ -1018,6 +1063,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         "jobs:\n"
         + (render_cancel_superseded() if minimal else "")
         + verify
+        + (render_py_static_job() if minimal else "")
         + "  linux:\n"
         + (
             "    if: >-\n"

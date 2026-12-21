@@ -246,6 +246,44 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual("soldr", self.policy["lanes"]["rust"]["run"])
         self.assertEqual("lint", self.policy["lanes"]["rust"]["stage"])
 
+    def test_python_static_gates_are_wired_to_a_skippable_job(self) -> None:
+        """#2413 AC1(d): `python/all/*` map to a lint job `verify` can skip.
+
+        Without a job entry the three GATE-020 gates are inert: `./push`
+        stamps them, but hosted CI runs basedpyright inside the heavy `check`
+        job, which is a test lane and may never be skipped (GATE-019).
+        """
+        gates = [
+            "python/all/basedpyright",
+            "python/all/ruff-check",
+            "python/all/ruff-format",
+        ]
+        self.assertEqual(gates, self.policy["jobs"].get("ci-minimal.yml:py_static"))
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows/ci-minimal.yml").read_text(encoding="utf-8")
+        )
+        verify = workflow["jobs"]["verify"]
+        self.assertEqual(
+            "${{ steps.verify.outputs.skip_py_static }}",
+            # the output is declared so `needs.verify.outputs.skip_py_static`
+            # is a real value rather than an empty string
+            verify["outputs"]["skip_py_static"],
+        )
+        job = workflow["jobs"]["py_static"]
+        self.assertEqual(["verify"], job["needs"])
+        self.assertIn("needs.verify.outputs.skip_py_static == 'true'", job["if"])
+        self.assertIn("!cancelled()", job["if"])
+        runs = [
+            str(step.get("run", ""))
+            for step in job["steps"]
+            if "check_python_lint.py" in str(step.get("run", ""))
+        ]
+        self.assertEqual(
+            1, len(runs), "the skippable job must run the GATE-020 entrypoint"
+        )
+        verify_run = "\n".join(str(step.get("run", "")) for step in verify["steps"])
+        self.assertIn('echo "skip_py_static=false"', verify_run)
+
     def test_gate_020_python_lint_gates_are_declared(self) -> None:
         for gate in (
             "python/all/basedpyright",
