@@ -319,8 +319,7 @@ jobs:
         if: inputs.fbuild-artifact == ''
         timeout-minutes: 5
         run: |
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y libudev-dev pkg-config
+          sudo python3 -P ci/apt_install.py libudev-dev pkg-config
 
       - name: Install esptool (ESP32 firmware conversion)
         if: inputs.esptool

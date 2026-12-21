@@ -13,6 +13,16 @@ schema = 1
 
 untested = []
 
+[scripts.apt_install]
+# The shared apt step for every Linux lane (#2415 proposal 3). Two policies
+# live here and both are invisible when broken: an already-installed set must
+# return without touching the network, and the install must keep
+# `--force-unsafe-io` / `Install-Recommends=false` (an ephemeral overlayfs pays
+# dpkg's per-file fsync for no durability). The same test sweeps every workflow
+# for a re-inlined `apt-get`, which would keep the lanes green while re-buying
+# the wall clock.
+tests = ["ci/test_apt_install.py"]
+
 [scripts.artifact_serving_bench]
 # Decision 6's two-arm measurement: a served arm that fell back is refused, the
 # publication probe must answer from the ladder's own index (with the reader's
@@ -76,6 +86,10 @@ tests = ["ci/test_check_usb_vidpid_literals.py"]
 # republish cannot duplicate one, order stays chronological (newest last) and
 # the 365-line bound trims the OLDEST row.
 tests = ["ci/test_merge_bench_history.py"]
+
+[scripts.prune_actions_caches]
+# The only in-repo owner of this repo's 4 GiB Actions-cache policy (#2519).
+tests = ["ci/test_prune_actions_caches.py"]
 
 [scripts.publish_bench_site]
 # The Pages publisher: a rival publish must be retried under a lease, never

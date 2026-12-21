@@ -134,7 +134,7 @@ jobs:
           prebuild-deps-flags: ""
           prebuild-deps: ${{ runner.environment == 'self-hosted' && 'soldr-cook' || 'none' }}
           ci-tests: true
-          dylint-toolchain: nightly-2026-08-15
+          dylint-toolchain: nightly-2026-11-13
           # Leave the Dylint release unpinned: setup-soldr derives it from
           # the installed soldr (6.6.0 for soldr >= 0.9.68) and refuses a
           # stale pin the installed soldr cannot materialize
@@ -179,24 +179,24 @@ jobs:
           while IFS= read -r dir; do
             PATH="${dir}:${PATH}"
           done < <(sed -n 's/^soldr: dylint prepare: tool bin dir //p' "$RUNNER_TEMP/dylint-prepare.log")
-          soldr rustup component add --toolchain nightly-2026-08-15 rustfmt
+          soldr rustup component add --toolchain nightly-2026-11-13 rustfmt
           while IFS= read -r manifest; do
-            RUSTUP_TOOLCHAIN=nightly-2026-08-15 \
+            RUSTUP_TOOLCHAIN=nightly-2026-11-13 \
               soldr cargo fmt --manifest-path "$manifest" --all -- --check
           done < <(find dylints -mindepth 2 -maxdepth 2 -name Cargo.toml | sort)
           CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           export PATH="${CARGO_HOME}/bin:${PATH}"
           export CARGO_TARGET_DIR="$PWD/target/dylint-tests"
           : "${DYLINT_DRIVER_PATH:?}"
-          host="$(RUSTUP_TOOLCHAIN=nightly-2026-08-15 soldr rustc -vV | sed -n 's/^host: //p')"
-          short="nightly-2026-08-15"
+          host="$(RUSTUP_TOOLCHAIN=nightly-2026-11-13 soldr rustc -vV | sed -n 's/^host: //p')"
+          short="nightly-2026-11-13"
           qualified="${short}-${host}"
           test -f "$DYLINT_DRIVER_PATH/$qualified/dylint-driver"
           test -f "$DYLINT_DRIVER_PATH/$short/dylint-driver"
           test -d "${RUSTUP_HOME:?}/toolchains/$qualified"
           ln -sfnT "$qualified" "$RUSTUP_HOME/toolchains/$short"
           while IFS= read -r manifest; do
-            RUSTUP_TOOLCHAIN=nightly-2026-08-15 \
+            RUSTUP_TOOLCHAIN=nightly-2026-11-13 \
               soldr cargo test --manifest-path "$manifest"
           done < <(find dylints -mindepth 2 -maxdepth 2 -name Cargo.toml | sort)
       # Single consolidated Rust lint pass: rustfmt + Clippy + workspace Dylint

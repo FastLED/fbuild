@@ -7,17 +7,21 @@
 //! a plain function that [`register_lints`] below calls.
 
 #![feature(rustc_private)]
+#![feature(default_field_values)]
 
 extern crate rustc_ast;
+extern crate rustc_attr_ir;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
+extern crate rustc_lint_defs;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
 
 dylint_linting::dylint_library!();
 
+mod attrs;
 mod ban_bare_reqwest;
 mod ban_deploy_tool_direct_invocation;
 mod ban_direct_serialport;

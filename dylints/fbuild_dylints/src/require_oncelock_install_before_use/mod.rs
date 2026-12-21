@@ -1,10 +1,7 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind, HirId, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{
-    FileName, RemapPathScopeComponents,
-    symbol::{Symbol, sym},
-};
+use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -160,19 +157,8 @@ fn is_test_module_node(cx: &LateContext<'_>, hir_id: HirId) -> bool {
     name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
 }
 
-fn attr_is_cfg_test(attr: &rustc_hir::Attribute) -> bool {
-    if !attr.has_name(sym::cfg) {
-        return false;
-    }
-    let Some(list) = attr.meta_item_list() else {
-        return false;
-    };
-    list.iter().any(|nested| {
-        nested
-            .ident()
-            .map(|id| id.as_str() == "test")
-            .unwrap_or(false)
-    })
+fn attr_is_cfg_test(attr: &rustc_attr_ir::Attribute) -> bool {
+    crate::attrs::is_cfg_test(attr)
 }
 
 fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
