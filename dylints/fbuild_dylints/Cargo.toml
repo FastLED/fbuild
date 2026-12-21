@@ -17,10 +17,10 @@ crate-type = ["cdylib"]
 # function and drops its per-lint `dylint_library!`, so `src/lib.rs` can own
 # the single exported entry point and call every lint's registration.
 # Keep the library and test harness on the repository-wide Dylint release.
-dylint_linting = { version = "=6.2.0", features = ["constituent"] }
+dylint_linting = { version = "=6.6.0", features = ["constituent"] }
 
 [dev-dependencies]
-dylint_testing = "=6.2.0"
+dylint_testing = "=6.6.0"
 
 [package.metadata.rust-analyzer]
 rustc_private = true

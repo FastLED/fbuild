@@ -48,7 +48,16 @@ PIN_FIELD_PATTERNS = tuple(
     )
 )
 PIN_FILE_CHANNEL = re.compile(rf"^\s*channel\s*=\s*[\"']?{SELECTOR}", re.IGNORECASE)
-NIGHTLY_PIN = "nightly-2026-08-15"
+NIGHTLY_PIN = "nightly-2026-11-13"
+# Soldr derives the Dylint release from the installed binary; the lint
+# library must track it, or `dylint prepare` installs `rustc-dev` and
+# builds the driver from source (FastLED/fbuild#2530 follow-up).
+DYLINT_RELEASE = "6.6.0"
+DYLINT_CRATE = "dylints/fbuild_dylints/Cargo.toml"
+NIGHTLY_ANY = re.compile(r"\bnightly-\d{4}-\d{2}-\d{2}\b")
+DYLINT_DEP_VERSION = re.compile(
+    r"^dylint_(?:linting|testing)\s*=\s*(?:\{ version = )?\"=(?P<version>[^\"]+)\""
+)
 
 PIN_PATTERNS = {
     ".clippy.toml": (r'^msrv\s*=\s*"{pin}"$',),
@@ -110,6 +119,23 @@ def validate_discovered_pins(relative: str, text: str) -> list[str]:
             if version != PIN and not is_intentional_exception(relative, version):
                 failures.append(
                     f"noncanonical Rust pin {version} in {relative}:{line_number}"
+                )
+    # A nightly date anywhere is a Dylint driver channel: one stale date in a
+    # README or a workflow `short=` silently re-opens the from-source driver
+    # build, so every occurrence must name the one catalogued channel.
+    for line_number, line in enumerate(text.splitlines(), 1):
+        for match in NIGHTLY_ANY.finditer(line):
+            if match.group(0) != NIGHTLY_PIN:
+                failures.append(
+                    f"stale Dylint nightly {match.group(0)} in {relative}:{line_number}"
+                )
+    if relative == DYLINT_CRATE:
+        for line_number, line in enumerate(text.splitlines(), 1):
+            match = DYLINT_DEP_VERSION.search(line)
+            if match is not None and match.group("version") != DYLINT_RELEASE:
+                failures.append(
+                    f"lint library Dylint release {match.group('version')} "
+                    f"!= {DYLINT_RELEASE} in {relative}:{line_number}"
                 )
     return failures
 

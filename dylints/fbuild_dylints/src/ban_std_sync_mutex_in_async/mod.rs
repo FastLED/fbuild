@@ -1,12 +1,9 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::{AmbigArg, Expr, ExprKind, HirId, Ty, TyKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{
-    FileName, RemapPathScopeComponents,
-    symbol::{Symbol, sym},
-};
+use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
 
-rustc_session::declare_lint! {
+rustc_lint_defs::declare_lint! {
     /// Bans `std::sync::Mutex<T>` and `std::sync::RwLock<T>` type uses inside
     /// `crates/fbuild-daemon/src/**` and `crates/fbuild-serial/src/**`.
     pub BAN_STD_SYNC_MUTEX_IN_ASYNC,
@@ -14,7 +11,7 @@ rustc_session::declare_lint! {
     "ban std::sync::Mutex / std::sync::RwLock in daemon / serial code"
 }
 
-rustc_session::declare_lint! {
+rustc_lint_defs::declare_lint! {
     /// Bans production rendezvous `Barrier` (`std::sync::Barrier`, `tokio::sync::Barrier`).
     /// Prefer monotonic join/latch completion primitives (FastLED/fbuild#2422, RUST-037).
     pub BAN_PRODUCTION_BARRIER,
@@ -22,7 +19,7 @@ rustc_session::declare_lint! {
     "ban production rendezvous Barrier; use monotonic join/channel completion"
 }
 
-rustc_session::declare_lint! {
+rustc_lint_defs::declare_lint! {
     /// Bans unbounded `std::sync::Condvar::{wait, wait_while}` in production code.
     /// Use `Condvar::wait_timeout` with an explicit deadline (FastLED/fbuild#2422).
     pub BAN_UNBOUNDED_CONDVAR_WAIT,
@@ -30,7 +27,7 @@ rustc_session::declare_lint! {
     "ban unbounded Condvar::wait/wait_while in production code; use wait_timeout with an explicit budget"
 }
 
-rustc_session::declare_lint! {
+rustc_lint_defs::declare_lint! {
     /// Bans unstructured `rayon::ThreadPool::spawn` / `rayon::spawn` in production code.
     /// Use dedicated OS threads or pure `pool.install(|| par_iter())` (FastLED/fbuild#2422, RUST-037).
     pub BAN_BLOCKING_IN_RAYON,
@@ -38,7 +35,7 @@ rustc_session::declare_lint! {
     "ban rayon::ThreadPool::spawn and rayon::spawn in production code"
 }
 
-rustc_session::declare_lint! {
+rustc_lint_defs::declare_lint! {
     /// Bans blocking exclusive file locks (`fs2::FileExt::lock_exclusive`, `std::fs::File::lock`)
     /// in production code (forge-ci/ci.yml#563, RUST-038).
     pub BAN_BLOCKING_EXCLUSIVE_FILE_LOCK,
@@ -48,7 +45,7 @@ rustc_session::declare_lint! {
 
 struct BanStdSyncMutexInAsync;
 
-rustc_session::impl_lint_pass!(BanStdSyncMutexInAsync => [
+rustc_lint_defs::impl_lint_pass!(BanStdSyncMutexInAsync => [
     BAN_STD_SYNC_MUTEX_IN_ASYNC,
     BAN_PRODUCTION_BARRIER,
     BAN_UNBOUNDED_CONDVAR_WAIT,
@@ -246,19 +243,8 @@ fn is_test_module_node(cx: &LateContext<'_>, hir_id: HirId) -> bool {
     name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
 }
 
-fn attr_is_cfg_test(attr: &rustc_hir::Attribute) -> bool {
-    if !attr.has_name(sym::cfg) {
-        return false;
-    }
-    let Some(list) = attr.meta_item_list() else {
-        return false;
-    };
-    list.iter().any(|nested| {
-        nested
-            .ident()
-            .map(|id| id.as_str() == "test")
-            .unwrap_or(false)
-    })
+fn attr_is_cfg_test(attr: &rustc_attr_ir::Attribute) -> bool {
+    crate::attrs::is_cfg_test(attr)
 }
 
 fn emit_simple(
