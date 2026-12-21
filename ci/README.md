@@ -225,6 +225,13 @@ fail coverage. This policy is tracked in [#1698](https://github.com/FastLED/fbui
 
 - **`check_python_complexity.py`** -- Runs configured C901/RUF100 checks on every tracked Python file, including scripts excluded from normal discovery (FastLED/fbuild#1639). `test_check_python_complexity.py` drives the same seams, so a raised `max-complexity`, a dropped rule, or a file-selection regression fails a test instead of silently loosening the ratchet.
 - **`check_python_types.py`** -- Runs the pinned basedpyright over every tracked Python file in a uv environment that also holds the scripts' third-party imports, passing that interpreter as `--pythonpath` so they resolve. Policy lives in `[tool.basedpyright]` in `pyproject.toml`. `test_check_python_types.py` drives the same command against synthetic modules, so a loosened mode, a disabled rule, a stale ignore or an unresolvable dependency fails a test.
+- **`yaml_subset.py`** -- Standard-library reader for the subset of YAML these workflows use: block
+  mappings and sequences, flow collections, quoted and plain scalars, literal and folded block
+  scalars, with PyYAML's YAML 1.1 scalar and `on:`-key resolution. Anything outside the subset raises
+  `YamlSubsetError` instead of guessing. It exists because a `forge-quick` job has no Node-action budget
+  to install PyYAML, which is why several seconds-long workflow gates still reserve a leased Dell slot
+  (FastLED/fbuild#2413 AC1(b)). `test_yaml_subset.py` loads every tracked `*.yml`/`*.yaml` document both
+  ways and fails on any structural difference.
 
 ESP libs slices: `uv run --no-project ci/slice_esp_libs.py SOURCE --version 3.3.5
 --out-dir OUTPUT` reads the xz once and spools payloads to temporary disk to sort
