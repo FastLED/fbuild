@@ -222,8 +222,7 @@ jobs:
         if: runner.os == 'Linux' && !inputs.linux_cross && !contains(inputs.target, 'pc-windows-msvc')
         timeout-minutes: 5
         run: |
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y musl-tools pkg-config
+          sudo python3 -P ci/apt_install.py musl-tools pkg-config
 
       # soldr's blessed cross path, step 1 of 2. `soldr prepare` installs the
       # target stdlib and materializes the compiler, linker and SDK/sysroot,
@@ -259,8 +258,7 @@ jobs:
             { ls -1 /usr/bin/llvm-dsymutil-* /usr/lib/llvm-*/bin/dsymutil 2>/dev/null || true; } | sort -V | tail -n 1 | grep .
           }
           if ! llvm_dsymutil="$(find_dsymutil)"; then
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install --no-install-recommends -y llvm
+            sudo python3 -P ci/apt_install.py llvm
             llvm_dsymutil="$(find_dsymutil)"
           fi
           test -x "$llvm_dsymutil"

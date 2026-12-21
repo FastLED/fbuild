@@ -415,9 +415,9 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
         # setup-soldr's post step re-evaluates `with:`, so this is the only
         # way it can learn the job ended red: never publish a failed build.
         "          job-status: ${{ job.status }}\n"
-        "      - run: |\n"
-        "          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update\n"
-        "          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y libudev-dev pkg-config\n"
+        # Idempotent + container-fast install (ci/apt_install.py): the hosted
+        # image already carries both headers, so this is normally a no-op.
+        "      - run: sudo python3 -P ci/apt_install.py libudev-dev pkg-config\n"
         "      - run: soldr cargo build -p fbuild-cli -p fbuild-daemon\n"
         "      - uses: actions/upload-artifact@v7\n"
         "        with:\n"
