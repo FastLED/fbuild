@@ -89,6 +89,11 @@ QUICK: dict[str, tuple[str, ...]] = {
     # budget where the bare one was killed.
     "crate-gate.yml": ("crate-gate",),
     "loc-gate.yml": ("loc-gate",),
+    # #2519: the nightly 4 GiB Actions-cache sweep. An API-only loop over a
+    # single-file sparse checkout -- the same shape as the merge-queue janitor
+    # it shares a `cache-janitor` group with -- so it belongs on the quick tier
+    # rather than a leased Dell build runner.
+    "cache-budget.yml": ("prune",),
 }
 
 # Workflows retired because a required lane already runs their only command.
