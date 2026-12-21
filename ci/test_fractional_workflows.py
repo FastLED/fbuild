@@ -12,7 +12,7 @@ import unittest
 import tomllib
 import yaml
 
-from ci import render_workflows
+from ci import check_rust_toolchain_pins, render_workflows
 from ci.test_setup_soldr_cache_keys import SETUP_WRAPPER, is_setup_soldr_step
 
 # select_boards.py imports its siblings as top-level modules (`cd ci &&
@@ -1016,6 +1016,50 @@ class FractionalWorkflowTests(unittest.TestCase):
                 ),
                 f"{name} lost its blobless checkout",
             )
+
+    def test_platform_boundary_research_is_bounded_to_its_surface(self):
+        # FastLED/fbuild#2413 proposal 1: platform-boundary-research.yml had no
+        # `paths:` filter, so EVERY PR cold-installed setup-soldr on a hosted
+        # ubuntu AND windows runner (~2m 40s) to re-run a source walker whose
+        # inputs had not moved -- while its linux half duplicates the ledger
+        # step dylint.yml already runs. The trigger must stay bounded to the
+        # walker's surface (crates/**, the manifests, the ledger/allowlist and
+        # its tests) and to the files ci/check_rust_toolchain_pins.py parses.
+        workflow = self.load("platform-boundary-research.yml")
+        trigger = workflow[True]
+        self.assertIn("workflow_dispatch", trigger)
+        paths = trigger["pull_request"]["paths"]
+        for expected in (
+            "crates/**",
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            "ci/platform_boundary_ledger.tsv",
+            "ci/enforce_platform_boundary.py",
+            ".github/workflows/platform-boundary-research.yml",
+        ):
+            with self.subTest(path=expected):
+                self.assertIn(expected, paths)
+        # A concrete entry that names a file which no longer exists would
+        # shrink the trigger to nothing while this test kept passing.
+        repo = render_workflows.REPO
+        missing = [
+            name
+            for name in paths
+            if not name.endswith("**") and not (repo / name).exists()
+        ]
+        self.assertEqual([], missing)
+        # The pin checker parses each OWNED_FILE; none may fall outside the
+        # filter, or a scattered pin would only be caught by a dispatch.
+        for name in check_rust_toolchain_pins.OWNED_FILES:
+            with self.subTest(owned=name):
+                self.assertTrue(
+                    any(fnmatch.fnmatch(name, pattern) for pattern in paths),
+                    f"OWNED_FILE {name} is outside the paths filter",
+                )
+        # This bounds the trigger, not the coverage: both hosts must stay in
+        # the matrix so a dispatch still measures the cross-host union.
+        include = workflow["jobs"]["inventory"]["strategy"]["matrix"]["include"]
+        self.assertEqual({"linux", "windows"}, {entry["host"] for entry in include})
 
     def test_fast_matrix_matches_selected_boards(self):
         selected = [
