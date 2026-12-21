@@ -120,23 +120,39 @@ def validate_discovered_pins(relative: str, text: str) -> list[str]:
                 failures.append(
                     f"noncanonical Rust pin {version} in {relative}:{line_number}"
                 )
-    # A nightly date anywhere is a Dylint driver channel: one stale date in a
-    # README or a workflow `short=` silently re-opens the from-source driver
-    # build, so every occurrence must name the one catalogued channel.
+    failures.extend(validate_nightly_dates(relative, text))
+    failures.extend(validate_lint_library_release(relative, text))
+    return failures
+
+
+def validate_nightly_dates(relative: str, text: str) -> list[str]:
+    """Reject any Dylint nightly that is not the catalogued driver channel.
+
+    A nightly date anywhere is a driver channel: one stale date in a README or
+    a workflow `short=` silently re-opens the from-source driver build.
+    """
+    failures: list[str] = []
     for line_number, line in enumerate(text.splitlines(), 1):
         for match in NIGHTLY_ANY.finditer(line):
             if match.group(0) != NIGHTLY_PIN:
                 failures.append(
                     f"stale Dylint nightly {match.group(0)} in {relative}:{line_number}"
                 )
-    if relative == DYLINT_CRATE:
-        for line_number, line in enumerate(text.splitlines(), 1):
-            match = DYLINT_DEP_VERSION.search(line)
-            if match is not None and match.group("version") != DYLINT_RELEASE:
-                failures.append(
-                    f"lint library Dylint release {match.group('version')} "
-                    f"!= {DYLINT_RELEASE} in {relative}:{line_number}"
-                )
+    return failures
+
+
+def validate_lint_library_release(relative: str, text: str) -> list[str]:
+    """The lint library must track the Dylint release the installed soldr ships."""
+    if relative != DYLINT_CRATE:
+        return []
+    failures: list[str] = []
+    for line_number, line in enumerate(text.splitlines(), 1):
+        match = DYLINT_DEP_VERSION.search(line)
+        if match is not None and match.group("version") != DYLINT_RELEASE:
+            failures.append(
+                f"lint library Dylint release {match.group('version')} "
+                f"!= {DYLINT_RELEASE} in {relative}:{line_number}"
+            )
     return failures
 
 
