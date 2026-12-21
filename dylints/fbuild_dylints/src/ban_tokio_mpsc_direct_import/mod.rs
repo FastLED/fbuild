@@ -56,8 +56,9 @@ impl<'tcx> LateLintPass<'tcx> for BanTokioMpscDirectImport {
             return;
         }
 
-        if let ItemKind::Use(path, _) = &item.kind {
-            let segs = path
+        if let ItemKind::Use(tree) = &item.kind {
+            let segs = tree
+                .prefix
                 .segments
                 .iter()
                 .map(|s| s.ident.as_str().to_string())

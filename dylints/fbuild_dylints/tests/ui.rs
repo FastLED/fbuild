@@ -22,7 +22,7 @@ const UI_CASES: &[(&str, &[&str])] = &[
 
 #[test]
 fn ui() {
-    // Dylint 6.2.0 looks for its test library directly under
+    // Dylint looks for its test library directly under
     // <target>/debug, while Soldr selects the host through
     // CARGO_BUILD_TARGET and Cargo writes to <target>/<host>/debug.
     // SAFETY: this integration-test binary contains only this test, so no peer

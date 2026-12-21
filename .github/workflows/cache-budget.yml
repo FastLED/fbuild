@@ -1,0 +1,60 @@
+name: Actions cache budget (#2519)
+
+# Nothing in-repo kept the Actions-cache budget under this repo's 4 GiB policy.
+# GitHub enforces its own cap only by *eviction at save time*, so once the
+# workflows moved their build caches to the shared Spaces tier (#2500) every
+# older entry stayed forever: measured 3.922 GiB / 192 entries right after the
+# one-off #2412 sweep (2026-12-18), 7.87 GiB / 352 entries 20 h later with no
+# lane running the sweep. `ci/prune_actions_caches.py` is that owner; this is
+# the schedule that runs it. The merge-queue `queue-cache-janitor` job enforces
+# the fleet's 10 GiB cap, not this budget, so both sweeps share the
+# `cache-janitor` group and cannot race each other (or a release batch).
+on:
+  # 06:23 UTC, deliberately off the hour and clear of the other nightlies
+  # (02:30 hw-ci, 04:00 acceptance-205, 09:17 benchmark, 11:00 platforms).
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+# Non-PR events key on run_id so each gets its own group -- a shared group
+# keeps only ONE pending run, which would silently drop a queued dispatch.
+concurrency:
+  group: cache-budget.yml-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    name: Prune Actions caches to 4 GiB
+    # The lightweight forge-quick tier (#2413 AC1(b)), same class as the
+    # merge-queue janitor it shares a concurrency group with -- never the
+    # leased BUILD pool. This is ~10 s of API calls over a single-file sparse
+    # checkout, so it must not queue behind (or inherit the poisoned sandbox of,
+    # see #2528) the Dell build pool. Hosted fallback keeps it always runnable.
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    # The merge-queue janitor's group: the two sweeps are serialized so a
+    # scheduled prune can never delete an entry a merge-group run just warmed.
+    concurrency:
+      group: cache-janitor
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          filter: blob:none
+          sparse-checkout: ci/prune_actions_caches.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # `python3 -P`, not `uv run`: the quick tier's 256 MiB budget cannot afford
+      # a Node action (ci/test_pool_selector.py measures ~91 MiB for setup-uv),
+      # and this script is stdlib-only.
+      - name: Prune Actions caches to 4 GiB
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -P ci/prune_actions_caches.py --repo FastLED/fbuild --target-gib 4 --apply

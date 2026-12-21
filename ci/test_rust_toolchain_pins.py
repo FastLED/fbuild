@@ -53,14 +53,50 @@ class RustToolchainPinTests(unittest.TestCase):
         self.assertFalse(
             check_rust_toolchain_pins.validate_discovered_pins(
                 "dylints/example/rust-toolchain.toml",
-                'channel = "nightly-2026-08-15"\n',
+                'channel = "nightly-2026-11-13"\n',
             )
         )
         self.assertTrue(
             check_rust_toolchain_pins.validate_discovered_pins(
                 ".github/workflows/new-rust-job.yml",
-                "toolchain: nightly-2026-08-15\n",
+                "toolchain: nightly-2026-11-13\n",
             )
+        )
+
+    def test_stale_dylint_nightly_in_a_readme_is_rejected(self) -> None:
+        failures = check_rust_toolchain_pins.validate_discovered_pins(
+            "dylints/fbuild_dylints/src/example/README.md",
+            "Pinned to `nightly-2026-08-15` and Dylint 6.6.0.\n",
+        )
+
+        self.assertEqual(
+            failures,
+            [
+                "stale Dylint nightly nightly-2026-08-15 in "
+                "dylints/fbuild_dylints/src/example/README.md:1"
+            ],
+        )
+
+    def test_current_dylint_nightly_is_accepted(self) -> None:
+        self.assertFalse(
+            check_rust_toolchain_pins.validate_discovered_pins(
+                "dylints/fbuild_dylints/src/example/README.md",
+                f"Pinned to `{check_rust_toolchain_pins.NIGHTLY_PIN}`.\n",
+            )
+        )
+
+    def test_lint_library_dylint_release_must_track_soldr(self) -> None:
+        failures = check_rust_toolchain_pins.validate_discovered_pins(
+            "dylints/fbuild_dylints/Cargo.toml",
+            'dylint_testing = "=6.2.0"\n',
+        )
+
+        self.assertEqual(
+            failures,
+            [
+                "lint library Dylint release 6.2.0 != 6.6.0 in "
+                "dylints/fbuild_dylints/Cargo.toml:1"
+            ],
         )
 
     def test_unrelated_toolchain_package_version_is_not_a_rust_pin(self) -> None:

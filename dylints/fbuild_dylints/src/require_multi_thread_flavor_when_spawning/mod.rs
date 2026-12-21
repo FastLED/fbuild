@@ -1,7 +1,7 @@
-use rustc_ast::ast::LitKind;
+use rustc_attr_ir::Attribute;
 use rustc_errors::DiagDecorator;
 use rustc_hir::{
-    Attribute, Body, Expr, ExprKind, FnDecl,
+    Body, Expr, ExprKind, FnDecl,
     def::Res,
     def_id::LocalDefId,
     intravisit::{Visitor, walk_expr},
@@ -120,7 +120,9 @@ fn is_async_fn(kind: &rustc_hir::intravisit::FnKind<'_>) -> bool {
 /// `#[::tokio::test]`, and `#[tokio::test(...)]`.
 fn find_tokio_test_attr(attrs: &[Attribute]) -> Option<&Attribute> {
     for attr in attrs {
-        let path = attr.path();
+        let Some(path) = crate::attrs::tool_path(attr) else {
+            continue;
+        };
         if !path
             .last()
             .map(|symbol| symbol.as_str() == "test")
@@ -136,33 +138,7 @@ fn find_tokio_test_attr(attrs: &[Attribute]) -> Option<&Attribute> {
 }
 
 fn attr_has_multi_thread_flavor(attr: &Attribute) -> bool {
-    let Some(list) = attr.meta_item_list() else {
-        return false;
-    };
-    for nested in list {
-        let Some(item) = nested.meta_item() else {
-            continue;
-        };
-        let name = item
-            .path
-            .segments
-            .last()
-            .map(|s| s.ident.as_str())
-            .unwrap_or("");
-        if name != "flavor" {
-            continue;
-        }
-        // Read the literal value.
-        let Some(value) = item.name_value_literal() else {
-            continue;
-        };
-        if let LitKind::Str(sym, _) = value.kind {
-            if sym.as_str() == "multi_thread" {
-                return true;
-            }
-        }
-    }
-    false
+    crate::attrs::has_multi_thread_flavor(attr)
 }
 
 struct SpawnFinder<'a, 'tcx> {
