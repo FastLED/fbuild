@@ -89,12 +89,13 @@ fn fixture(
 /// record ~0 ms instead of inheriting the sketch's compile time from the
 /// region both share.
 ///
-/// The bound is RELATIVE: the bug this guards has the signature
-/// `compile-core ~= compile-core-variant ~= compile-sketch`, while a correct
-/// build leaves the empty leg at its own scheduling cost. An absolute bound
-/// (formerly `< 30 ms`) reds a correct build on an oversubscribed runner,
-/// where the empty leg alone measured 32 ms (#2152). The fake's delay is
-/// raised so the ratio has a wide margin.
+/// Every bound here is measured against the fake's own delay, not against the
+/// clock: on an oversubscribed runner both legs inherit the same additive
+/// scheduler wait `w`, so a ratio between them (`core * 3 < sketch`) is not
+/// load-free -- `w = 180 ms` reds a correct build at `180 vs 382`, while the
+/// bug still reads 1:1. The invariant that survives any `w` is the DELAY the
+/// sketch pays and the empty leg cannot inherit: a correct build leaves
+/// `sketch - core >= 200 ms - jitter`, the bug leaves `sketch - core ~= 0`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn empty_core_leg_does_not_inherit_the_sketch_time() {
     let (dir, core_sources, sketch_sources) = fixture(0, 1);
@@ -140,17 +141,28 @@ async fn empty_core_leg_does_not_inherit_the_sketch_time() {
 
     assert!(core.objects.is_empty(), "no core TU was compiled");
     assert_eq!(sketch.objects.len(), 1);
-    // The bug gives a 1:1 ratio; correct code gives ~0.35 even at 32 ms vs 93 ms.
+    // The sketch pays the fake's 200 ms delay; the empty core leg has no TU to
+    // run it on. A 100 ms margin absorbs the per-leg scheduler jitter, which is
+    // one-sided and has been measured up to 180 ms on a starved runner -- the
+    // bug (core inheriting the sketch) still lands at 0 ms of separation.
+    let delay_margin = Duration::from_millis(100);
     assert!(
-        core_phase * 3 < sketch_phase,
+        core_phase + delay_margin < sketch_phase,
         "an empty core leg must not inherit the sketch's time; got core {core_phase:?} vs sketch {sketch_phase:?}"
     );
     assert!(
         sketch_phase >= Duration::from_millis(40),
         "the sketch TU compiles against the fake's 200 ms delay; got {sketch_phase:?}"
     );
+    // The region is opened after the two futures are built, while the sketch is
+    // measured from its submission, so the region always leads by that
+    // bookkeeping window. A fixed 10 ms slack red a correct build at
+    // `region 210 ms / sketch 232 ms` (2026-12-22, `linux / Check` on
+    // `88a99e73`); the window scales with the leg, so bound it as a fraction of
+    // it -- a region that reports only the core leg still fails.
+    let span_slack = std::cmp::max(Duration::from_millis(10), sketch_phase / 5);
     assert!(
-        region >= sketch_phase.saturating_sub(Duration::from_millis(10)),
+        region >= sketch_phase.saturating_sub(span_slack),
         "the region must span the sketch leg; region {region:?} sketch {sketch_phase:?}"
     );
 }
