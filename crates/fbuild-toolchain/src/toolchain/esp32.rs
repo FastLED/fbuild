@@ -913,7 +913,7 @@ mod tests {
             "distinct digests must map to distinct cache dirs"
         );
 
-        let rendered = path1.to_string_lossy().replace('\\', "/");
+        let rendered = NormalizedPath::new(&path1).display_slash();
         assert!(
             rendered.contains("/toolchain-xtensa-esp32/"),
             "expected readable package-name stem, got {rendered}"
