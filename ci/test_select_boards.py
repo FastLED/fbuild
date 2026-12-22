@@ -115,6 +115,53 @@ class PathMatchTests(unittest.TestCase):
         self.assertFalse(path_matches("Cargo.lock", "sub/Cargo.lock"))
 
 
+class DocsOnlyTests(unittest.TestCase):
+    """FastLED/fbuild#2413 proposal 3: which changes a build cannot see."""
+
+    def test_documentation_paths_are_docs_only(self) -> None:
+        for path in (
+            "README.md",
+            "docs/reference/cli.md",
+            "crates/fbuild-core/README.md",
+            "site/mirror/manifest.json",
+            "site/index.md",
+            "LICENSE",
+            "LICENSE.md",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(select_boards.is_docs_only(path))
+        self.assertTrue(
+            select_boards.is_docs_only("site/mirror/README.md"),
+            "the generated mirror is documentation",
+        )
+
+    def test_compiled_paths_are_never_docs_only(self) -> None:
+        for path in (
+            "crates/fbuild-core/src/lib.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+            "ci/select_boards.py",
+            ".github/workflows/ci-minimal.yml",
+            "tests/platform/attiny85/platformio.ini",
+            "docs.json",
+            "site/build.py",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(select_boards.is_docs_only(path))
+
+    def test_a_mixed_change_is_not_docs_only(self) -> None:
+        self.assertTrue(select_boards.is_docs_only_change(["README.md"]))
+        self.assertFalse(
+            select_boards.is_docs_only_change(["README.md", "crates/x/src/lib.rs"])
+        )
+
+    def test_an_unknown_diff_is_never_docs_only(self) -> None:
+        # The one failure mode this flag must not have: an unreadable diff
+        # reported as documentation would skip the compile lanes for code.
+        self.assertFalse(select_boards.is_docs_only_change(None))
+        self.assertFalse(select_boards.is_docs_only_change([]))
+
+
 class SelectTests(unittest.TestCase):
     def test_docs_only_selects_nothing(self):
         self.assertEqual([], select(["README.md", "docs/x.md"]))
@@ -425,6 +472,30 @@ class MainTests(unittest.TestCase):
         self.assertEqual(0, rc)
         self.assertEqual([("abc123", "def456")], calls)
         self.assertEqual([], json.loads(out))
+
+    def test_docs_only_flag_prints_one_lowercase_boolean(self) -> None:
+        for changed, expected in (
+            (["README.md", "docs/x.md"], "true"),
+            (["README.md", "crates/x/src/lib.rs"], "false"),
+            ([], "false"),
+            (None, "false"),
+        ):
+            with self.subTest(changed=changed):
+                calls: list[tuple[str, str]] = []
+                rc, out = self.run_main(
+                    "--docs-only",
+                    "--base",
+                    "abc123",
+                    "--head",
+                    "def456",
+                    changed=changed,
+                    diff_calls=calls,
+                )
+                self.assertEqual(0, rc)
+                # `name=value` lines, never a JSON array: this output feeds a
+                # GitHub `outputs:` expression.
+                self.assertEqual(f"{expected}\n", out.rstrip("\n") + "\n")
+                self.assertEqual([("abc123", "def456")], calls)
 
     def test_matrix_flag_emits_template_records(self) -> None:
         boards = [

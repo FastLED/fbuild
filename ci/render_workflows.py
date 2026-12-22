@@ -463,6 +463,7 @@ def render_pr_boards() -> str:
         "    timeout-minutes: 2\n"
         "    outputs:\n"
         "      matrix: ${{ steps.select.outputs.matrix }}\n"
+        "      docs_only: ${{ steps.select.outputs.docs_only }}\n"
         "    steps:\n"
         "      - uses: actions/checkout@v6\n"
         "        with:\n"
@@ -480,11 +481,16 @@ def render_pr_boards() -> str:
         '          if [ "$EVENT" = pull_request ]; then\n'
         '            base=$(git merge-base "$BASE" HEAD || true)\n'
         '            matrix=$(cd ci && python3 select_boards.py --matrix --base "$base" --head HEAD)\n'
+        '            docs_only=$(cd ci && python3 select_boards.py --docs-only --base "$base" --head HEAD)\n'
         "          else\n"
         "            matrix=$(cd ci && python3 select_boards.py --matrix --core)\n"
+        # A push or dispatch re-proves main: only a pull request may skip on a
+        # path, never the branch that is supposed to stay green.
+        "            docs_only=false\n"
         "          fi\n"
-        '          echo "selected: $matrix"\n'
+        '          echo "selected: $matrix docs_only=$docs_only"\n'
         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
+        '          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"\n'
         + render_fbuild_bin_job(
             "board_plan",
             "    if: needs.board_plan.outputs.matrix != '[]'\n",
@@ -678,10 +684,11 @@ def render_dylint_call() -> str:
     """
     return (
         "  dylint:\n"
-        "    needs: [verify]\n"
+        "    needs: [verify, board_plan]\n"
         "    if: ${{ !cancelled() && !(needs.verify.result == 'success'"
         " && needs.verify.outputs.skip_dylint == 'true')"
-        " && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full')) }}\n"
+        " && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full'))"
+        " && needs.board_plan.outputs.docs_only != 'true' }}\n"
         "    uses: ./.github/workflows/dylint.yml\n"
         "    secrets: inherit\n"
         "    with:\n"
@@ -1066,9 +1073,17 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + (render_py_static_job() if minimal else "")
         + "  linux:\n"
         + (
+            # FastLED/fbuild#2413 proposal 3: a documentation-only PR has no code
+            # to compile, so the hosted Linux build is skipped for it. The
+            # selector is `needs`, not a fan-out: board_plan answers in seconds
+            # on the forge-quick tier. `!cancelled()` keeps the job running when
+            # board_plan is itself skipped (merge queue, `ci-test`/`ci-full`
+            # tiers) -- an output of a skipped job is empty, never 'true'.
+            "    needs: [board_plan]\n"
             "    if: >-\n"
             "      ${{ !cancelled()\n"
-            "          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full'))) }}\n"
+            "          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')))\n"
+            "          && needs.board_plan.outputs.docs_only != 'true' }}\n"
             if minimal
             else gate + "    needs: verify\n"
         )
@@ -1187,7 +1202,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "  selected-coverage:\n"
             "    name: CI selected coverage\n"
             "    if: always()\n"
-            "    needs: [linux, test, full, pr_boards]\n"
+            "    needs: [board_plan, linux, test, full, pr_boards]\n"
             "    runs-on: ubuntu-latest\n"
             "    steps:\n"
             "      - env:\n"
@@ -1198,6 +1213,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "          FULL_RESULT: ${{ needs.full.result }}\n"
             "          FULL_COVERAGE: ${{ needs.full.outputs.coverage }}\n"
             "          PR_BOARDS: ${{ needs.pr_boards.result }}\n"
+            "          DOCS_ONLY: ${{ needs.board_plan.outputs.docs_only }}\n"
             "        run: |\n"
             '          if [ "$FULL_SELECTED" = true ]; then\n'
             '            test "$FULL_RESULT" = success\n'
@@ -1205,7 +1221,14 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             '          elif [ "$TEST_SELECTED" = true ]; then\n'
             '            test "$TEST_RESULT" = success\n'
             "          else\n"
-            '            test "$LINUX" = success\n'
+            "            # A documentation-only PR has nothing to compile, so the Linux\n"
+            "            # build is skipped on purpose (FastLED/fbuild#2413): that is\n"
+            "            # complete only when the selector actually said so.\n"
+            '            case "$LINUX" in\n'
+            "              success) ;;\n"
+            '              skipped) test "$DOCS_ONLY" = true || exit 1 ;;\n'
+            "              *) exit 1 ;;\n"
+            "            esac\n"
             "            # Path-selected boards: skipped when the PR touches none.\n"
             '            case "$PR_BOARDS" in success|skipped) ;; *) exit 1 ;; esac\n'
             "          fi\n" + render_ci_summary() + render_queue_cache_janitor()

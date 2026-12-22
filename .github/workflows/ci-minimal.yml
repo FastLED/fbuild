@@ -99,17 +99,19 @@ jobs:
       - name: GATE-020 Python static lint (basedpyright, ruff check -I, ruff format)
         run: uv run --no-project python ci/check_python_lint.py
   linux:
+    needs: [board_plan]
     if: >-
       ${{ !cancelled()
-          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full'))) }}
+          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')))
+          && needs.board_plan.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/check-ubuntu.yml
     secrets: inherit
     with:
       ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       glibc_floor: false
   dylint:
-    needs: [verify]
-    if: ${{ !cancelled() && !(needs.verify.result == 'success' && needs.verify.outputs.skip_dylint == 'true') && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full')) }}
+    needs: [verify, board_plan]
+    if: ${{ !cancelled() && !(needs.verify.result == 'success' && needs.verify.outputs.skip_dylint == 'true') && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full')) && needs.board_plan.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/dylint.yml
     secrets: inherit
     with:
@@ -143,6 +145,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      docs_only: ${{ steps.select.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -160,11 +163,14 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             base=$(git merge-base "$BASE" HEAD || true)
             matrix=$(cd ci && python3 select_boards.py --matrix --base "$base" --head HEAD)
+            docs_only=$(cd ci && python3 select_boards.py --docs-only --base "$base" --head HEAD)
           else
             matrix=$(cd ci && python3 select_boards.py --matrix --core)
+            docs_only=false
           fi
-          echo "selected: $matrix"
+          echo "selected: $matrix docs_only=$docs_only"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
   fbuild_bin:
     name: Build fbuild (shared by board jobs)
     if: needs.board_plan.outputs.matrix != '[]'
@@ -276,7 +282,7 @@ jobs:
   selected-coverage:
     name: CI selected coverage
     if: always()
-    needs: [linux, test, full, pr_boards]
+    needs: [board_plan, linux, test, full, pr_boards]
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -287,6 +293,7 @@ jobs:
           FULL_RESULT: ${{ needs.full.result }}
           FULL_COVERAGE: ${{ needs.full.outputs.coverage }}
           PR_BOARDS: ${{ needs.pr_boards.result }}
+          DOCS_ONLY: ${{ needs.board_plan.outputs.docs_only }}
         run: |
           if [ "$FULL_SELECTED" = true ]; then
             test "$FULL_RESULT" = success
@@ -294,7 +301,14 @@ jobs:
           elif [ "$TEST_SELECTED" = true ]; then
             test "$TEST_RESULT" = success
           else
-            test "$LINUX" = success
+            # A documentation-only PR has nothing to compile, so the Linux
+            # build is skipped on purpose (FastLED/fbuild#2413): that is
+            # complete only when the selector actually said so.
+            case "$LINUX" in
+              success) ;;
+              skipped) test "$DOCS_ONLY" = true || exit 1 ;;
+              *) exit 1 ;;
+            esac
             # Path-selected boards: skipped when the PR touches none.
             case "$PR_BOARDS" in success|skipped) ;; *) exit 1 ;; esac
           fi
