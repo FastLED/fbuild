@@ -272,6 +272,25 @@ async fn handshake_timeout_names_the_attach_reply_stage() {
     .await;
 }
 
+/// FastLED/fbuild#2559: an already-expired write deadline must fail fast
+/// before touching the sink, leaving the session open and synchronized for
+/// subsequent writes.
+#[tokio::test]
+async fn zero_timeout_write_fails_fast_without_corrupting_session() {
+    with_watchdog(Duration::from_secs(10), async {
+        let (session, _) = connect_to(DaemonKnobs::default()).await;
+        assert_eq!(
+            session.write(b"dropped", Duration::ZERO).await,
+            Err(SessionError::Timeout)
+        );
+        assert_eq!(session.inner.status(), SessionStatus::Active);
+        assert_eq!(session.write(b"ok", Duration::from_secs(2)).await, Ok(2));
+        let lines = session.read_lines(SETTLE_BUDGET).await;
+        assert_eq!(lines, vec!["echo:ok".to_string()]);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn at17_reader_task_panic_wakes_pending_calls() {
     with_watchdog(Duration::from_secs(10), async {

@@ -134,9 +134,6 @@ pub(crate) enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<String>,
     },
-    Write {
-        data: String,
-    },
     Detach,
     /// Drop buffered serial-line data on the daemon side. Matches
     /// pyserial's `Serial.reset_input_buffer()`. See FastLED/fbuild#605.
@@ -145,4 +142,49 @@ pub(crate) enum ClientMessage {
     /// not yet observed. Maps to pyserial's `Serial.in_waiting`. The
     /// daemon replies with `ServerMessage::InWaiting`. See FastLED/fbuild#605.
     GetInWaiting,
+}
+
+impl ClientMessage {
+    /// Encode a `write` message directly into a single pre-sized JSON buffer.
+    ///
+    /// Standard RFC 4648 base64 (`[A-Za-z0-9+/=]`) contains no JSON-escapable
+    /// bytes, so writing the prefix, base64 payload, and suffix directly into
+    /// one `String` produces byte-identical JSON to `serde_json::to_string`
+    /// while avoiding a second heap allocation and byte-by-byte escape scan
+    /// over large payloads (FastLED/fbuild#2559).
+    pub(crate) fn encode_write(data: &[u8]) -> String {
+        const PREFIX: &str = r#"{"type":"write","data":""#;
+        const SUFFIX: &str = r#""}"#;
+        let encoded_len = base64::encoded_len(data.len(), true)
+            .expect("fbuild-python: write payload size overflows base64 length");
+        let mut out = String::with_capacity(PREFIX.len() + encoded_len + SUFFIX.len());
+        out.push_str(PREFIX);
+        base64::Engine::encode_string(&base64::engine::general_purpose::STANDARD, data, &mut out);
+        out.push_str(SUFFIX);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_write_matches_serde_json_wire_format() {
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum WireRef {
+            Write { data: String },
+        }
+
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        let samples: &[&[u8]] = &[b"", b"a", b"ab", b"abc", b"REMOTE:{\"id\":1}\n", &all_bytes];
+        for sample in samples {
+            let actual = ClientMessage::encode_write(sample);
+            let encoded =
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sample);
+            let expected = serde_json::to_string(&WireRef::Write { data: encoded }).unwrap();
+            assert_eq!(actual, expected, "mismatch for len={}", sample.len());
+        }
+    }
 }

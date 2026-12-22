@@ -51,9 +51,11 @@ impl HandshakeStage {
     }
 }
 
-/// The start instant plus the single deadline the attach phases share.
+/// The start instant, configured budget, and single deadline the attach phases
+/// share.
 pub(crate) struct HandshakeClock {
     started: Instant,
+    budget: Duration,
     deadline: Instant,
 }
 
@@ -62,6 +64,7 @@ impl HandshakeClock {
         let started = Instant::now();
         Self {
             started,
+            budget,
             deadline: started + budget,
         }
     }
@@ -71,11 +74,16 @@ impl HandshakeClock {
     }
 
     /// Error for an expired budget, naming the stage that was waiting.
+    ///
+    /// Reports the configured timeout budget first so the message is
+    /// deterministic under scheduler jitter, followed by wall-clock elapsed
+    /// time for diagnosing client-side starvation (FastLED/fbuild#2559).
     pub(crate) fn expired(&self, stage: HandshakeStage) -> SessionError {
         SessionError::ConnectionFailed(format!(
-            "daemon WebSocket attach/handshake timed out after {:.1}s: {}; the daemon's attach \
-             path is bounded at 3s family resolution + 3s port open, so a starved daemon can \
-             outlast a short client budget (FastLED/fbuild#2095)",
+            "daemon WebSocket attach/handshake timed out after {:.1}s (elapsed {:.1}s): {}; the \
+             daemon's attach path is bounded at 3s family resolution + 3s port open, so a starved \
+             daemon can outlast a short client budget (FastLED/fbuild#2095)",
+            self.budget.as_secs_f32(),
             self.started.elapsed().as_secs_f32(),
             stage.describe()
         ))
@@ -114,6 +122,24 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("2095"), "{message}");
+    }
+
+    #[test]
+    fn expired_error_reports_configured_budget_even_when_wakeup_overshoots() {
+        let clock = HandshakeClock::new(Duration::from_millis(100));
+        // Sleep past the 0.15s rounding boundary so wall-clock elapsed formats
+        // as 0.2s+, proving the reported timeout uses the configured budget
+        // rather than jitter-sensitive elapsed rounding (FastLED/fbuild#2559).
+        std::thread::sleep(Duration::from_millis(160));
+        let message = clock.expired(HandshakeStage::AwaitingReply).to_string();
+        assert!(
+            message.contains("timed out after 0.1s"),
+            "expected deterministic configured budget 0.1s, got: {message}"
+        );
+        assert!(
+            message.contains("(elapsed "),
+            "expected wall-clock elapsed diagnostic, got: {message}"
+        );
     }
 
     #[test]
