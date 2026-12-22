@@ -110,16 +110,24 @@ jobs:
         run: |
           python -m pip install --timeout 60 "platformio==${PLATFORMIO_CORE_VERSION}"
           python -m platformio --version
+      # Board metadata only (FastLED/fbuild#2565): `validate_boards.py` diffs
+      # `~/.platformio/platforms/<platform>/boards/*.json`, which ships inside
+      # the platform package itself. A bare `pkg install -p` also resolves the
+      # manifest's dependencies -- the compilers and frameworks -- and a cold
+      # `toolchain-gccarmnoneeabi` alone took >4 minutes in the autonomous
+      # release validation that timed out this 15-minute step. `--skip-dependencies`
+      # keeps the download to the platform tarballs; the ESP32 flash-offset
+      # cross-check already fetches boards.txt instead of the framework.
       - name: Install PlatformIO platforms
         timeout-minutes: 15
         run: |
-          python -m platformio pkg install -g -p "platformio/atmelavr@${PLATFORMIO_ATMELAVR_VERSION}"
-          python -m platformio pkg install -g -p "platformio/espressif32@${PLATFORMIO_ESPRESSIF32_VERSION}"
-          python -m platformio pkg install -g -p "platformio/espressif8266@${PLATFORMIO_ESPRESSIF8266_VERSION}"
-          python -m platformio pkg install -g -p "platformio/teensy@${PLATFORMIO_TEENSY_VERSION}"
-          python -m platformio pkg install -g -p "platformio/ststm32@${PLATFORMIO_STSTM32_VERSION}"
-          python -m platformio pkg install -g -p "platformio/raspberrypi@${PLATFORMIO_RASPBERRYPI_VERSION}"
-          python -m platformio pkg install -g -p "platformio/atmelmegaavr@${PLATFORMIO_ATMELMEGAAVR_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/atmelavr@${PLATFORMIO_ATMELAVR_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/espressif32@${PLATFORMIO_ESPRESSIF32_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/espressif8266@${PLATFORMIO_ESPRESSIF8266_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/teensy@${PLATFORMIO_TEENSY_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/ststm32@${PLATFORMIO_STSTM32_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/raspberrypi@${PLATFORMIO_RASPBERRYPI_VERSION}"
+          python -m platformio pkg install -g --skip-dependencies -p "platformio/atmelmegaavr@${PLATFORMIO_ATMELMEGAAVR_VERSION}"
       - name: Validate board JSONs match PlatformIO
         run: python ci/validate_boards.py
       - name: Validate ESP32 flash offsets match authoritative source
