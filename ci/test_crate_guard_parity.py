@@ -201,6 +201,52 @@ class DylintConsolidationTests(unittest.TestCase):
         self.assertEqual(legacy, [])
 
 
+class LintCoverageTests(unittest.TestCase):
+    """FastLED/fbuild#2539: every lint proves it fires on a synthetic violation.
+
+    `soldr lint rust --check` only proves the library compiles and loads, so a
+    lint whose detection logic silently stops matching is green everywhere --
+    registration is present, the pattern is broken. Each of the 27 modules
+    therefore carries either a compiletest UI fixture with a `.stderr` snapshot
+    under `ui/<lint>/` (the fixture must trigger *that* lint) or an inline
+    `#[test]` in its `mod.rs` that exercises the detection predicate.
+    """
+
+    def test_every_lint_module_has_a_synthetic_proof(self) -> None:
+        library = ROOT / DYLINT_LIBRARY
+        uncovered = [
+            name
+            for name in sorted(EXPECTED_LINTS)
+            if "#[test]"
+            not in (library / "src" / name / "mod.rs").read_text(encoding="utf-8")
+            and not any((library / "ui" / name).rglob("*.stderr"))
+        ]
+        self.assertEqual(
+            uncovered,
+            [],
+            "lint modules with neither a UI snapshot nor an inline #[test]: "
+            f"{uncovered}",
+        )
+
+    def test_every_ui_snapshot_is_registered_as_a_case(self) -> None:
+        # A snapshot nobody runs proves nothing: `ban_unrooted_tempdir` shipped
+        # fixtures that were never in `UI_CASES`, so its lint was never judged.
+        library = ROOT / DYLINT_LIBRARY
+        source = (library / "tests" / "ui.rs").read_text(encoding="utf-8")
+        cases = {
+            Path(case).relative_to(".")
+            for case in re.findall(r'"(\.\/ui/[^"]+)"', source)
+        }
+        for name in sorted(EXPECTED_LINTS):
+            for snapshot in sorted((library / "ui" / name).rglob("*.stderr")):
+                parent = snapshot.parent.relative_to(library)
+                self.assertIn(
+                    parent,
+                    cases,
+                    f"ui/{name} has a snapshot but {parent} is not in UI_CASES",
+                )
+
+
 class HookDecisionTests(unittest.TestCase):
     def test_workspace_root_manifest_is_allowed(self) -> None:
         self.assertEqual(decision(run_hook(CARGO_TOML)), "allow")

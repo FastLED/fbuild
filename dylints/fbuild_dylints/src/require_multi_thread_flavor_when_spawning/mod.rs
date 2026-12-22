@@ -119,22 +119,24 @@ fn is_async_fn(kind: &rustc_hir::intravisit::FnKind<'_>) -> bool {
 /// segments contain `tokio`. We accept `#[tokio::test]`,
 /// `#[::tokio::test]`, and `#[tokio::test(...)]`.
 fn find_tokio_test_attr(attrs: &[Attribute]) -> Option<&Attribute> {
-    for attr in attrs {
-        let Some(path) = crate::attrs::tool_path(attr) else {
-            continue;
-        };
-        if !path
-            .last()
-            .map(|symbol| symbol.as_str() == "test")
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        if path.iter().any(|symbol| symbol.as_str() == "tokio") {
-            return Some(attr);
-        }
-    }
-    None
+    attrs
+        .iter()
+        .find(|attr| crate::attrs::tool_path(attr).is_some_and(is_tokio_test_path))
+}
+
+/// True when a tool attribute's path names `tokio::test`: the last segment is
+/// `test` and `tokio` appears before it (`#[tokio::test]`, `#[::tokio::test]`).
+/// Split out of [`find_tokio_test_attr`] so the candidate policy is testable
+/// without a `LateContext` (FastLED/fbuild#2539).
+fn is_tokio_test_path(path: &[Symbol]) -> bool {
+    let segments: Vec<&str> = path.iter().map(Symbol::as_str).collect();
+    is_tokio_test_segments(&segments)
+}
+
+/// The segment policy behind [`is_tokio_test_path`], kept symbol-free so a unit
+/// test can exercise it without a compiler context.
+fn is_tokio_test_segments(segments: &[&str]) -> bool {
+    segments.last() == Some(&"test") && segments.iter().any(|segment| *segment == "tokio")
 }
 
 fn attr_has_multi_thread_flavor(attr: &Attribute) -> bool {
@@ -235,4 +237,21 @@ fn def_path_equals(
         .iter()
         .zip(expected.iter())
         .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tokio_test_attributes_are_candidates() {
+        assert!(is_tokio_test_segments(&["tokio", "test"]));
+        assert!(is_tokio_test_segments(&["tokio", "flavor", "test"]));
+        // A built-in or third-party test attribute is not this lint's business.
+        assert!(!is_tokio_test_segments(&["test"]));
+        assert!(!is_tokio_test_segments(&["serial_test", "test"]));
+        // `tokio` in the path is not enough on its own.
+        assert!(!is_tokio_test_segments(&["tokio", "spawn"]));
+        assert!(!is_tokio_test_segments(&[]));
+    }
 }

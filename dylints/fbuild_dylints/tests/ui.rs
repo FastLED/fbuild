@@ -15,8 +15,20 @@
 /// slash-rewrite fixture builds its subject string from).
 const UI_CASES: &[(&str, &[&str])] = &[
     ("./ui/ban_manual_slash_normalize", &["-Aban_std_pathbuf"]),
+    // `Mutex::lock().unwrap()` is also a production `.unwrap()`, so the poison
+    // fixture is judged against this lint alone.
+    (
+        "./ui/ban_poison_panic/crates/lint_probe/src",
+        &["-Aban_unwrap_in_production"],
+    ),
     ("./ui/ban_raw_fbuild_path", &[]),
+    ("./ui/ban_std_fs_canonicalize/crates/lint_probe/src", &[]),
+    (
+        "./ui/ban_std_mpsc_in_async_reachable/crates/lint_probe/src",
+        &["-Aban_unwrap_in_production"],
+    ),
     ("./ui/ban_std_pathbuf", &[]),
+    ("./ui/ban_unrooted_tempdir/std_only", &["-Aban_unwrap_in_production"]),
     ("./ui/enforce_platform_boundary", &[]),
 ];
 

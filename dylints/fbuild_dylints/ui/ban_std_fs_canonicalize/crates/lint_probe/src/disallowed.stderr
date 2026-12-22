@@ -1,0 +1,16 @@
+error: raw `canonicalize` leaks the Windows `/?/` extended-length prefix into cache keys and logs. Use `fbuild_core::path::canonicalize_existing(...).await` — it strips the prefix and returns a `NormalizedPath` whose Hash/Eq/Ord are platform-stable. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:5:21
+   |
+LL |     let _resolved = std::fs::canonicalize("../tmp");
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_std_fs_canonicalize)]` on by default
+
+error: raw `canonicalize` leaks the Windows `/?/` extended-length prefix into cache keys and logs. Use `fbuild_core::path::canonicalize_existing(...).await` — it strips the prefix and returns a `NormalizedPath` whose Hash/Eq/Ord are platform-stable. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:5:21
+   |
+LL |     let _resolved = std::fs::canonicalize("../tmp");
+   |                     ^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+
