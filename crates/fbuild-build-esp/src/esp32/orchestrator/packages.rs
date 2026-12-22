@@ -692,11 +692,15 @@ fn cached_toolchain(
             .map(|payload| registry_toolchain(project_dir, &payload, &prefix, mcu_config)));
     }
     let name = primary_toolchain_name(is_riscv);
+    let metadata_url = platform.get_toolchain_metadata_url(is_riscv)?;
     let cache_dir = fbuild_packages::Cache::new(project_dir)
         .toolchains_dir()
         .join(name);
-    let resolved =
-        fbuild_packages::toolchain::esp32_metadata::resolve_toolchain_url_cached(name, &cache_dir)?;
+    let resolved = fbuild_packages::toolchain::esp32_metadata::resolve_toolchain_url_cached(
+        &metadata_url,
+        name,
+        &cache_dir,
+    )?;
     Ok(resolved.map(|resolved| {
         fbuild_packages::toolchain::Esp32Toolchain::from_resolved(
             project_dir,
