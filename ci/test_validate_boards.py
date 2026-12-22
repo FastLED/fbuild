@@ -572,5 +572,58 @@ class ShippedBaselineTests(unittest.TestCase):
             self.assertEqual(board_ids, sorted(set(board_ids)), platform)
 
 
+class WorkflowInstallTests(unittest.TestCase):
+    """The board-JSON gate must not download the toolchains it never reads (#2565).
+
+    `validate_boards.py` only diffs `~/.platformio/platforms/<platform>/boards/*.json`,
+    and those files ship inside the *platform* package.  What a bare
+    `pio pkg install -p platformio/<platform>` also pulls is the platform
+    manifest's own dependencies -- the compilers and frameworks -- which is
+    hundreds of MB and was measured taking over 15 minutes cold
+    (FastLED/fbuild#2565: `Install PlatformIO platforms` timed out right after
+    ``toolchain-gccarmnoneeabi`` in the autonomous-release validation).  So every
+    install line has to pass ``--skip-dependencies``.
+    """
+
+    def install_lines(self) -> list[str]:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        return [
+            line.strip()
+            for line in text.splitlines()
+            if "platformio pkg install" in line
+        ]
+
+    def test_every_platform_install_skips_the_toolchains(self) -> None:
+        installs = self.install_lines()
+        self.assertTrue(
+            installs, "could not read any PlatformIO install lines out of the workflow"
+        )
+        for line in installs:
+            with self.subTest(command=line):
+                self.assertIn(
+                    "--skip-dependencies",
+                    line,
+                    "a platform install would cold-download toolchains no step reads",
+                )
+
+    def test_one_install_per_pinned_platform(self) -> None:
+        # A pin without an install would silently narrow the gate to fewer
+        # platforms than the workflow claims to validate.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        pinned = {
+            line.split("PLATFORMIO_")[1].split("_VERSION")[0].lower()
+            for line in text.splitlines()
+            if line.strip().startswith("PLATFORMIO_")
+            and "_VERSION:" in line
+            and "CORE" not in line
+        }
+        installed = set()
+        for line in self.install_lines():
+            for platform in pinned:
+                if f"platformio/{platform}@" in line:
+                    installed.add(platform)
+        self.assertEqual(pinned, installed)
+
+
 if __name__ == "__main__":
     unittest.main()
