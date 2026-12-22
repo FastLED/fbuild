@@ -223,18 +223,25 @@ impl Esp32Toolchain {
     /// Construct from the exact host payload published by the PlatformIO
     /// registry. Its identity includes the package, version, host and digest
     /// so per-MCU releases never collide with the unified toolchain cache.
+    ///
+    /// Pass `<name>#<identity>` as `cache_key` so `url_stem` uses the short
+    /// package name (e.g. `toolchain-xtensa-esp32`) instead of a 64-char
+    /// SHA-256 directory component, while `hash_url` still hashes the full
+    /// identity. Keeping the stem short avoids pushing legacy MinGW GCC's
+    /// unnormalized `bin/../lib/gcc/.../as.exe` lookup past Windows
+    /// `MAX_PATH` (260 chars, FastLED/fbuild#2563).
     pub fn from_registry_payload(
         project_dir: &Path,
         payload: &fbuild_core::platformio_package::ResolvedPayload,
         prefix: &str,
     ) -> Self {
-        let identity = payload.cache_identity();
+        let cache_key = format!("{}#{}", payload.name, payload.cache_identity());
         Self {
             base: PackageBase::new(
                 &payload.name,
                 &payload.version,
                 &payload.url,
-                &identity,
+                &cache_key,
                 Some(&payload.sha256),
                 CacheSubdir::Toolchains,
                 project_dir,
@@ -871,6 +878,49 @@ mod tests {
             version.stdout.contains("crosstool-NG"),
             "resolved the host assembler instead of the target one: {}",
             version.stdout
+        );
+    }
+
+    /// Registry toolchains must use the package name as the cache stem rather
+    /// than a raw 64-char SHA-256, while still isolating distinct digests via
+    /// the URL hash (FastLED/fbuild#2563).
+    #[test]
+    fn from_registry_payload_uses_short_name_stem_and_isolates_digests() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let make_payload = |sha256: &str| {
+            fbuild_core::platformio_package::ResolvedPayload {
+            owner: "espressif".into(),
+            kind: fbuild_core::platformio_package::PackageKind::Tool,
+            name: "toolchain-xtensa-esp32".into(),
+            version: "8.4.0+2021r2-patch3".into(),
+            system: "windows_amd64".into(),
+            url: "https://dl.registry.platformio.org/download/espressif/tool/toolchain-xtensa-esp32/8.4.0%2B2021r2-patch3/toolchain-xtensa-esp32-windows_amd64-8.4.0%2B2021r2-patch3.tar.gz".into(),
+            sha256: sha256.into(),
+        }
+        };
+
+        let p1 = make_payload("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let p2 = make_payload("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let tc1 = Esp32Toolchain::from_registry_payload(tmp.path(), &p1, "xtensa-esp32-elf-")
+            .with_slice_variant("esp32");
+        let tc2 = Esp32Toolchain::from_registry_payload(tmp.path(), &p2, "xtensa-esp32-elf-")
+            .with_slice_variant("esp32");
+
+        let path1 = tc1.base.installed_path();
+        let path2 = tc2.base.installed_path();
+        assert_ne!(
+            path1, path2,
+            "distinct digests must map to distinct cache dirs"
+        );
+
+        let rendered = path1.to_string_lossy().replace('\\', "/");
+        assert!(
+            rendered.contains("/toolchain-xtensa-esp32/"),
+            "expected readable package-name stem, got {rendered}"
+        );
+        assert!(
+            !rendered.contains(&p1.cache_identity()),
+            "raw 64-char cache_identity must not appear as a path component: {rendered}"
         );
     }
 }
