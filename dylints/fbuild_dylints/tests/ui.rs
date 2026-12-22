@@ -28,7 +28,10 @@ const UI_CASES: &[(&str, &[&str])] = &[
         &["-Aban_unwrap_in_production"],
     ),
     ("./ui/ban_std_pathbuf", &[]),
-    ("./ui/ban_unrooted_tempdir/std_only", &["-Aban_unwrap_in_production"]),
+    (
+        "./ui/ban_unrooted_tempdir/std_only",
+        &["-Aban_unwrap_in_production"],
+    ),
     ("./ui/enforce_platform_boundary", &[]),
 ];
 
