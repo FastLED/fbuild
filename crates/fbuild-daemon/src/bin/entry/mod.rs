@@ -643,7 +643,11 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     // docs/design/artifact-serving-decisions.md decision 4 (startup + every 6 h).
     prebuilt_gc::spawn_maintenance();
 
-    cache_maintenance::spawn_periodic_gc(maintenance, context.gc_mutex.clone());
+    cache_maintenance::spawn_periodic_gc(
+        maintenance,
+        context.gc_mutex.clone(),
+        context.operation_in_progress.clone(),
+    );
 
     // Clone refs so we can check operation state on Ctrl+C
     let shutdown_tx_signal = context.shutdown_tx.clone();
