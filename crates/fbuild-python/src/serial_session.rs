@@ -549,9 +549,9 @@ impl SerialSession {
         &self,
         text: String,
         kind: ReplyKind,
-        timeout: Duration,
+        deadline: tokio::time::Instant,
     ) -> Result<usize, SessionError> {
-        self.send_and_await_reply_with_rpc_waiter(text, kind, timeout, None)
+        self.send_and_await_reply_with_rpc_waiter(text, kind, deadline, None)
             .await
     }
 
@@ -567,15 +567,17 @@ impl SerialSession {
         &self,
         text: String,
         kind: ReplyKind,
-        timeout: Duration,
+        deadline: tokio::time::Instant,
         rpc_waiter: Option<RpcWaiter>,
     ) -> Result<usize, SessionError> {
-        let deadline = tokio::time::Instant::now() + timeout;
         if self.inner.status() == SessionStatus::Closed {
             return Err(SessionError::Closed);
         }
         if self.inner.status() == SessionStatus::Preempted {
             return Err(SessionError::Preempted);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(SessionError::Timeout);
         }
         let (tx, rx) = oneshot::channel();
         // Register (both the write-reply FIFO and, if present, the RPC
@@ -658,18 +660,26 @@ impl SerialSession {
         data: &[u8],
         timeout: Duration,
     ) -> Result<usize, SessionError> {
-        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data);
-        let msg = serde_json::to_string(&ClientMessage::Write { data: encoded })
-            .expect("fbuild-python: ClientMessage::Write serialization is infallible");
-        self.send_and_await_reply(msg, ReplyKind::Write, timeout)
+        let deadline = tokio::time::Instant::now() + timeout;
+        match self.inner.status() {
+            SessionStatus::Closed => return Err(SessionError::Closed),
+            SessionStatus::Preempted => return Err(SessionError::Preempted),
+            SessionStatus::Active => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(SessionError::Timeout);
+        }
+        let msg = ClientMessage::encode_write(data);
+        self.send_and_await_reply(msg, ReplyKind::Write, deadline)
             .await
     }
 
     pub(crate) async fn in_waiting(&self, timeout: Duration) -> Result<usize, SessionError> {
+        let deadline = tokio::time::Instant::now() + timeout;
         let msg = serde_json::to_string(&ClientMessage::GetInWaiting)
             .expect("fbuild-python: ClientMessage::GetInWaiting serialization is infallible");
         let daemon_count = self
-            .send_and_await_reply(msg, ReplyKind::InWaiting, timeout)
+            .send_and_await_reply(msg, ReplyKind::InWaiting, deadline)
             .await?;
         Ok(daemon_count
             + self
@@ -701,15 +711,12 @@ impl SerialSession {
         let mut guard = RpcWaiterGuard::new(&self.inner, rpc_id, request_id.clone());
 
         let data = format!("{line}\n");
-        let encoded =
-            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data.as_bytes());
-        let msg = serde_json::to_string(&ClientMessage::Write { data: encoded })
-            .expect("fbuild-python: ClientMessage::Write serialization is infallible");
+        let msg = ClientMessage::encode_write(data.as_bytes());
         if let Err(err) = self
             .send_and_await_reply_with_rpc_waiter(
                 msg,
                 ReplyKind::Write,
-                timeout,
+                deadline,
                 Some(RpcWaiter {
                     id: rpc_id,
                     tx: rpc_tx,
@@ -727,8 +734,7 @@ impl SerialSession {
             return Err(err);
         }
 
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, rpc_rx).await {
+        match tokio::time::timeout_at(deadline, rpc_rx).await {
             Ok(Ok(result)) => {
                 guard.disarm();
                 result
