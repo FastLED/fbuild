@@ -2057,9 +2057,8 @@ class FractionalWorkflowTests(unittest.TestCase):
         # Tolerant of wrapping: the call grew a third argument (#2556), and a
         # formatter may split it across lines at any point.
         call = re.search(r"spawn_periodic_gc\((?:[^()]|\([^()]*\))*\)", entry)
-        self.assertIsNotNone(
-            call, "the 5-minute background GC loop is no longer spawned"
-        )
+        if call is None:
+            self.fail("the 5-minute background GC loop is no longer spawned")
         arguments = call.group(0)
         self.assertIn("maintenance", arguments)
         self.assertIn("context.gc_mutex.clone()", arguments)
