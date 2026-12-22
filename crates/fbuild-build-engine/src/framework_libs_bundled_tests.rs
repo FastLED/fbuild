@@ -56,6 +56,7 @@ fn bundled_selection_adds_the_reached_library_and_its_sources() {
         &HashMap::new(),
         &[],
         &[],
+        &[],
     )
     .unwrap();
 
@@ -95,6 +96,7 @@ fn declared_lib_deps_selects_a_bundled_library_the_scan_cannot_see() {
         &src_dir,
         &HashMap::new(),
         &["EEPROM".to_string()],
+        &[],
         &[],
     )
     .unwrap();
@@ -146,4 +148,87 @@ fn apply_bundled_libraries_folds_the_selection_in_without_duplicating_entries() 
     assert_eq!(include_dirs.len(), 2);
     assert_eq!(compile_sources.len(), 1);
     assert!(BundledLibraries::default().is_empty());
+}
+
+#[test]
+fn lib_ignore_keeps_a_reached_bundled_library_out_of_the_build() {
+    // FastLED/fbuild#2548: MiniCore's core headers define `SoftwareSerial_h`,
+    // so the capability scan treats a guarded `#include <SoftwareSerial.h>`
+    // as active and the LDF reaches the library even though the sketch never
+    // names it. PlatformIO's `lib_ignore` wins over reachability: the library
+    // must stay off the include path and out of the compile set, or an
+    // ATmega8A build dies inside MiniCore's own SoftwareSerial.cpp on
+    // registers the part does not have.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let project_dir = tmp.path().join("project");
+    let src_dir = project_dir.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(src_dir.join("main.cpp"), "#include <SoftwareSerial.h>\n").unwrap();
+
+    let framework = tmp.path().join("framework");
+    let software_serial = avr_library(&framework, "SoftwareSerial", &["SoftwareSerial.cpp"]);
+    let wire = avr_library(&framework, "Wire", &["Wire.cpp"]);
+    let libraries = vec![software_serial.clone(), wire.clone()];
+
+    let bundled = select_bundled_libraries(
+        &libraries,
+        &project_dir,
+        &src_dir,
+        &HashMap::new(),
+        &[],
+        &[],
+        &["SoftwareSerial".to_string()],
+    )
+    .unwrap();
+
+    assert!(
+        !bundled
+            .names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("SoftwareSerial")),
+        "an ignored bundled library must stay out of the selection: {bundled:?}"
+    );
+    assert!(
+        !bundled.sources.contains(&NormalizedPath::from(
+            software_serial.source_files[0].clone()
+        )),
+        "an ignored bundled library's sources must not be compiled: {bundled:?}"
+    );
+    assert!(
+        !bundled.include_dirs.contains(&NormalizedPath::from(
+            software_serial.include_dirs[0].clone()
+        )),
+        "an ignored bundled library must stay off the include path: {bundled:?}"
+    );
+}
+
+#[test]
+fn lib_ignore_drops_a_bundled_library_declared_through_lib_deps() {
+    // The `lib_deps` escape hatch must not outrank `lib_ignore`: declaring a
+    // library the project also ignores leaves it unbuilt, exactly like the
+    // PlatformIO path where the ignored name never reaches LDF selection.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let project_dir = tmp.path().join("project");
+    let src_dir = project_dir.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(src_dir.join("main.cpp"), "void setup() {}\n").unwrap();
+
+    let framework = tmp.path().join("framework");
+    let eeprom = avr_library(&framework, "EEPROM", &["EEPROM.cpp"]);
+
+    let bundled = select_bundled_libraries(
+        std::slice::from_ref(&eeprom),
+        &project_dir,
+        &src_dir,
+        &HashMap::new(),
+        &["EEPROM".to_string()],
+        &[],
+        &["EEPROM".to_string()],
+    )
+    .unwrap();
+
+    assert!(
+        bundled.names.is_empty() && bundled.sources.is_empty(),
+        "lib_ignore must win over lib_deps for a bundled library: {bundled:?}"
+    );
 }

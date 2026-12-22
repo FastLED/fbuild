@@ -324,6 +324,11 @@ impl BuildOrchestrator for AvrOrchestrator {
                 &defines,
                 &lib_deps,
                 &search_path,
+                // PlatformIO semantics: `lib_ignore` outranks reachability, so
+                // e.g. `lib_ignore = SoftwareSerial` keeps an ATmega8A build
+                // from compiling MiniCore's SoftwareSerial.cpp at all
+                // (FastLED/fbuild#2548).
+                &lib_ignore,
             )?
         };
         if !bundled_libraries.is_empty() {
