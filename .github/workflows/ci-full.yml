@@ -960,9 +960,9 @@ jobs:
             env_name: "thingplusmatter"
             firmware_ext: "bin"
             workflow_aliases: ["build-thingplusmatter.yml"]
-            toolchain_cache: false
+            toolchain_cache: true
             esptool: false
-            toolchain_cache_hash_files: ""
+            toolchain_cache_hash_files: "crates/fbuild-toolchain/src/toolchain/arm.rs,crates/fbuild-library/src/library/silabs_core.rs"
             package_cache_path: ""
             package_cache_hash_files: ""
           - workflow: "build-tinystm.yml"
