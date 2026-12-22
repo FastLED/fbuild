@@ -2039,7 +2039,9 @@ class FractionalWorkflowTests(unittest.TestCase):
 
         `cache_maintenance::plan()` is only a decision. Deleting either spawn
         call in `run()` would leave every unit test green and quietly
-        re-enable a sweep over a cache root shared with sibling slots.
+        re-enable a sweep over a cache root shared with sibling slots, and
+        dropping the `operation_in_progress` argument would leave the sweep
+        running over a tree a live build is using (#2556) -- also green.
         """
         entry = (
             render_workflows.REPO
@@ -2052,7 +2054,17 @@ class FractionalWorkflowTests(unittest.TestCase):
         ).read_text()
         self.assertIn("cache_maintenance::plan_from_env()", entry)
         self.assertIn("spawn_startup_reconciliation(maintenance)", entry)
-        self.assertIn("spawn_periodic_gc(maintenance, context.gc_mutex.clone())", entry)
+        # Tolerant of wrapping: the call grew a third argument (#2556), and a
+        # formatter may split it across lines at any point.
+        call = re.search(r"spawn_periodic_gc\((?:[^()]|\([^()]*\))*\)", entry)
+        self.assertIsNotNone(
+            call, "the 5-minute background GC loop is no longer spawned"
+        )
+        arguments = call.group(0)
+        self.assertIn("maintenance", arguments)
+        self.assertIn("context.gc_mutex.clone()", arguments)
+        # The whole point of #2556: the sweep must see live operations.
+        self.assertIn("context.operation_in_progress.clone()", arguments)
 
     def test_called_workflows_fit_inside_their_callers_grant(self):
         workflows = {
