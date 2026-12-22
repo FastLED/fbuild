@@ -127,12 +127,18 @@ fn is_allowlisted(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
             .display(RemapPathScopeComponents::DIAGNOSTICS)
             .to_string(),
     };
-    let normalized = normalize_slashes(&filename);
+    is_exempt(&normalize_slashes(&filename))
+}
 
-    // Blanket-allow integration tests and benchmarks. These run on the
-    // developer's machine, not in the user's installed binary, so they don't
-    // need to land under `~/.fbuild/`. The lint is about production code
-    // shipping in `fbuild.exe` / `fbuild-daemon.exe`.
+/// Files this lint never judges: integration tests and benchmarks (they run on
+/// the developer's machine, not in the user's installed binary, so they don't
+/// need to land under `~/.fbuild/`) plus the legacy entries in `allowlist.txt`.
+///
+/// Split out of [`is_allowlisted`] so the exemption policy is testable without
+/// a `LateContext` (FastLED/fbuild#2539).
+fn is_exempt(normalized: &str) -> bool {
+    // Blanket-allow integration tests and benchmarks. The lint is about
+    // production code shipping in `fbuild.exe` / `fbuild-daemon.exe`.
     if normalized.contains("/tests/") || normalized.contains("/benches/") {
         return true;
     }
@@ -161,4 +167,44 @@ fn def_path_equals(
         .iter()
         .zip(expected.iter())
         .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_banned_call_path_is_exact_and_the_in_variants_are_absent() {
+        let expected: Vec<&[&str]> = vec![
+            &["std", "env", "temp_dir"],
+            &["tempfile", "tempdir"],
+            &["tempfile", "dir", "TempDir", "new"],
+            &["tempfile", "TempDir", "new"],
+            &["tempfile", "file", "NamedTempFile", "new"],
+            &["tempfile", "NamedTempFile", "new"],
+        ];
+        for banned in expected {
+            assert!(
+                BANNED_FN_PATHS.contains(&banned),
+                "{banned:?} is not banned"
+            );
+        }
+        // The `_in(...)` variants take an explicit base directory and are the
+        // recommended replacement, so they must never be banned.
+        assert!(
+            !BANNED_FN_PATHS
+                .iter()
+                .any(|path| path.last().is_some_and(|segment| segment.ends_with("_in")))
+        );
+    }
+
+    #[test]
+    fn integration_tests_and_benchmarks_are_exempt_but_production_sources_are_policed() {
+        assert!(is_exempt("crates/fbuild-cli/tests/it/build.rs"));
+        assert!(is_exempt("bench/fastled-examples/benches/cold.rs"));
+        // Legacy `allowlist.txt` entry (diagnostic dump of the OS temp dir).
+        assert!(is_exempt("crates/fbuild-core/src/emulator.rs"));
+        assert!(!is_exempt("crates/fbuild-core/src/path.rs"));
+        assert!(!is_exempt("crates/fbuild-daemon/src/context.rs"));
+    }
 }

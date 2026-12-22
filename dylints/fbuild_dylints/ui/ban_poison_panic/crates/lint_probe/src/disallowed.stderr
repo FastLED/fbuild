@@ -1,0 +1,10 @@
+error: `.unwrap()`/`.expect()` on a `LockResult` cascades the original lock-holder panic across every other lock holder. Either switch to `tokio::sync::Mutex` / `RwLock` (no poison concept, integrates with the reactor) or handle the poison with `.unwrap_or_else(|e| e.into_inner())`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:8:18
+   |
+LL |     let _guard = mutex.lock().unwrap();
+   |                  ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_poison_panic)]` on by default
+
+error: aborting due to 1 previous error
+
