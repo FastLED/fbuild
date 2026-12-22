@@ -16,8 +16,20 @@
 //! exports it on every self-hosted slot. The flag follows the canonical truth
 //! table in `fbuild_core::env_flag`, so `=0`/`=off` keep the default and a
 //! typo never disables the sweeps by accident.
+//!
+//! Independently of the flag, the periodic pass never runs while the daemon
+//! has an operation in flight (`deferred_while_operation_in_progress`).
+//! `run_gc` skips *pinned* rows, but a toolchain or framework install holds no
+//! `Lease` for the life of the build that validated it: recency is the only
+//! thing protecting it, and a budget pass that reaches it deletes the tree
+//! between `validate_install` and the compiler's first use (FastLED/fbuild#1341
+//! lost a warm toolchain to exactly this, and #2556 saw the failure land as
+//! `as: unrecognized option '--longcalls'` once the toolchain's own assembler
+//! was gone). Deferring one interval costs nothing -- the pass is a budget
+//! sweep, not a deadline.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fbuild_core::env_flag;
 use tokio::sync::Mutex;
@@ -50,6 +62,15 @@ pub fn plan_from_env() -> CacheMaintenance {
     plan(std::env::var(DISABLE_BACKGROUND_GC_ENV).ok().as_deref())
 }
 
+/// Is a build or deploy running right now?
+///
+/// `DaemonContext::operation_in_progress` is the same flag that vetoes
+/// self-eviction and non-forced shutdown, so a busy daemon defers the budget
+/// pass on every signal an operation already raises.
+pub fn deferred_while_operation_in_progress(operation_in_progress: &AtomicBool) -> bool {
+    operation_in_progress.load(Ordering::Acquire)
+}
+
 /// Spawn the startup reconciliation sweep, or say that it was disabled.
 pub fn spawn_startup_reconciliation(maintenance: CacheMaintenance) -> Option<JoinHandle<()>> {
     if !maintenance.startup_reconcile {
@@ -79,9 +100,13 @@ pub fn spawn_startup_reconciliation(maintenance: CacheMaintenance) -> Option<Joi
 }
 
 /// Spawn the 5-minute GC loop, or say that it was disabled.
+///
+/// The loop reads `operation_in_progress` on every tick and skips the pass
+/// while a client is building or deploying (see the module docs).
 pub fn spawn_periodic_gc(
     maintenance: CacheMaintenance,
     gc_mutex: Arc<Mutex<()>>,
+    operation_in_progress: Arc<AtomicBool>,
 ) -> Option<JoinHandle<()>> {
     if !maintenance.periodic_gc {
         tracing::info!(
@@ -96,41 +121,61 @@ pub fn spawn_periodic_gc(
 
         let gc_interval = std::time::Duration::from_secs(300);
         loop {
-            {
-                // Serialize with manual /api/cache/gc endpoint.
-                // Scope the guard so it's dropped before the sleep.
-                let _guard = gc_mutex.lock().await;
-                // FastLED/fbuild#808 (HIGH): `run_gc` does sync filesystem
-                // I/O over the cache tree. Match the `/api/cache/gc` handler
-                // and push the work onto `spawn_blocking` so a slow disk does
-                // not peg a tokio worker.
-                let join = tokio::task::spawn_blocking(|| {
-                    let dc = fbuild_packages::DiskCache::open()?;
-                    dc.run_gc()
-                });
-                match join.await {
-                    Ok(Ok(report)) => {
-                        if report.total_bytes_freed() > 0 {
-                            tracing::info!(
-                                "background GC: freed {} installed ({} entries) + {} archives ({} entries)",
-                                format_bytes_compact(report.installed_bytes_freed),
-                                report.installed_evicted,
-                                format_bytes_compact(report.archive_bytes_freed),
-                                report.archives_evicted,
-                            );
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!("background GC failed: {}", e);
-                    }
-                    Err(e) => {
-                        tracing::warn!("background GC task panicked: {}", e);
-                    }
-                }
+            if !maybe_run_gc(&gc_mutex, &operation_in_progress).await {
+                // The #2556 report signature: a build whose toolchain lost its
+                // own assembler. Name the deferral so a build log cannot be
+                // mistaken for an idle-tree sweep.
+                tracing::info!(
+                    "background GC deferred: an operation is in progress; retrying in {}s",
+                    gc_interval.as_secs()
+                );
             }
             tokio::time::sleep(gc_interval).await;
         }
     }))
+}
+
+/// Run one periodic tick: sweep the cache, unless a build or deploy is running.
+///
+/// Returns `false` when the pass was deferred, `true` when it swept. The
+/// deferred path returns before the cache is opened, so a caller (or a test)
+/// can prove the deferral without touching a real cache root -- and a live
+/// build is guaranteed to see no eviction at all.
+pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &AtomicBool) -> bool {
+    // Serialize with manual /api/cache/gc endpoint.
+    // Scope the guard so it's dropped before the caller's sleep.
+    let _guard = gc_mutex.lock().await;
+    if deferred_while_operation_in_progress(operation_in_progress) {
+        return false;
+    }
+    // FastLED/fbuild#808 (HIGH): `sweep_and_log` does sync filesystem I/O over
+    // the cache tree. Match the `/api/cache/gc` handler and push the work onto
+    // `spawn_blocking` so a slow disk does not peg a tokio worker.
+    match tokio::task::spawn_blocking(sweep_and_log).await {
+        Ok(()) => {}
+        Err(e) => tracing::warn!("background GC task panicked: {}", e),
+    }
+    true
+}
+
+/// One budget pass over the cache root, and the log line that describes it.
+fn sweep_and_log() {
+    let report = match fbuild_packages::DiskCache::open().and_then(|dc| dc.run_gc()) {
+        Ok(report) => report,
+        Err(e) => {
+            tracing::warn!("background GC failed: {}", e);
+            return;
+        }
+    };
+    if report.total_bytes_freed() > 0 {
+        tracing::info!(
+            "background GC: freed {} installed ({} entries) + {} archives ({} entries)",
+            format_bytes_compact(report.installed_bytes_freed),
+            report.installed_evicted,
+            format_bytes_compact(report.archive_bytes_freed),
+            report.archives_evicted,
+        );
+    }
 }
 
 /// Compact byte formatter for log messages.

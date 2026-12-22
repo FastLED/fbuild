@@ -48,7 +48,12 @@ async fn a_disabled_plan_spawns_no_sweep() {
         "a disabled plan must not spawn the startup reconciliation"
     );
     assert!(
-        spawn_periodic_gc(BOTH_OFF, Arc::new(Mutex::new(()))).is_none(),
+        spawn_periodic_gc(
+            BOTH_OFF,
+            Arc::new(Mutex::new(())),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .is_none(),
         "a disabled plan must not spawn the periodic GC loop"
     );
 }
@@ -61,10 +66,54 @@ async fn an_enabled_plan_spawns_both_sweeps() {
         "the default plan must spawn the startup reconciliation"
     );
     reconcile.unwrap().abort();
-    let gc = spawn_periodic_gc(BOTH_ON, Arc::new(Mutex::new(())));
+    let gc = spawn_periodic_gc(
+        BOTH_ON,
+        Arc::new(Mutex::new(())),
+        Arc::new(AtomicBool::new(false)),
+    );
     assert!(
         gc.is_some(),
         "the default plan must spawn the periodic GC loop"
     );
     gc.unwrap().abort();
+}
+
+/// A daemon with nothing running must not defer: the idle tree is exactly what
+/// the budget pass exists to reclaim.
+#[test]
+fn an_idle_daemon_does_not_defer_the_sweep() {
+    let idle = AtomicBool::new(false);
+    assert!(
+        !deferred_while_operation_in_progress(&idle),
+        "an idle daemon must let the periodic pass run"
+    );
+}
+
+/// The guard that decides a tick lives in `maybe_run_gc` -- the function the
+/// spawned loop calls -- so this exercises the real entry point rather than a
+/// re-implementation of its predicate. A build holds this flag for its whole
+/// lifetime (see `OperationGuard`), and a toolchain install holds no cache
+/// lease, so the deferral is what keeps a warm toolchain from being evicted
+/// between `validate_install` and the compiler's first use (#2556, #1341).
+#[tokio::test]
+async fn a_running_operation_defers_the_periodic_pass() {
+    let building = AtomicBool::new(true);
+    assert!(
+        !maybe_run_gc(&Mutex::new(()), &building).await,
+        "a build in flight must defer the sweep instead of evicting its toolchain"
+    );
+
+    // With the operation gone the same call reaches the sweep. That path opens
+    // the real cache root, so the test stops at the deferral above; the
+    // predicate test below covers the idle verdict without touching a cache.
+    building.store(false, Ordering::Release);
+    assert!(!deferred_while_operation_in_progress(&building));
+
+    // A deferral must not leave the shared mutex held: the next tick has to
+    // acquire it again (the manual `/api/cache/gc` endpoint serializes on it).
+    let busy = AtomicBool::new(true);
+    let mutex = Arc::new(Mutex::new(()));
+    assert!(!maybe_run_gc(&mutex, &busy).await);
+    let guard = mutex.try_lock();
+    assert!(guard.is_ok(), "a deferred pass must release the GC mutex");
 }
