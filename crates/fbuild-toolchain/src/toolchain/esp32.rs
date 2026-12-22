@@ -15,6 +15,98 @@ use crate::{CacheSubdir, PackageBase, PackageInfo, Toolchain};
 /// ESP32 toolchain version (matches pioarduino).
 const ESP32_TOOLCHAIN_VERSION: &str = "14.2.0_20241119";
 
+/// Tools the compiler driver needs beside it.
+///
+/// `as` is load-bearing, not book-keeping: the nested Xtensa/RISC-V driver
+/// resolves `as` from its own install tree, and when that copy is missing it
+/// silently falls back to whatever `as` sits on `PATH` — the HOST assembler,
+/// which rejects the target flag set part-way into a build
+/// (`as: unrecognized option '--longcalls'`, FastLED/fbuild#2556).
+const REQUIRED_TOOLS: [&str; 6] = ["gcc", "g++", "as", "ar", "objcopy", "size"];
+
+/// Ask `<prefix>gcc` which assembler it will actually run, and refuse an answer
+/// that leaves the toolchain tree.
+///
+/// A chip-slice install that shipped without its own `as` used to pass the
+/// file-only check and then fail mid-build on the host assembler, so install
+/// acceptance (and every cache hit) now proves the resolution instead of
+/// assuming it (FastLED/fbuild#2556).
+fn probe_assembler(root: &Path, prefix: &str) -> fbuild_core::Result<NormalizedPath> {
+    let gcc = tool_binary(&root.join("bin"), &format!("{}gcc", prefix));
+    let gcc_arg = gcc.display().to_string();
+    let args: [&str; 2] = [&gcc_arg, "-print-prog-name=as"];
+    // A spawn failure is the same verdict as a non-zero exit: the install
+    // cannot name its assembler, so report it in those terms (a truncated or
+    // non-executable gcc is exactly what a partial extract looks like).
+    let output = fbuild_core::subprocess::run_command_blocking(
+        &args,
+        None,
+        None,
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|error| {
+        fbuild_core::FbuildError::PackageError(format!(
+            "ESP32 toolchain compiler {} could not report its assembler (-print-prog-name=as): {}",
+            gcc.display(),
+            error
+        ))
+    })?;
+    if !output.success() {
+        return Err(fbuild_core::FbuildError::PackageError(format!(
+            "ESP32 toolchain compiler {} could not report its assembler (-print-prog-name=as): {}",
+            gcc.display(),
+            output.stderr.trim()
+        )));
+    }
+    classify_assembler(&output.stdout, root)
+}
+
+/// Classify a compiler's `-print-prog-name=as` answer against `root`.
+///
+/// Only an absolute path that resolves inside the toolchain tree is accepted.
+/// A bare `as` is a `PATH` lookup — the host assembler — and an absolute path
+/// outside the tree is the same failure with a longer spelling. The failure
+/// message carries the resolution and the root so a broken cache can be
+/// identified from the build log alone.
+fn classify_assembler(reported: &str, root: &Path) -> fbuild_core::Result<NormalizedPath> {
+    let reported = reported.lines().next().unwrap_or("").trim();
+    if reported.is_empty() {
+        return Err(fbuild_core::FbuildError::PackageError(format!(
+            "ESP32 toolchain at {} reported no assembler (-print-prog-name=as was empty)",
+            root.display()
+        )));
+    }
+
+    // Compare on the platform comparison key: it folds case on Windows and
+    // macOS and normalizes separators, so the driver's own spelling of its
+    // install path matches the caller's.
+    // `normalize_for_key` renders separators as `/` on every platform, so the
+    // component boundary is a literal `/` here (never `MAIN_SEPARATOR`).
+    let root_key = fbuild_core::path::normalize_for_key(root);
+    let reported_path = Path::new(reported);
+    let reported_key = fbuild_core::path::normalize_for_key(reported_path);
+    let inside = reported_path.is_absolute()
+        && (reported_key == root_key || reported_key.starts_with(&format!("{}/", root_key)));
+    if !inside {
+        return Err(fbuild_core::FbuildError::PackageError(format!(
+            "ESP32 toolchain at {} resolves its assembler to `{}`, which is outside the toolchain: that is the host assembler, and it rejects the target flag set (`as: unrecognized option '--longcalls'`). Remove {} to reinstall (FastLED/fbuild#2556).",
+            root.display(),
+            reported,
+            root.display()
+        )));
+    }
+
+    let assembler = NormalizedPath::new(fbuild_core::path::normalize(reported_path));
+    if !assembler.as_path().is_file() {
+        return Err(fbuild_core::FbuildError::PackageError(format!(
+            "ESP32 toolchain assembler reported by {} does not exist: {}",
+            root.join("bin").display(),
+            assembler.as_path().display()
+        )));
+    }
+    Ok(assembler)
+}
+
 /// ESP32 toolchain manager.
 ///
 /// Handles both RISC-V and Xtensa toolchains based on MCU architecture.
@@ -191,8 +283,7 @@ impl Esp32Toolchain {
             )));
         }
 
-        let required_tools = ["gcc", "g++", "ar", "objcopy", "size"];
-        for tool in &required_tools {
+        for tool in REQUIRED_TOOLS {
             let tool_path = tool_binary(&bin_dir, &format!("{}{}", prefix, tool));
             if !tool_path.exists() {
                 return Err(fbuild_core::FbuildError::PackageError(format!(
@@ -204,6 +295,11 @@ impl Esp32Toolchain {
             }
         }
 
+        // `as` being present is not enough: the compiler driver decides which
+        // assembler it runs, and a driver that answers outside the tree is
+        // running the host assembler (FastLED/fbuild#2556).
+        probe_assembler(&root, prefix)?;
+
         Ok(())
     }
 }
@@ -212,7 +308,14 @@ impl Esp32Toolchain {
 impl crate::Package for Esp32Toolchain {
     async fn ensure_installed(&self) -> fbuild_core::Result<PathBuf> {
         if self.is_installed() {
-            return Ok(self.resolved_dir());
+            let root = self.resolved_dir();
+            // `staged_install` hands back a complete cache hit without ever
+            // re-running `validate_install`, so the assembler probe has to run
+            // on this path too — otherwise a toolchain whose `as` disappeared
+            // (or a slice that shipped without one) keeps building until the
+            // host assembler rejects a target flag mid-build (FastLED/fbuild#2556).
+            probe_assembler(&root, &self.prefix)?;
+            return Ok(root);
         }
 
         let prefix = self.prefix.clone();
@@ -633,6 +736,141 @@ mod tests {
                 "https://github.com/espressif/crosstool-NG/releases/download/esp-{version}/xtensa-esp-elf-{version}-{suffix}"
             ),
             "legacy URL must be <arch>-<version>-<asset> with dashes, not <arch>-<version>.<pio-host-key>"
+        );
+    }
+    /// The driver's `-print-prog-name=as` answer is the verdict: only a path
+    /// inside the tree is usable. A bare `as` is a `PATH` lookup (the host
+    /// assembler) and an outside path is the same failure spelled longer
+    /// (FastLED/fbuild#2556).
+    #[test]
+    fn classify_assembler_accepts_only_a_path_inside_the_toolchain() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("xtensa-esp-elf");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let assembler = bin.join("as");
+        std::fs::write(&assembler, b"").unwrap();
+
+        // The real driver prints its exec prefix with `..` segments, not the
+        // tidy path: acceptance must normalize before comparing.
+        let nested = format!("{}/bin/../bin/as", root.display());
+        let accepted = classify_assembler(&nested, &root).expect("nested in-tree spelling");
+        assert_eq!(accepted.as_path(), assembler.as_path());
+
+        let host_lookup = classify_assembler("as", &root).unwrap_err();
+        assert!(
+            host_lookup.to_string().contains("outside the toolchain"),
+            "{host_lookup}"
+        );
+
+        let outside = tmp.path().join("as");
+        std::fs::write(&outside, b"").unwrap();
+        let outside_err = classify_assembler(&outside.display().to_string(), &root).unwrap_err();
+        assert!(
+            outside_err.to_string().contains("outside the toolchain"),
+            "{outside_err}"
+        );
+
+        let empty = classify_assembler("\n", &root).unwrap_err();
+        assert!(empty.to_string().contains("no assembler"), "{empty}");
+    }
+
+    /// `validate_install` must refuse an install that shipped without its own
+    /// `<prefix>as`, the shape a chip slice takes when its assembler is
+    /// missing — the file check alone used to pass and the build then ran the
+    /// host assembler (FastLED/fbuild#2556).
+    #[test]
+    fn validate_install_requires_the_assembler() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["gcc", "g++", "ar", "objcopy", "size"] {
+            let name =
+                fbuild_core::platform::executable::native_name(&format!("xtensa-esp-elf-{tool}"));
+            std::fs::write(bin.join(&name), b"").unwrap();
+        }
+
+        let missing = Esp32Toolchain::validate_install(tmp.path(), "xtensa-esp-elf-").unwrap_err();
+        assert!(
+            missing.to_string().contains("xtensa-esp-elf-as"),
+            "the assembler must be a required tool: {missing}"
+        );
+
+        // With the file in place the verdict moves to the resolution probe,
+        // which is what proves the check is wired into install acceptance.
+        let as_name = fbuild_core::platform::executable::native_name("xtensa-esp-elf-as");
+        std::fs::write(bin.join(&as_name), b"").unwrap();
+        let unresolved =
+            Esp32Toolchain::validate_install(tmp.path(), "xtensa-esp-elf-").unwrap_err();
+        assert!(
+            unresolved
+                .to_string()
+                .contains("could not report its assembler"),
+            "install acceptance must ask the compiler for its assembler: {unresolved}"
+        );
+    }
+
+    /// A complete cache hit is never re-validated by `staged_install`, so
+    /// `ensure_installed` must probe it — otherwise a cached toolchain keeps
+    /// building until the host assembler rejects a target flag mid-build
+    /// (FastLED/fbuild#2556).
+    #[tokio::test]
+    async fn cached_install_is_probed_for_its_assembler() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = tmp.path().join("cache");
+        let tc = Esp32Toolchain::with_cache_root(tmp.path(), &cache, false, "xtensa-esp-elf-");
+        let install = tc.base.install_path();
+        let bin = install.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let gcc = fbuild_core::platform::executable::native_name("xtensa-esp-elf-gcc");
+        std::fs::write(bin.join(&gcc), b"").unwrap();
+        std::fs::write(
+            crate::disk_cache::paths::install_complete_sentinel(&install),
+            b"",
+        )
+        .unwrap();
+        assert!(tc.is_installed(), "a complete cache hit must be installed");
+
+        let err = tc.ensure_installed().await.unwrap_err();
+        assert!(
+            err.to_string().contains("assembler"),
+            "a cache hit must be probed for its assembler: {err}"
+        );
+    }
+
+    /// Run against a real install, e.g.
+    /// `FBUILD_TEST_ESP32_TOOLCHAIN_ROOT=~/.fbuild/prod/cache/toolchains/.../xtensa-esp-elf`
+    ///
+    /// The acceptance criterion for FastLED/fbuild#2556 is that a genuine
+    /// toolchain resolves an assembler INSIDE its tree and that this assembler
+    /// is the crosstool-NG build (the host `as` is a plain GNU Binutils).
+    #[test]
+    #[ignore = "#2556: requires a real installed ESP32 toolchain (FBUILD_TEST_ESP32_TOOLCHAIN_ROOT)"]
+    fn real_toolchain_resolves_its_own_assembler() {
+        let root = std::env::var("FBUILD_TEST_ESP32_TOOLCHAIN_ROOT")
+            .expect("set FBUILD_TEST_ESP32_TOOLCHAIN_ROOT to an installed toolchain root");
+        let prefix = std::env::var("FBUILD_TEST_ESP32_TOOLCHAIN_PREFIX")
+            .unwrap_or_else(|_| "xtensa-esp32s3-elf-".to_string());
+        let resolved = probe_assembler(Path::new(&root), &prefix).expect("in-tree assembler");
+        assert!(resolved.as_path().is_file(), "{resolved:?}");
+        assert!(
+            resolved.display_slash().contains("/bin/"),
+            "the driver must name a file in the toolchain: {resolved:?}"
+        );
+        let version = fbuild_core::subprocess::run_command_blocking(
+            &[
+                resolved.as_path().display().to_string().as_str(),
+                "--version",
+            ],
+            None,
+            None,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .expect("the resolved assembler must run");
+        assert!(
+            version.stdout.contains("crosstool-NG"),
+            "resolved the host assembler instead of the target one: {}",
+            version.stdout
         );
     }
 }
