@@ -11,12 +11,17 @@ the chip slice when the entry carries one
 server side of that contract for ONE host package of ONE version:
 
     uv run --script ci/publish_toolchain_slices.py \
-        --metadata ~/.fbuild/prod/cache/toolchains/toolchain-xtensa-esp-elf/metadata/tools.json \
+        --metadata ~/.fbuild/prod/cache/toolchains/toolchain-xtensa-esp-elf/metadata/<manifest-key>/tools.json \
         --toolchain toolchain-xtensa-esp-elf --host linux-amd64 --chips esp32s3 \
         --tree ~/.fbuild/prod/cache/toolchains/toolchain-xtensa-esp-elf/<hash>/xtensa-esp-elf-<v>-x86_64-linux-gnu/xtensa-esp-elf \
         --shard site/mirror/shards/esp-toolchain.json \
         --index site/mirror/manifest.json \
         --credentials ~/.config/do-spaces/credentials.json
+
+`<manifest-key>` is the short hex directory `fbuild` derives from the
+platform's metadata URL, one per manifest (FastLED/fbuild#2554), so a cache
+warmed by several platform releases holds several of them - pick the manifest
+whose toolchain you are publishing.
 
 Why one invocation per host: a slice holds that host's compilers, so a
 linux-amd64 slice is not a linux-arm64 install. The vendor metadata names every
