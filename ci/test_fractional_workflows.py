@@ -3,6 +3,7 @@
 import fnmatch
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -1275,7 +1276,22 @@ class FractionalWorkflowTests(unittest.TestCase):
             for board in sot["boards"]
             if sot["families"][board["family"]].get("toolchain_cache")
         }
-        self.assertEqual({"build-mgm240.yml"}, set(pinned))
+        # The opt-in tracks the PlatformIO platform, not the family label: a
+        # Silicon Labs EFM32 board cold-downloads the ~480 MB silabs-core
+        # archive whatever family it is filed under. `build-thingplusmatter.yml`
+        # was filed under `sam`, so its 2026-12-22 release job spent the whole
+        # 30 minute budget on that download and was cancelled by its own
+        # timeout while extracting (FastLED/fbuild#2551).
+        expected = set()
+        for board in sot["boards"]:
+            ini = root / board["test_dir"] / "platformio.ini"
+            platform = re.search(
+                r"^platform\s*=\s*(\S+)", ini.read_text(encoding="utf-8"), re.M
+            )
+            if platform and "siliconlabsefm32" in platform.group(1):
+                expected.add(board["workflow"])
+        self.assertTrue(expected, "no board is detected as Silicon Labs EFM32")
+        self.assertEqual(expected, set(pinned))
         for workflow, files in pinned.items():
             with self.subTest(workflow=workflow):
                 passed = self.load(workflow)["jobs"]["build"]["with"]

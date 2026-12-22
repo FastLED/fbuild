@@ -690,7 +690,7 @@
       "test_dir": "tests/platform/sparkfun_thingplusmatter",
       "env_name": "thingplusmatter",
       "firmware_ext": "bin",
-      "family": "sam",
+      "family": "silabs",
       "core": true
     },
     {
