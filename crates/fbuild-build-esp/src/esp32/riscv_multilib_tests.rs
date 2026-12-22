@@ -144,27 +144,48 @@ fn an_exact_march_gains_the_mabi_it_was_missing() {
 
 /// Wiring check through the real entry point: with an installed 15.x toolchain,
 /// the plain C6 march must come back as a pair that names a real multilib.
+///
+/// The correction only exists for the 15.x layout, where the plain C6 march
+/// falls back to the F/D default multilib. Any other cached release already
+/// names a soft-float multilib for it and must be left untouched, so this
+/// guard looks for the candidate that NEEDS the correction instead of taking
+/// whichever toolchain directory `read_dir` returned first: a multi-release
+/// cache redded `linux / Check` in a merge group on `corrected == plain` while
+/// the same sha was green on its pull-request run (2026-12-22, `196dd9dc`).
 #[test]
 fn ensure_chip_multilib_fixes_the_real_toolchain() {
-    let Some(gcc) = cached_riscv_gcc() else {
+    let toolchains = cached_riscv_gccs();
+    if toolchains.is_empty() {
         eprintln!("skipped: no riscv32-esp-elf toolchain in the fbuild cache");
         return;
-    };
+    }
     let plain = flags(&[
         "-nostartfiles",
         "-fno-rtti",
         "-march=rv32imac_zicsr_zifencei",
     ]);
-    let corrected = ensure_chip_multilib(&gcc, plain.clone());
-    let resolved = multi_directory(&gcc, &corrected);
-    assert!(
-        resolved.contains('/'),
-        "expected a real multilib, got {resolved:?} from flags {corrected:?}"
-    );
-    assert_ne!(
-        corrected, plain,
-        "the 15.x toolchain must be corrected (plain march has no multilib)"
-    );
+    let mut corrected_count = 0;
+    for gcc in toolchains {
+        let corrected = ensure_chip_multilib(&gcc, plain.clone());
+        // A release whose plain march already resolves to a subdirectory needs
+        // no rewriting, and rewriting it would be the bug this test guards.
+        if corrected == plain {
+            assert!(
+                multi_directory(&gcc, &plain).contains('/'),
+                "the plain march resolved to the default multilib and was not corrected"
+            );
+            continue;
+        }
+        corrected_count += 1;
+        let resolved = multi_directory(&gcc, &corrected);
+        assert!(
+            resolved.contains('/'),
+            "expected a real multilib, got {resolved:?} from flags {corrected:?}"
+        );
+    }
+    if corrected_count == 0 {
+        eprintln!("skipped: no cached riscv32-esp-elf toolchain needs the multilib correction");
+    }
 }
 
 fn multi_directory(gcc: &NormalizedPath, flags: &[String]) -> String {

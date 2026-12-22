@@ -234,18 +234,37 @@ pub fn ensure_chip_multilib(gcc_path: &NormalizedPath, flags: Vec<String>) -> Ve
 /// so a test exercises whatever toolchain the build itself would pick.
 #[cfg(test)]
 pub fn cached_riscv_gcc() -> Option<NormalizedPath> {
+    cached_riscv_gccs().into_iter().next()
+}
+
+/// Every cached `riscv32-esp-elf-gcc` on this host, in directory order.
+///
+/// A cache can hold more than one release, and `read_dir` order is not a
+/// version order, so a guard about one release's layout must pick its candidate
+/// by PROPERTY (does the plain march need correcting?) rather than take the
+/// first directory. `cached_riscv_gcc` keeps the single-toolchain shape for the
+/// guards that only need "some toolchain".
+#[cfg(test)]
+pub fn cached_riscv_gccs() -> Vec<NormalizedPath> {
     let root = fbuild_paths::get_cache_root().join("toolchains/toolchain-riscv32-esp");
-    for entry in std::fs::read_dir(root).ok()?.flatten() {
-        for version in std::fs::read_dir(entry.path()).ok()?.flatten() {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Ok(versions) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for version in versions.flatten() {
             let gcc = version
                 .path()
                 .join("riscv32-esp-elf/bin/riscv32-esp-elf-gcc");
             if gcc.is_file() {
-                return Some(NormalizedPath::new(gcc));
+                found.push(NormalizedPath::new(gcc));
             }
         }
     }
-    None
+    found
 }
 
 /// `Tag_RISCV_arch` from an ELF's `.riscv.attributes` section.
