@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 
 use fbuild_core::path::NormalizedPath;
 use fbuild_library_select::cache::{CacheKeyInputs, FileKvStore, resolve_cached};
-use fbuild_library_select::resolve as resolve_library_selection;
+use fbuild_library_select::{declared_dep_name, resolve as resolve_library_selection};
 use fbuild_packages::library::FrameworkLibrary;
 use walkdir::{DirEntry, WalkDir};
 
@@ -735,6 +735,18 @@ impl BundledLibraries {
     }
 }
 
+/// Whether a framework library is named by the environment's `lib_ignore`.
+///
+/// Matching is ASCII-case-insensitive on the library's manifest name, the same
+/// comparison `parse_lib_specs` applies to `lib_deps` entries. Entries naming
+/// something that is not a framework library (an external `lib_deps`
+/// dependency) simply never match here; the installer path already drops them.
+fn is_ignored_name(name: &str, ignore: &[String]) -> bool {
+    ignore
+        .iter()
+        .any(|entry| entry.trim().eq_ignore_ascii_case(name))
+}
+
 /// Resolve which bundled framework libraries `project_dir` reaches.
 ///
 /// `libraries` comes from the framework package's `get_framework_libraries`;
@@ -743,6 +755,15 @@ impl BundledLibraries {
 /// compiler will. Only reached libraries contribute include dirs and sources,
 /// so an unreached one (`HID`, `Arduino_FreeRTOS`, ...) can never shadow a core
 /// header.
+///
+/// `ignore` is the environment's `lib_ignore` list. PlatformIO semantics make
+/// it outrank reachability: a library named there is never on the include path
+/// and its sources are never compiled, even when the finder would reach one of
+/// its headers (FastLED/fbuild#2548 — an ATmega8A build compiled MiniCore's
+/// bundled `SoftwareSerial.cpp` and died on the missing `PCICR`/`PCMSK*`
+/// registers although the project set `lib_ignore = SoftwareSerial`). A
+/// `lib_deps` declaration of an ignored library is dropped for the same
+/// reason, so the `lib_deps` escape hatch cannot resurrect it.
 pub fn select_bundled_libraries(
     libraries: &[FrameworkLibrary],
     project_dir: &Path,
@@ -750,20 +771,34 @@ pub fn select_bundled_libraries(
     defines: &HashMap<String, String>,
     declared: &[String],
     compiler_include_dirs: &[NormalizedPath],
+    ignore: &[String],
 ) -> fbuild_core::Result<BundledLibraries> {
+    let libraries: Vec<FrameworkLibrary> = libraries
+        .iter()
+        .filter(|library| !is_ignored_name(&library.name, ignore))
+        .cloned()
+        .collect();
     if libraries.is_empty() {
         return Ok(BundledLibraries::default());
     }
+    let declared: Vec<String> = declared
+        .iter()
+        .filter(|entry| match declared_dep_name(entry) {
+            Some(name) => !is_ignored_name(&name, ignore),
+            None => true,
+        })
+        .cloned()
+        .collect();
     let search_path = compiler_include_dirs
         .iter()
         .map(|dir| dir.as_path().to_path_buf())
         .collect::<Vec<_>>();
     let selection = resolve_framework_library_selection_active_declared_with_extra(
-        libraries,
+        &libraries,
         project_dir,
         src_dir,
         defines,
-        declared,
+        &declared,
         &[],
         &search_path,
     )?;
