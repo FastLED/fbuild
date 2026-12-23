@@ -1065,9 +1065,27 @@ class FractionalWorkflowTests(unittest.TestCase):
         quick = render_workflows.QUICK_RUNS_ON
         self.assertIn("FORGE_QUICK_LABELS", quick)
         self.assertIn("ubuntu-latest", quick)
-        for job_id in ("ci-summary", "queue-cache-janitor"):
+        for job_id in ("ci-summary", "queue-cache-janitor", "selected-coverage"):
             with self.subTest(job=job_id):
                 self.assertEqual(quick, minimal["jobs"][job_id]["runs-on"])
+        # The `needs:`-only coverage aggregators carry no checkout and no
+        # `uses:` step at all -- they are a single shell test over the upstream
+        # job results -- so they belong on the same tier instead of paying a
+        # hosted runner spin-up on every push:main and merge_group run.
+        for name, job_id in (
+            ("ci-full.yml", "coverage"),
+            ("ci-test.yml", "coverage"),
+            ("ci-minimal.yml", "selected-coverage"),
+        ):
+            job = self.load(name)["jobs"][job_id]
+            with self.subTest(workflow=name, job=job_id):
+                self.assertEqual(quick, job["runs-on"])
+                self.assertEqual(
+                    [step for step in job["steps"] if step.get("uses")],
+                    [],
+                    f"{name}:{job_id} is a needs-only aggregator; it must not "
+                    "check out or run an action",
+                )
         text = (render_workflows.WORKFLOWS_DIR / "ci-minimal.yml").read_text()
         self.assertNotIn("FORGE_POOL_LEASE_CLASS", text)
         self.assertNotIn("FORGE_POOL_LABELS", text)

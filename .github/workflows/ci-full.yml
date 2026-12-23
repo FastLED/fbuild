@@ -1027,7 +1027,7 @@ jobs:
     name: Full coverage
     if: always()
     needs: [verify, boards, linux, windows, macos, dylint, acceptance, bench, qemu, validate_boards, crate_gate]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     outputs:
       complete: ${{ steps.complete.outputs.complete }}
     steps:

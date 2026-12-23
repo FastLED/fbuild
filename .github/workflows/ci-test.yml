@@ -133,7 +133,7 @@ jobs:
     name: ci-test coverage
     if: always()
     needs: [verify, boards, linux]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     outputs:
       complete: ${{ steps.complete.outputs.complete }}
     steps:

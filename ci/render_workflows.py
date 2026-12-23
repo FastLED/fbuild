@@ -357,13 +357,22 @@ FBUILD_BIN_ARTIFACT = "fbuild-bin-linux-debug"
 # push:main. They ask the forge-quick tier when the repository defines it and
 # fall back to hosted `ubuntu-latest`, which is what they already used.
 #
-# Only a job whose checkout is ALREADY sparse may use this. A forge-quick runner
-# enforces a 256 MiB per-job memory budget and its Runner.Worker +
-# Runner.Listener baseline already costs ~200 MiB, so a plain
-# `actions/checkout` of this tree peaks 224 MiB and the job is killed ("job
-# peaked at 224 MiB, budget 256 MiB; killed before the OOM killer", run
-# 2026-12-19T00:22Z). Gates that genuinely need the tree (verify, board_plan,
-# ci-workflow-drift) stay hosted until their checkout shrinks (AC1(c)).
+# Only a job whose checkout is ALREADY sparse -- or which checks out nothing at
+# all -- may use this. A forge-quick runner enforces a 256 MiB per-job memory
+# budget and its Runner.Worker + Runner.Listener baseline already costs ~200
+# MiB, so a plain `actions/checkout` of this tree peaks 224 MiB and the job is
+# killed ("job peaked at 224 MiB, budget 256 MiB; killed before the OOM
+# killer", run 2026-12-19T00:22Z). Gates that genuinely need the tree (verify,
+# board_plan, ci-workflow-drift) stay hosted until their checkout shrinks
+# (AC1(c)).
+#
+# The `needs:`-only coverage aggregators (`ci-full.yml:coverage`,
+# `ci-test.yml:coverage`, `ci-minimal.yml:selected-coverage`) are the cheapest
+# members of this tier: they have NO checkout and NO `uses:` step at all -- one
+# shell test over the upstream job results -- so they materialize zero bytes
+# inside the budget. They were left hosted as "rendered aggregator, seconds
+# long", which still paid a hosted runner spin-up on every push:main and every
+# merge_group run (FastLED/fbuild#2413 AC1(b)).
 QUICK_RUNS_ON = (
     "${{ vars.FORGE_QUICK_LABELS != '' "
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
@@ -1146,7 +1155,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
                 if full
                 else "    needs: [verify, boards, linux]\n"
             )
-            + "    runs-on: ubuntu-latest\n"
+            + f"    runs-on: {QUICK_RUNS_ON}\n"
             + "    outputs:\n"
             + "      complete: ${{ steps.complete.outputs.complete }}\n"
             + "    steps:\n"
@@ -1203,7 +1212,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "    name: CI selected coverage\n"
             "    if: always()\n"
             "    needs: [board_plan, linux, test, full, pr_boards]\n"
-            "    runs-on: ubuntu-latest\n"
+            f"    runs-on: {QUICK_RUNS_ON}\n"
             "    steps:\n"
             "      - env:\n"
             "          LINUX: ${{ needs.linux.result }}\n"
