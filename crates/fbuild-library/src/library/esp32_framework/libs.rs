@@ -4,17 +4,18 @@ use std::path::{Path, PathBuf};
 
 use super::Esp32Framework;
 use super::fs_utils::copy_dir_recursive;
+use super::sdk_merge::{merge_sdk_archive_entries, publish_stamp_if, withdraw_stamp};
 use fbuild_packages_fetch::PrebuiltLibsPolicy;
 use fbuild_packages_fetch::component_id::{
-    ComponentIdentity, content_id, entries_survived, has_stamp, remove_stamp, write_stamp,
+    ComponentIdentity, content_id, entries_survived, has_stamp, write_stamp,
 };
 
 /// Archive whose presence proves a per-MCU SDK tree carries real libraries
 /// and not just the partial directory some core archives ship.
 const FREERTOS_ARCHIVE: &str = "libfreertos.a";
 
-const NEW_SDK_LAYOUT: &str = "esp32-arduino-libs";
-const OLD_SDK_LAYOUT: &str = "sdk";
+pub(super) const NEW_SDK_LAYOUT: &str = "esp32-arduino-libs";
+pub(super) const OLD_SDK_LAYOUT: &str = "sdk";
 
 fn sdk_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
     if fbuild_paths::long_paths::current_resolution()
@@ -27,38 +28,6 @@ fn sdk_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .prefix(prefix)
         .tempdir_in(fbuild_paths::temp_subdir("esp32-framework"))
-}
-
-fn looks_like_mcu_sdk_dir(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    path.is_dir() && (name == "hosted" || name.starts_with("esp32"))
-}
-
-fn merge_sdk_archive_entries(temp_dir: &Path, tools_dir: &Path) -> fbuild_core::Result<()> {
-    let new_layout_dir = tools_dir.join(NEW_SDK_LAYOUT);
-
-    if let Ok(entries) = std::fs::read_dir(temp_dir) {
-        for entry in entries.flatten() {
-            let src = entry.path();
-            let file_name = entry.file_name();
-            let name = file_name.to_string_lossy();
-
-            if src.is_dir() && (name == NEW_SDK_LAYOUT || name == OLD_SDK_LAYOUT) {
-                copy_dir_recursive(&src, &tools_dir.join(&file_name))?;
-            } else if looks_like_mcu_sdk_dir(&src) {
-                copy_dir_recursive(&src, &new_layout_dir.join(&file_name))?;
-            } else if src.is_file() {
-                // Package metadata is useful for diagnostics but not part of the
-                // SDK include search. Keep it next to the merged SDK layout.
-                std::fs::create_dir_all(&new_layout_dir)?;
-                std::fs::copy(&src, new_layout_dir.join(&file_name))?;
-            }
-        }
-    }
-
-    Ok(())
 }
 
 pub(super) fn mcu_sdk_dir_candidates(tools_dir: &Path, mcu: &str) -> [PathBuf; 2] {
@@ -190,25 +159,7 @@ fn reconcile_sdk_stamp(
         return Ok(());
     };
     let survived = content_id(&installed, &[])? == staged.content_id;
-    keep_stamp_if(&installed, survived, staged, &format!("{variant} SDK"))
-}
-
-/// Drop `staged`'s stamp from `installed` unless the bytes it described survived
-/// the merge. Shared by every component: the merged tree is what ships, so a
-/// mismatch means the tree carries no identity rather than a false one.
-fn keep_stamp_if(
-    installed: &Path,
-    survived: bool,
-    staged: &ComponentIdentity,
-    label: &str,
-) -> fbuild_core::Result<()> {
-    if survived {
-        return Ok(());
-    }
-    tracing::warn!(
-        "{label}: the merged tree does not reproduce the staged identity; dropping its component stamp"
-    );
-    remove_stamp(installed, &staged.component)
+    publish_stamp_if(&installed, survived, staged, &format!("{variant} SDK"))
 }
 
 /// Extract a fetched libs archive, stamp the requested variant in the extract
@@ -237,7 +188,11 @@ fn install_sdk_from_archive(
             None
         }
     };
-    merge_sdk_archive_entries(staging, tools_dir)?;
+    // The merge rewrites the requested variant in place; withdrawing its
+    // identity first keeps a half-merged tree from being published
+    // (FastLED/fbuild#2572).
+    withdraw_stamp(tools_dir, variant, &format!("sdk-{variant}"))?;
+    merge_sdk_archive_entries(staging, tools_dir, variant)?;
     match staged {
         Some(identity) => reconcile_sdk_stamp(tools_dir, variant, &identity),
         None => Ok(()),
@@ -431,6 +386,9 @@ pub(super) fn install_skeleton_from_archive(
             None
         }
     };
+    // See `withdraw_stamp`: an interrupted skeleton merge must not leave the
+    // previous identity certifying a half-updated tree (FastLED/fbuild#2572).
+    withdraw_stamp(tools_dir, mcu, &format!("mcu-{mcu}"))?;
     let merged = merge_skeleton_mcu_entries(temp_dir, tools_dir, mcu)?;
     if let (Some(identity), Some(root)) = (staged.as_ref(), staged_root.as_ref()) {
         if let Some(installed) = mcu_sdk_dir_candidates(tools_dir, mcu)
@@ -442,7 +400,7 @@ pub(super) fn install_skeleton_from_archive(
             // archive - so the skeleton is verified over the entries it
             // contributed, not over the whole merged directory.
             let survived = entries_survived(root, &installed, &[])?;
-            keep_stamp_if(&installed, survived, identity, &format!("mcu-{mcu}"))?;
+            publish_stamp_if(&installed, survived, identity, &format!("mcu-{mcu}"))?;
         }
     }
     Ok(merged)
@@ -594,6 +552,10 @@ impl Esp32Framework {
 }
 
 #[cfg(test)]
+#[path = "sdk_merge_tests.rs"]
+mod sdk_merge_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fbuild_packages_fetch::component_id::read_stamp;
@@ -701,7 +663,7 @@ mod tests {
         let source_mcu = archive.join("esp32c2");
         seed_complete_mcu_sdk(&source_mcu);
 
-        merge_sdk_archive_entries(&archive, &tools).unwrap();
+        merge_sdk_archive_entries(&archive, &tools, "esp32c2").unwrap();
 
         let merged = tools.join(NEW_SDK_LAYOUT).join("esp32c2");
         assert!(mcu_sdk_complete(&merged));
@@ -959,9 +921,9 @@ mod tests {
         std::fs::create_dir_all(&installed).unwrap();
         let identity = ComponentIdentity::new("mcu-esp32c2", "skeleton", "id".to_string(), 1);
         write_stamp(&installed, &identity).unwrap();
-        keep_stamp_if(&installed, true, &identity, "mcu-esp32c2").unwrap();
+        publish_stamp_if(&installed, true, &identity, "mcu-esp32c2").unwrap();
         assert!(read_stamp(&installed, "mcu-esp32c2").is_some());
-        keep_stamp_if(&installed, false, &identity, "mcu-esp32c2").unwrap();
+        publish_stamp_if(&installed, false, &identity, "mcu-esp32c2").unwrap();
         assert!(read_stamp(&installed, "mcu-esp32c2").is_none());
     }
 

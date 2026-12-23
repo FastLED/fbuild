@@ -11,8 +11,8 @@ file below the 1000 LOC gate.
   SDK and per-MCU skeleton libs into `tools/`), and the component identities of
   the SDK variant and the MCU skeleton: compat patches run in the extract dir,
   the stamp and its content id are taken there, and the merge re-checks the id
-  before the stamp is allowed to stay. A stamped tree is never patched in place
-  (decision 8a, FastLED/fbuild#1882).
+  before the stamp is published (`sdk_merge.rs`). A stamped tree is never
+  patched in place (decision 8a, FastLED/fbuild#1882).
 - `identity.rs` — the framework term: reads the `core`, `sdk-<variant>` and
   `mcu-<mcu>` stamps of an installed tree into one canonical id, or `None`
   when any required component has no identity. Stamps only — never a tree walk
@@ -29,9 +29,18 @@ file below the 1000 LOC gate.
   resolver.
 - `parsing.rs` — Tokenizers for the SDK `flags/*` files (`-D` defines and
   `-I` / `-iwithprefixbefore` include flags) and URL version extraction.
-- `fs_utils.rs` — Generic filesystem helpers: recursive copy, framework-root
-  detection, recursive include scanner, archive/source collectors.
+- `sdk_merge.rs` — the archive merge into `tools/`. A release bundle may carry
+  several chips, so a variant tree that already holds an `sdk-<variant>`
+  identity is published and final: only the requested variant is rewritten
+  (FastLED/fbuild#2572). Stamps are never copied with the tree — they are
+  published only after the merged tree reproduces the staged bytes, and an
+  install that dies mid-copy leaves no identity behind.
+- `fs_utils.rs` — Generic filesystem helpers: recursive copy (identity files
+  excluded), framework-root detection, recursive include scanner, archive/source
+  collectors.
 - `tests.rs` — Unit tests for the module (cfg(test) only).
+- `sdk_merge_tests.rs` — bundle-isolation and interrupted-install regression
+  tests (cfg(test) only).
 
 External API surface (`Esp32Framework` and its inherent / trait methods) is
 unchanged. The only re-export from the parent module remains

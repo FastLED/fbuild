@@ -23,6 +23,7 @@ mod libs;
 mod parsing;
 mod paths;
 pub mod prebuilt_core;
+mod sdk_merge;
 mod sdk_paths;
 
 #[cfg(test)]

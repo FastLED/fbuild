@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use fbuild_packages_fetch::component_id::is_stamp_file;
+
 /// Recursively copy a directory tree.
 pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> fbuild_core::Result<()> {
     fbuild_packages_fetch::extractor::validate_extraction_at(src, dest)?;
@@ -11,6 +13,12 @@ pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> fbuild_core::Result
 fn copy_tree(src: &Path, dest: &Path) -> fbuild_core::Result<()> {
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(src)?.flatten() {
+        // A component identity is a certificate over bytes hashed in staging, so
+        // it must never ride along with a partial copy: the merge publishes it
+        // only after the merged tree reproduces those bytes (`publish_stamp_if`).
+        if is_stamp_file(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let src_path = entry.path();
         let dest_path = dest.join(entry.file_name());
         if src_path.is_dir() {
