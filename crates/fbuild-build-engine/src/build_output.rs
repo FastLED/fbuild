@@ -77,6 +77,15 @@ pub fn log_toolchain_version(log: &mut BuildLog, label: &str, version: &str) {
     log.push(format!("Toolchain: {} {}", label, version));
 }
 
+/// Emit the assembler a toolchain driver resolves (e.g.
+/// `Assembler: esp32s3-gcc -> /cache/.../bin/as`).
+///
+/// The assembler that ran is otherwise only visible in its own failure
+/// message, which names no path (FastLED/fbuild#2556).
+pub fn log_toolchain_assembler(log: &mut BuildLog, label: &str, assembler: &Path) {
+    log.push(format!("Assembler: {} -> {}", label, assembler.display()));
+}
+
 /// Log a single file being compiled (for sequential compilation).
 pub fn log_compiling(log: &mut BuildLog, object_path: &Path) {
     log.push(format!("Compiling {}", object_path.display()));
@@ -280,6 +289,18 @@ mod tests {
         log_toolchain_version(&mut log, "avr-gcc", "7.3.0");
         let lines = log.into_lines();
         assert_eq!(lines, vec!["Toolchain: avr-gcc 7.3.0"]);
+    }
+
+    /// The build log must carry which assembler ran, because the assembler's
+    /// own failure line names no path (FastLED/fbuild#2556).
+    #[test]
+    fn test_log_toolchain_assembler() {
+        let mut log = BuildLog::new();
+        log_toolchain_assembler(&mut log, "esp32s3-gcc", Path::new("/cache/tc/bin/as"));
+        assert_eq!(
+            log.into_lines(),
+            vec!["Assembler: esp32s3-gcc -> /cache/tc/bin/as"]
+        );
     }
 
     #[test]

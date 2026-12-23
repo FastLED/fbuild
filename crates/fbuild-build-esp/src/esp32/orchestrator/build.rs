@@ -258,6 +258,10 @@ impl BuildOrchestrator for Esp32Orchestrator {
         )
         .await;
 
+        // FastLED/fbuild#2556: `as: unrecognized option` names no path; record the resolution.
+        let assembler = toolchain.assembler_resolution();
+        crate::esp32::assembler_log::record(assembler, &tc_label, &mut ctx.build_log);
+
         let core_dir = framework.get_core_dir(&ctx.board.core);
         let variant_dir = framework.get_variant_dir(&ctx.board.variant);
         let sdk_memory_type = ctx

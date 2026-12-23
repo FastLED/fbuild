@@ -271,6 +271,18 @@ impl Esp32Toolchain {
         self.base.chip_install_path()
     }
 
+    /// The assembler the installed driver will actually run.
+    ///
+    /// Acceptance refuses an install whose driver answers outside the tree,
+    /// and every cache hit is probed again; this exposes the same answer to
+    /// the build log. Without it the resolution only reached the operator
+    /// through `as: unrecognized option '--longcalls'`, which names no path
+    /// at all, so a failed CI log needed a second investigation
+    /// (FastLED/fbuild#2556).
+    pub fn assembler_resolution(&self) -> fbuild_core::Result<NormalizedPath> {
+        probe_assembler(&self.resolved_dir(), &self.prefix)
+    }
+
     /// Get the resolved install directory, or compute it.
     fn resolved_dir(&self) -> PathBuf {
         self.install_dir
@@ -842,6 +854,55 @@ mod tests {
         assert!(
             err.to_string().contains("assembler"),
             "a cache hit must be probed for its assembler: {err}"
+        );
+    }
+
+    /// The build log needs the driver's OWN answer: the resolution is what
+    /// names the assembler a failing build ran, and a directory scan cannot
+    /// prove which copy the driver would execute (FastLED/fbuild#2556).
+    #[test]
+    fn assembler_resolution_is_the_drivers_own_answer() {
+        if fbuild_core::platform::host::is_windows() {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = tmp.path().join("cache");
+        let prefix = "xtensa-esp-elf-";
+        let tc = Esp32Toolchain::with_cache_root(tmp.path(), &cache, false, prefix);
+        let root = tc.base.install_path();
+        std::fs::create_dir_all(&root).unwrap();
+        // The assembler lives OUTSIDE `bin/`, so only the driver's answer can
+        // name it: a scan for `bin/as`, or any guess about where the copy
+        // sits, finds nothing and fails this assertion.
+        let libexec = root.join("libexec");
+        std::fs::create_dir_all(&libexec).unwrap();
+        let assembler = libexec.join(fbuild_core::platform::executable::native_name("as"));
+        std::fs::write(&assembler, b"").unwrap();
+
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let gcc = bin.join(fbuild_core::platform::executable::native_name(
+            "xtensa-esp-elf-gcc",
+        ));
+        let staging = bin.join("fake-gcc.staging");
+        std::fs::write(
+            &staging,
+            format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", assembler.display()),
+        )
+        .unwrap();
+        fbuild_core::platform::fs::set_executable(&staging).unwrap();
+        std::fs::rename(&staging, &gcc).unwrap();
+
+        let resolved = tc.assembler_resolution().expect("in-tree assembler");
+        assert_eq!(resolved.as_path(), assembler.as_path());
+        // Compared through the platform key, never `Path::starts_with`: the
+        // point is that the answer names `libexec/`, which no scan of `bin/`
+        // could produce (FastLED/fbuild#952).
+        let resolved_key = fbuild_core::path::normalize_for_key(resolved.as_path());
+        let libexec_key = fbuild_core::path::normalize_for_key(&libexec);
+        assert!(
+            resolved_key.starts_with(&libexec_key),
+            "the answer must come from the compiler, not from `bin/`: {resolved:?}"
         );
     }
 
