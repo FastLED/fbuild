@@ -450,6 +450,30 @@ async fn download_file_with_progress_using(
 /// leaves an order of magnitude of headroom.
 const MAX_TOTAL_ATTEMPTS: u32 = 40;
 
+/// Why the retry loop is giving up, when it has spent its budget.
+///
+/// A restart spends the stall budget, but the message has to say so: "five
+/// consecutive attempts made no progress" is exactly wrong for a server that
+/// re-sent the whole body five times.
+fn retry_exhausted(stalled: u32, restarts: u32, attempt: u32, max_attempts: u32) -> Option<String> {
+    if stalled >= max_attempts {
+        return Some(if restarts > 0 {
+            format!(
+                "{stalled} consecutive attempts made no progress; {restarts} of them \
+                 restarted from 0 because the server ignored the Range request"
+            )
+        } else {
+            format!("{stalled} consecutive attempts made no progress")
+        });
+    }
+    if attempt >= MAX_TOTAL_ATTEMPTS {
+        return Some(format!(
+            "hit the {MAX_TOTAL_ATTEMPTS}-attempt ceiling while making only intermittent progress"
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 /// [`download_file_with_progress_using`] with the retry durations injected.
 /// See [`RetryTiming`] for why tests need this instead of paused Tokio time.
@@ -501,13 +525,14 @@ async fn download_file_with_progress_named(
 
     let mut resume_from: u64 = 0;
     let mut stalled: u32 = 0;
+    let mut restarts: u32 = 0;
     let mut attempt: u32 = 0;
 
     loop {
         attempt += 1;
         let started_at = resume_from;
 
-        let outcome = fetch_into_part(
+        let (outcome, restarted_from_zero) = match fetch_into_part(
             client,
             url,
             &part_path,
@@ -516,52 +541,67 @@ async fn download_file_with_progress_named(
             on_progress,
             timing,
         )
-        .await;
+        .await
+        {
+            Ok(report) => (report.error, report.restarted_from_zero),
+            Err(error) => (Some(error), false),
+        };
 
         resume_from = part_len(&part_path).await;
 
-        match outcome {
-            Ok(()) => break,
-            Err(error) => {
-                // Progress, not attempt count, is what earns another try.
-                if resume_from > started_at {
-                    stalled = 0;
-                    tracing::info!(
-                        "download {}: attempt {} ended at {} bytes; resuming",
-                        url,
-                        attempt,
-                        resume_from
-                    );
-                } else {
-                    stalled += 1;
-                }
-
-                let exhausted = if stalled >= timing.max_attempts {
-                    Some(format!("{stalled} consecutive attempts made no progress"))
-                } else if attempt >= MAX_TOTAL_ATTEMPTS {
-                    Some(format!(
-                        "hit the {MAX_TOTAL_ATTEMPTS}-attempt ceiling while making only intermittent progress"
-                    ))
-                } else {
-                    None
-                };
-
-                if error.is_retryable() && exhausted.is_none() {
-                    wait_before_retry(url, stalled.max(1), &error, timing).await;
-                    continue;
-                }
-
-                let _ = tokio::fs::remove_file(&part_path).await;
-                let reason = exhausted.unwrap_or_else(|| "error is not retryable".to_string());
-                return Err(FbuildError::PackageError(format!(
-                    "{} (gave up after {} attempts at byte offset {}; {})",
-                    error.into_fbuild_error(url),
-                    attempt,
-                    resume_from,
-                    reason
-                )));
-            }
+        if restarted_from_zero {
+            tracing::warn!(
+                "download {}: attempt {} restarted from 0, discarding {} bytes: \
+                 the server ignored the Range request",
+                url,
+                attempt,
+                started_at
+            );
         }
+
+        let error = match outcome {
+            None => break,
+            Some(error) => error,
+        };
+
+        // Progress, not attempt count, is what earns another try. A restart is
+        // explicitly not progress: the server answered a ranged request with a
+        // whole body, so every byte on disk had to be discarded and this
+        // attempt started over from zero. Counting the re-arriving bytes as
+        // progress is what let a server that ignores `Range` re-fetch the whole
+        // body until `MAX_TOTAL_ATTEMPTS` — FastLED/fbuild#2551 spent ~20 min of
+        // a half-hour CI job re-fetching it.
+        if restarted_from_zero {
+            restarts += 1;
+            stalled += 1;
+        } else if resume_from > started_at {
+            stalled = 0;
+            tracing::info!(
+                "download {}: attempt {} ended at {} bytes; resuming",
+                url,
+                attempt,
+                resume_from
+            );
+        } else {
+            stalled += 1;
+        }
+
+        let exhausted = retry_exhausted(stalled, restarts, attempt, timing.max_attempts);
+
+        if error.is_retryable() && exhausted.is_none() {
+            wait_before_retry(url, stalled.max(1), &error, timing).await;
+            continue;
+        }
+
+        let _ = tokio::fs::remove_file(&part_path).await;
+        let reason = exhausted.unwrap_or_else(|| "error is not retryable".to_string());
+        return Err(FbuildError::PackageError(format!(
+            "{} (gave up after {} attempts at byte offset {}; {})",
+            error.into_fbuild_error(url),
+            attempt,
+            resume_from,
+            reason
+        )));
     }
 
     // Windows will not rename over an existing file.
@@ -596,6 +636,21 @@ async fn part_len(part_path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// What one attempt did, once it got as far as opening the body.
+///
+/// The restart flag has to reach the caller on the *failure* path too: an
+/// attempt that re-downloaded the body from zero and then dropped has thrown
+/// away everything on disk, which is the expensive shape FastLED/fbuild#2551
+/// measured (477 MB at ~0.3 MB/s, one restart costing ~20 min of a 30 min CI
+/// budget).
+struct AttemptOutcome {
+    /// The server answered the ranged request with a whole body, so the bytes
+    /// the earlier attempts wrote were discarded before this one started.
+    restarted_from_zero: bool,
+    /// The body failure, or `None` when the file is complete.
+    error: Option<DownloadAttemptError>,
+}
+
 /// Stream one attempt's worth of body into `part_path`, resuming at `offset`.
 ///
 /// Appends when the server honors the range and truncates when it does not,
@@ -609,7 +664,7 @@ async fn fetch_into_part(
     filename: &str,
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
     timing: RetryTiming,
-) -> std::result::Result<(), DownloadAttemptError> {
+) -> std::result::Result<AttemptOutcome, DownloadAttemptError> {
     use tokio::io::AsyncWriteExt;
 
     let opened = open_attempt_from(client, url, offset).await?;
@@ -623,13 +678,17 @@ async fn fetch_into_part(
     // Nothing left to fetch. Return before touching the file: the `416`
     // response body is an error document, not resource bytes.
     if already_complete {
-        return Ok(());
+        return Ok(AttemptOutcome {
+            restarted_from_zero: false,
+            error: None,
+        });
     }
 
     // The server declined the range and restarted the body. Anything already
     // written is now the wrong prefix, so drop it rather than append.
     let appending = starts_at == offset && offset > 0;
-    if !appending && offset > 0 {
+    let restarted_from_zero = !appending && offset > 0;
+    if restarted_from_zero {
         tracing::warn!(
             "download {}: server ignored the resume request and restarted from 0; \
              discarding {} partial bytes",
@@ -695,7 +754,10 @@ async fn fetch_into_part(
         })?;
 
     if let Some(error) = body_error {
-        return Err(error);
+        return Ok(AttemptOutcome {
+            restarted_from_zero,
+            error: Some(error),
+        });
     }
 
     // A short body is a dropped connection that happened to end on a chunk
@@ -703,13 +765,19 @@ async fn fetch_into_part(
     // rather than renaming a truncated archive into place.
     if let Some(total) = total_bytes {
         if downloaded < total {
-            return Err(DownloadAttemptError::BodyTruncated {
-                got: downloaded,
-                expected: total,
+            return Ok(AttemptOutcome {
+                restarted_from_zero,
+                error: Some(DownloadAttemptError::BodyTruncated {
+                    got: downloaded,
+                    expected: total,
+                }),
             });
         }
     }
-    Ok(())
+    Ok(AttemptOutcome {
+        restarted_from_zero,
+        error: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -907,6 +975,10 @@ mod tests;
 #[cfg(test)]
 #[path = "downloader_disk_tests.rs"]
 mod disk_tests;
+
+#[cfg(test)]
+#[path = "downloader_restart_tests.rs"]
+mod restart_tests;
 
 #[cfg(test)]
 #[path = "downloader_gate_tests.rs"]
