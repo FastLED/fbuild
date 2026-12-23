@@ -15,9 +15,10 @@
 //!    planner compiles from source, instead of a published tree that certifies
 //!    bytes nobody hashed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::fs_utils::copy_dir_recursive;
+use fbuild_core::path::NormalizedPath;
 use fbuild_packages_fetch::component_id::{
     ComponentIdentity, read_stamp, remove_stamp, write_stamp,
 };
@@ -112,10 +113,11 @@ pub(super) fn merge_sdk_archive_entries(
 
 /// Every installed directory (`tools/esp32-arduino-libs/<variant>` and the older
 /// `tools/sdk/<variant>`) that a component install of `variant` writes into.
-fn installed_dirs_for_variant(tools_dir: &Path, variant: &str) -> Vec<PathBuf> {
+fn installed_dirs_for_variant(tools_dir: &Path, variant: &str) -> Vec<NormalizedPath> {
     super::libs::mcu_sdk_dir_candidates(tools_dir, variant)
         .into_iter()
         .filter(|dir| dir.is_dir())
+        .map(NormalizedPath::new)
         .collect()
 }
 
@@ -132,7 +134,7 @@ pub(super) fn withdraw_stamp(
     component: &str,
 ) -> fbuild_core::Result<()> {
     for dir in installed_dirs_for_variant(tools_dir, variant) {
-        remove_stamp(&dir, component)?;
+        remove_stamp(dir.as_path(), component)?;
     }
     Ok(())
 }
