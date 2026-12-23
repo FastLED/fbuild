@@ -18,6 +18,7 @@ droppable in a way no other gate notices:
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -84,6 +85,32 @@ class CacheBudgetWorkflowTests(unittest.TestCase):
             self.assertIn("ubuntu-latest", runs_on)
             self.assertNotIn("pool-select", runs_on)
             self.assertNotIn("FORGE_POOL", runs_on)
+
+    def test_the_cadence_reclaims_inside_the_freshness_guard(self) -> None:
+        """One sweep a day leaves an over-budget repo with no eligible entry.
+
+        `ci/prune_actions_caches.py` never touches an entry younger than 12 h,
+        so a daily cron makes "over budget, nothing to do" the normal state:
+        the 2026-12-23 06:23 UTC run listed 87 entries / 9.65 GiB with every
+        entry younger than the guard, planned zero deletions and still finished
+        green (the repo read 9.03 GiB / 185 entries 16 h later). The cadence is
+        therefore part of the contract: the sweep must revisit an entry well
+        inside its own freshness window.
+        """
+        cron = on_block(workflow())["schedule"][0]["cron"]
+        hour = cron.split()[1]
+        match = re.fullmatch(r"\*/(\d+)", hour)
+        self.assertIsNotNone(
+            match, f"the sweep must repeat within the day, not at one hour: {cron}"
+        )
+        assert match is not None
+        interval = int(match.group(1))
+        self.assertLessEqual(
+            interval,
+            6,
+            f"a {interval} h interval leaves an over-budget repo unswept for too "
+            "long against the script's 12 h freshness guard",
+        )
 
     def test_only_schedule_and_dispatch_trigger_it(self) -> None:
         triggers = on_block(workflow())

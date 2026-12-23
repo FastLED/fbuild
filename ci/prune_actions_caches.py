@@ -36,7 +36,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 MIB = 1024.0 * 1024.0
 GIB = 1024.0 * MIB
@@ -197,6 +197,55 @@ def render_plan(
     return "\n".join(lines)
 
 
+def over_budget_without_candidates(
+    entries: list[CacheEntry],
+    *,
+    prefixes: tuple[str, ...],
+    keep: re.Pattern[str] | None,
+    min_age_hours: float,
+    target_gib: float | None,
+    now: datetime,
+) -> str:
+    """Explain a mutating sweep that is over budget but has nothing to delete.
+
+    A green `--apply` run is indistinguishable from a quiet one: when every
+    entry is younger than `--min-age-hours` the plan is empty and `main`
+    returns 0 while usage stays far above the budget. Measured on
+    `FastLED/fbuild` 2026-12-23: the 06:23 UTC sweep reported "87 cache
+    entries, 9.65 GiB" with zero `DELETE` rows -- the oldest entry was 9.9 h
+    old, i.e. inside the 12 h guard, so the 4 GiB policy read as enforced
+    while the repo sat at 9.03 GiB sixteen hours later.
+
+    Returns an empty string when there is nothing to warn about: the repo is
+    inside the budget, or a candidate the sweep *could* have deleted exists.
+    """
+    if target_gib is None or not entries:
+        return ""
+    budget = int(target_gib * GIB)
+    usage = total_bytes(entries)
+    if usage <= budget:
+        return ""
+    candidates = select_prunable(
+        entries,
+        prefixes=prefixes,
+        keep=keep,
+        min_age_hours=min_age_hours,
+        now=now,
+    )
+    if candidates:
+        return ""
+    ages = [age_hours(entry, now) for entry in entries]
+    crossing = now + timedelta(hours=min(min_age_hours - age for age in ages))
+    return (
+        f"WARNING: {usage / GIB:.2f} GiB is over the {target_gib:.2f} GiB budget,"
+        f" but none of the {len(entries)} entries is older than"
+        f" {min_age_hours:.1f} h (oldest {max(ages):.1f} h): the first becomes"
+        f" eligible at {crossing.strftime('%Y-%m-%dT%H:%MZ')}. The sweep is a"
+        " no-op until then -- raise the cadence in cache-budget.yml or lower"
+        " --min-age-hours."
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="FastLED/fbuild", help="owner/name")
@@ -249,6 +298,19 @@ def main(argv: list[str] | None = None) -> int:
         target_gib=args.target_gib,
         max_delete=args.max_delete,
     )
+
+    # A mutating sweep that deletes nothing is still a green run: say why.
+    if args.apply and not plan:
+        warning = over_budget_without_candidates(
+            entries,
+            prefixes=tuple(args.prefix or ()),
+            keep=re.compile(args.keep) if args.keep else None,
+            min_age_hours=args.min_age_hours,
+            target_gib=args.target_gib,
+            now=now,
+        )
+        if warning:
+            print(warning, file=sys.stderr)
 
     if args.json:
         print(
