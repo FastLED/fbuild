@@ -360,6 +360,7 @@ The fingerprint's framework term is a list of component content IDs, one per ins
 
 - Each component writes a stamp inside its own subtree recording `{schema, component, version, content_id, recipe}`. The stamp is written in staging, so a component is either absent or complete with its identity — there is no window in which the tree exists without one.
 - `recipe` is an integer bumped whenever `patch_mcu_compatibility` (or any other post-extract mutation) changes. Compat patches move **into staging**, ahead of the stamp. A component is never mutated after its stamp is written.
+- A release bundle may carry several chips. The merge publishes a stamp **only after** the merged tree reproduces the staged bytes and never copies one along with the files, so decision 21 below holds mechanically; the identity of a tree an install is about to rewrite is withdrawn first. A tree whose `sdk-<variant>` stamp already published it is final: a bundle fetched for another chip cannot rewrite its bytes (FastLED/fbuild#2572).
 - A component with no stamp (every install made before this lands, and any tree an older fbuild patched in place) **has no identity**. The planner then emits no fingerprint and the build compiles from source. There is no backfill that re-hashes an installed tree on the build path.
 - The content ID is over the component's files (path, bytes, exec bit, symlink target), not over the archive it came from, so a slice install and a whole-bundle install of the same variant produce the same ID.
 
