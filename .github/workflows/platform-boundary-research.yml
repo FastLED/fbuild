@@ -2,6 +2,14 @@ name: Platform Boundary Research
 
 on:
   workflow_dispatch: {}
+  # FastLED/fbuild#2413 proposal 1 (Windows leg): the two hosts were matrix
+  # legs of ONE job, so every surface-touching PR also paid a hosted Windows
+  # runner (~2m 40s, cold setup-soldr) for an inventory the Linux leg had
+  # already re-derived. A matrix leg cannot be gated on its own, so the hosts
+  # are separate jobs: PRs run Linux, and this nightly sweep (UTC cron) plus a
+  # manual dispatch keeps the Windows half measured.
+  schedule:
+    - cron: "17 7 * * *"
   pull_request:
     branches: [main]
     # FastLED/fbuild#2413 proposal 1: this workflow used to cold-install
@@ -54,16 +62,12 @@ env:
 
 jobs:
   inventory:
-    name: Inventory (${{ matrix.host }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            host: linux
-          - os: windows-latest
-            host: windows
-    runs-on: ${{ matrix.os }}
+    name: Inventory (linux)
+    env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync
+      # barriers. The writes still land; only the durability fence is dropped.
+      ZCCACHE_DURABILITY: none
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -79,7 +83,45 @@ jobs:
           prebuild-deps: none
           job-status: ${{ job.status }}
       - name: Check deterministic inventory
-        run: uv run --no-project python ci/platform_boundary_research.py --check --host-label ${{ matrix.host }}
+        run: uv run --no-project python ci/platform_boundary_research.py --check --host-label linux
+      - name: Run research scanner tests
+        run: uv run --no-project python -m unittest ci.test_platform_boundary_research ci.test_enforce_platform_boundary ci.test_rust_toolchain_pins
+      - name: Enforce exact boundary ledger and Rust pin consistency
+        run: |
+          uv run --no-project python ci/enforce_platform_boundary.py --print-totals
+          uv run --no-project python ci/check_rust_toolchain_pins.py
+      - name: Preserve RED compile evidence
+        # --no-cache: a single-file rustc probe gains nothing from the compile
+        # cache, and the cached route fails on current soldr ("rustc primary
+        # output was not found").
+        run: soldr --no-cache rustc --edition 2021 -D warnings --crate-type lib --emit metadata ci/fixtures/platform_boundary/research_red_pass.rs
+  inventory-windows:
+    name: Inventory (windows)
+    env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync
+      # barriers. The writes still land; only the durability fence is dropped.
+      ZCCACHE_DURABILITY: none
+    # Bound to the scheduled/dispatched path (FastLED/fbuild#2413): the PR
+    # trigger is `paths:`-bounded but still started a hosted Windows runner
+    # for every Rust-touching PR.
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - uses: ./.github/actions/setup-soldr
+        with:
+          s3-bucket: forge-ci-cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          cache-key-suffix: platform-boundary-research-inventory
+          cache: true
+          toolchain: 1.98.1
+          prebuild-deps: none
+          job-status: ${{ job.status }}
+      - name: Check deterministic inventory
+        run: uv run --no-project python ci/platform_boundary_research.py --check --host-label windows
       - name: Run research scanner tests
         run: uv run --no-project python -m unittest ci.test_platform_boundary_research ci.test_enforce_platform_boundary ci.test_rust_toolchain_pins
       - name: Enforce exact boundary ledger and Rust pin consistency
