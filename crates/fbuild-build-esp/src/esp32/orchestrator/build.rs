@@ -258,6 +258,24 @@ impl BuildOrchestrator for Esp32Orchestrator {
         )
         .await;
 
+        // FastLED/fbuild#2556: record which assembler the driver will run
+        // BEFORE the first compile. Acceptance already refuses a host
+        // assembler, so this line is the positive proof; when it ever reads
+        // `unresolved`, the failing build log carries the cause instead of a
+        // bare `as: unrecognized option '--longcalls'`.
+        match toolchain.assembler_resolution() {
+            Ok(assembler) => crate::build_output::log_toolchain_assembler(
+                &mut ctx.build_log,
+                &tc_label,
+                assembler.as_path(),
+            ),
+            Err(error) => {
+                tracing::warn!("ESP32 assembler unresolved: {error}");
+                ctx.build_log
+                    .push(format!("Warning: ESP32 assembler unresolved: {error}"));
+            }
+        }
+
         let core_dir = framework.get_core_dir(&ctx.board.core);
         let variant_dir = framework.get_variant_dir(&ctx.board.variant);
         let sdk_memory_type = ctx
