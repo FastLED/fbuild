@@ -83,7 +83,13 @@ QUICK: dict[str, tuple[str, ...]] = {
         # measured identical output against a full checkout.
         "cancel-superseded",
         "verify",
+        # The zero-checkout `needs:` aggregators: one shell test over the
+        # upstream job results, no checkout and no `uses:` step, so the
+        # forge-quick budget is untouched (#2413 AC1(b)).
+        "selected-coverage",
     ),
+    "ci-full.yml": ("coverage",),
+    "ci-test.yml": ("coverage",),
     # AC1(c)+AC1(b) finally met: `site/` is 68% of this tree's file count and
     # neither gate reads a byte of it, so a sparse checkout is well under the
     # budget where the bare one was killed.
@@ -132,17 +138,14 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("benchmark-build-comparison.yml", "deploy-pages"): "Pages deployment, not a build",
     ("ci-full.yml", "verify"): "rendered aggregator, seconds long",
     ("ci-full.yml", "fbuild_bin"): "rendered; router change is stage 2",
-    ("ci-full.yml", "coverage"): "rendered aggregator, seconds long",
     ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
     (
         "ci-minimal.yml",
         "py_static",
     ): "GATE-020 Python static lint: uv-managed basedpyright/ruff pins, no pool image guarantee; never a build lease (#2413 AC1(d))",
-    ("ci-minimal.yml", "selected-coverage"): "rendered aggregator, seconds long",
     ("ci-test.yml", "verify"): "PR-only tier; the pool is never offered to a PR",
     ("ci-test.yml", "fbuild_bin"): "PR-only tier; the pool is never offered to a PR",
-    ("ci-test.yml", "coverage"): "PR-only tier aggregator",
     ("dylint.yml", "queue-cache-janitor"): "merge_group-only janitor, seconds",
     (
         "esp32s3-size-parity.yml",
@@ -351,8 +354,24 @@ class QuickRoutingTests(unittest.TestCase):
                     for step in (job.get("steps") or [])
                     if str(step.get("uses", "")).startswith("actions/checkout@")
                 ]
+                if not checkouts:
+                    # A `needs:`-only aggregator is the one shape that may skip
+                    # the checkout entirely: it must then materialize nothing at
+                    # all, i.e. carry no `uses:` step (no Node action either),
+                    # so a zero-checkout quick job cannot smuggle the tree in
+                    # some other way.
+                    with self.subTest(workflow=name, job=job_id):
+                        self.assertEqual(
+                            [
+                                step
+                                for step in (job.get("steps") or [])
+                                if step.get("uses")
+                            ],
+                            [],
+                            f"{name}:{job_id} has no checkout but does run an action",
+                        )
+                    continue
                 with self.subTest(workflow=name, job=job_id):
-                    self.assertTrue(checkouts, "quick job has no checkout to guard")
                     for step in checkouts:
                         with self.subTest(workflow=name, job=job_id, step=step):
                             self.assertTrue(

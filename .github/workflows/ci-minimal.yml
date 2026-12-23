@@ -283,7 +283,7 @@ jobs:
     name: CI selected coverage
     if: always()
     needs: [board_plan, linux, test, full, pr_boards]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     steps:
       - env:
           LINUX: ${{ needs.linux.result }}
