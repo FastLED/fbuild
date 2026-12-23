@@ -105,6 +105,25 @@ jobs:
       # (every Validate Boards run on main red from 2026-12-09T12:52Z).
       # `python -m pip` + `python -m platformio` keep install and run on the
       # same interpreter.
+      - name: Restore the PlatformIO download cache
+        id: platformio-cache
+        # The seven platform tarballs are ~16 MiB compressed but unpack to
+        # ~363 MiB (ststm32 alone ships a 331 MiB `misc/` tree), so cache the
+        # ARCHIVES and unpack locally: with `~/.platformio/.cache` restored a
+        # platform install answers "already installed"/unpacks in ~7 s instead
+        # of re-downloading from the network (measured 2026-12-23: cold 31.0 s,
+        # warm 7.1 s for all seven). Never restore on a self-hosted slot, which
+        # keeps its own persistent cache (FastLED/fbuild#2410 item 3).
+        if: runner.environment != 'self-hosted'
+        timeout-minutes: 5
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.platformio/.cache
+          # No restore-keys: the key pins every platform version, so a fallback
+          # would unpack a different platform under the pinned name -- a miss
+          # must download (FastLED/fbuild#1463).
+          key: platformio-archives-${{ runner.os }}-${{ env.PLATFORMIO_CORE_VERSION }}-${{ env.PLATFORMIO_ATMELAVR_VERSION }}-${{ env.PLATFORMIO_ATMELMEGAAVR_VERSION }}-${{ env.PLATFORMIO_ESPRESSIF32_VERSION }}-${{ env.PLATFORMIO_ESPRESSIF8266_VERSION }}-${{ env.PLATFORMIO_RASPBERRYPI_VERSION }}-${{ env.PLATFORMIO_STSTM32_VERSION }}-${{ env.PLATFORMIO_TEENSY_VERSION }}
+
       - name: Install PlatformIO
         timeout-minutes: 5
         run: |
@@ -128,6 +147,16 @@ jobs:
           python -m platformio pkg install -g --skip-dependencies -p "platformio/ststm32@${PLATFORMIO_STSTM32_VERSION}"
           python -m platformio pkg install -g --skip-dependencies -p "platformio/raspberrypi@${PLATFORMIO_RASPBERRYPI_VERSION}"
           python -m platformio pkg install -g --skip-dependencies -p "platformio/atmelmegaavr@${PLATFORMIO_ATMELMEGAAVR_VERSION}"
+      - name: Save the PlatformIO download cache
+        # Default branch only, like every other cache in this repo: re-saving
+        # the same entry from a branch run only evicts main's (CACHE-003).
+        if: always() && github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.platformio-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.platformio/.cache
+          key: platformio-archives-${{ runner.os }}-${{ env.PLATFORMIO_CORE_VERSION }}-${{ env.PLATFORMIO_ATMELAVR_VERSION }}-${{ env.PLATFORMIO_ATMELMEGAAVR_VERSION }}-${{ env.PLATFORMIO_ESPRESSIF32_VERSION }}-${{ env.PLATFORMIO_ESPRESSIF8266_VERSION }}-${{ env.PLATFORMIO_RASPBERRYPI_VERSION }}-${{ env.PLATFORMIO_STSTM32_VERSION }}-${{ env.PLATFORMIO_TEENSY_VERSION }}
+
       - name: Validate board JSONs match PlatformIO
         run: python ci/validate_boards.py
       - name: Validate ESP32 flash offsets match authoritative source
