@@ -651,11 +651,13 @@ async fn streaming_download_gives_up_when_the_server_ignores_range() {
         !temp.path().join("file.part").exists(),
         "the part file must be cleaned up on hard failure"
     );
-    // One attempt makes progress (0 -> 10), then every later attempt
-    // re-sends the same prefix, so the no-progress budget ends it.
-    assert!(
-        request_count.load(Ordering::SeqCst) >= FAST_RETRY_TIMING.max_attempts as usize,
-        "should have spent the no-progress budget"
+    // One attempt makes progress (0 -> 10), then every later attempt restarts
+    // the body from zero; `restart_tests` pins that those count as no-progress
+    // attempts, so five of them end the loop on the sixth request.
+    assert_eq!(
+        request_count.load(Ordering::SeqCst),
+        6,
+        "one progressing attempt plus five restarts that spent the stall budget"
     );
 }
 
