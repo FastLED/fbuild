@@ -475,8 +475,8 @@ async fn run_uv_with_budget(
             // build log gets (FastLED/fbuild#2560).
             FbuildError::PackageError(format!(
                 "pinned esptool source needs uv for isolated Python dependencies \
-                 (budget {}ms for a cold interpreter + wheel install): {error}",
-                budget.as_millis()
+                 (budget {} for a cold interpreter + wheel install): {error}",
+                format_budget(budget)
             ))
         })?;
     if output.success() {
@@ -486,6 +486,17 @@ async fn run_uv_with_budget(
             "uv could not install pinned esptool source (exit {}): {} {}",
             output.exit_code, output.stdout, output.stderr
         )))
+    }
+}
+
+/// A budget as a build log should read it: `900s`, or `200ms` when it is not a
+/// whole number of seconds.
+fn format_budget(budget: Duration) -> String {
+    let millis = budget.as_millis();
+    if millis.is_multiple_of(1000) {
+        format!("{}s", millis / 1000)
+    } else {
+        format!("{}ms", millis)
     }
 }
 

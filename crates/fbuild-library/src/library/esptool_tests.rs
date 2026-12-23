@@ -429,6 +429,15 @@ fn uv_tool_install_budget_is_the_cold_package_install_class() {
     );
 }
 
+/// `900s`, not `900000ms`: the budget is read by a human scanning a failed
+/// build log.
+#[test]
+fn a_whole_second_budget_is_formatted_in_seconds() {
+    assert_eq!(format_budget(Duration::from_secs(900)), "900s");
+    assert_eq!(format_budget(Duration::from_millis(200)), "200ms");
+    assert_eq!(format_budget(Duration::from_millis(1500)), "1500ms");
+}
+
 /// A provisioning slower than its budget must report **which** budget it
 /// missed. That message is the whole diagnosis a build log gets, and it is what
 /// separates "uv was slower than we allowed" from "uv is broken" (#2560).
