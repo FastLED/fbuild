@@ -83,6 +83,13 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 60
+    # FastLED/fbuild#2413: the cancel step below calls `gh run cancel`, an
+    # `actions: write` operation, while the workflow-level block narrows the
+    # token to `contents: read`. A job-level block overrides it -- the same
+    # pattern this file's `queue-cache-janitor` already uses.
+    permissions:
+      contents: read
+      actions: write
     env:
       # Link the system OpenSSL instead of vendoring one into the Dylint
       # driver closure, and bound a stuck driver probe (kernal-api ci.yml,
@@ -217,6 +224,20 @@ jobs:
               printf '%s\n' "$identity" > "$SOLDR_DYLINT_SUCCESS_MARKER"
             fi
           fi
+
+      # FastLED/fbuild#2413: a red PR must release its runner instead of
+      # finishing jobs that no longer matter. `linux` and `ci-summary` need this
+      # job, so a sentinel job would start too late to cancel anything -- the
+      # cancel is the LAST STEP of the failing job itself (kernal-api ci.yml
+      # precedent). Pull requests only: on `push`/`merge_group` a cancelled run
+      # would erase the record of which job failed, and `!cancelled()` leaves an
+      # already-superseded run alone.
+      - name: Cancel the run (this job failed)
+        if: failure() && !cancelled() && github.event_name == 'pull_request'
+        run: gh run cancel ${{ github.run_id }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
 
   # GEN-022 (forge-ci/ci.yml#405): a merge-queue run ends with the cache
   # janitor, which needs every other job and never cancels a sweep.
