@@ -782,6 +782,63 @@ class FractionalWorkflowTests(unittest.TestCase):
                     f"paths: filter wrongly covers {unrelated}",
                 )
 
+    def test_validate_boards_caches_the_platform_tarballs(self):
+        """FastLED/fbuild#2413 proposal 1: PlatformIO package caching.
+
+        `validate-boards.yml` cold-downloads seven platform packages before it
+        can diff a board JSON (measured 2026-12-23: 31.0 s cold vs 7.1 s with
+        `~/.platformio/.cache` restored on an idle host). Cache the ARCHIVES,
+        not the unpacked `~/.platformio/platforms` tree: the tarballs are
+        ~16 MiB while the unpacked tree is ~363 MiB (ststm32 alone ships a
+        331 MiB `misc/`), so a restored archive set unpacks locally and a miss
+        still has to download.
+        """
+        workflow = self.load("validate-boards.yml")
+        job = workflow["jobs"]["validate-boards"]
+        versions = sorted(
+            name
+            for name in job["env"]
+            if name.startswith("PLATFORMIO_") and name.endswith("_VERSION")
+        )
+        steps = job["steps"]
+        by_id = {step["id"]: step for step in steps if step.get("id")}
+        self.assertIn(
+            "platformio-cache", by_id, "validate-boards.yml has no PlatformIO cache"
+        )
+        restore = by_id["platformio-cache"]
+        self.assertEqual("actions/cache/restore@v5", restore["uses"])
+        self.assertEqual("~/.platformio/.cache", restore["with"]["path"])
+        # A self-hosted slot keeps its own persistent cache: restoring a GHA
+        # layer there is dead weight (FastLED/fbuild#2410 item 3).
+        self.assertIn("runner.environment != 'self-hosted'", restore["if"])
+        # The restore has to land before the first download, or it buys nothing.
+        self.assertLess(
+            steps.index(restore),
+            next(
+                i
+                for i, step in enumerate(steps)
+                if step.get("name") == "Install PlatformIO"
+            ),
+        )
+        key = restore["with"]["key"]
+        self.assertNotIn("restore-keys", restore["with"], "a cross-key restore")
+        for version in versions:
+            with self.subTest(version=version):
+                self.assertIn(f"env.{version}", key)
+        by_name = {step["name"]: step for step in steps if step.get("name")}
+        self.assertIn(
+            "Save the PlatformIO download cache",
+            by_name,
+            "validate-boards.yml never saves the PlatformIO cache",
+        )
+        save = by_name["Save the PlatformIO download cache"]
+        self.assertEqual("actions/cache/save@v5", save["uses"])
+        self.assertEqual(key, save["with"]["key"])
+        # Default branch only, and only on a miss: re-saving an entry another
+        # branch already wrote evicts it (CACHE-003).
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+        self.assertIn("steps.platformio-cache.outputs.cache-hit != 'true'", save["if"])
+
     def test_dylint_concurrency_distinguishes_each_call_site(self):
         """A ci-full PR calls dylint.yml twice in ONE run: the lanes must differ.
 
