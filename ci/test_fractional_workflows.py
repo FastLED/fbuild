@@ -1168,10 +1168,57 @@ class FractionalWorkflowTests(unittest.TestCase):
                     any(fnmatch.fnmatch(name, pattern) for pattern in paths),
                     f"OWNED_FILE {name} is outside the paths filter",
                 )
-        # This bounds the trigger, not the coverage: both hosts must stay in
-        # the matrix so a dispatch still measures the cross-host union.
-        include = workflow["jobs"]["inventory"]["strategy"]["matrix"]["include"]
-        self.assertEqual({"linux", "windows"}, {entry["host"] for entry in include})
+        # This bounds the trigger, not the coverage: both hosts must stay
+        # reachable so a dispatch still measures the cross-host union. They are
+        # separate jobs, not matrix legs, so the Windows leg can leave the PR
+        # path (test_platform_boundary_research_windows_leg_leaves_the_pr_path).
+        jobs = workflow["jobs"]
+        self.assertEqual({"inventory", "inventory-windows"}, set(jobs))
+        self.assertEqual(
+            {"linux", "windows"},
+            {job["name"].rsplit("(", 1)[-1].rstrip(")") for job in jobs.values()},
+        )
+
+    def test_platform_boundary_research_windows_leg_leaves_the_pr_path(self):
+        # FastLED/fbuild#2413 proposal 1 (windows leg): the matrix ran the same
+        # inventory on a hosted Windows runner (~2m 40s, cold setup-soldr) for
+        # every surface-touching PR, while the Linux leg had already re-derived
+        # it. Split the hosts into separate jobs so the Windows leg can be
+        # bound to the scheduled / dispatched path; the Linux leg keeps the PR
+        # path, and a dispatch still measures the cross-host union.
+        workflow = self.load("platform-boundary-research.yml")
+        trigger = workflow[True]
+        self.assertIn("schedule", trigger)
+        self.assertIn("workflow_dispatch", trigger)
+        jobs = workflow["jobs"]
+        linux, windows = jobs["inventory"], jobs["inventory-windows"]
+        self.assertEqual("ubuntu-latest", linux["runs-on"])
+        self.assertEqual("windows-latest", windows["runs-on"])
+        # The PR path must stay un-gated (it is already bounded by `paths:`)
+        # and must not be a matrix, whose legs cannot be gated individually.
+        self.assertNotIn("if", linux)
+        self.assertNotIn("strategy", linux)
+        self.assertIn("github.event_name != 'pull_request'", windows["if"])
+
+        # One step source: a bounded leg that drifts from the PR leg would
+        # silently stop proving what the PR leg proves.
+        def normalised(job):
+            dump = yaml.safe_dump(job["steps"], sort_keys=False)
+            for host in ("windows", "linux"):
+                dump = dump.replace(host, "<host>")
+            return dump
+
+        self.assertEqual(normalised(linux), normalised(windows))
+        # Each leg must still ask the walker for ITS host's inventory (the
+        # placeholder survived the normalisation above).
+        self.assertIn("--host-label", normalised(linux))
+        self.assertIn("<host>", normalised(linux))
+        run_step = next(
+            step
+            for step in windows["steps"]
+            if step.get("name") == "Check deterministic inventory"
+        )
+        self.assertIn("--host-label windows", run_step["run"])
 
     def test_fast_matrix_matches_selected_boards(self):
         selected = [
