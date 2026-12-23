@@ -10,10 +10,17 @@ name: Actions cache budget (#2519)
 # the fleet's 10 GiB cap, not this budget, so both sweeps share the
 # `cache-janitor` group and cannot race each other (or a release batch).
 on:
-  # 06:23 UTC, deliberately off the hour and clear of the other nightlies
-  # (02:30 hw-ci, 04:00 acceptance-205, 09:17 benchmark, 11:00 platforms).
+  # Every 6 h at :23, deliberately off the hour and clear of the other
+  # nightlies (02:30 hw-ci, 04:00 acceptance-205, 09:17 benchmark, 11:00
+  # platforms). One sweep a day cannot hold a budget against a population that
+  # refreshes inside a day: the 2026-12-23 06:23 UTC run listed "87 cache
+  # entries, 9.65 GiB" where every entry was younger than the script's 12 h
+  # freshness guard, so it planned zero deletions and finished green -- the repo
+  # was still 9.03 GiB across 185 entries at 22:40 UTC. Four sweeps a day shrink
+  # the window in which an over-budget repo has no eligible entry from 24 h to
+  # 6 h; the sweep itself is ~8 s of API calls on the forge-quick tier.
   schedule:
-    - cron: '23 6 * * *'
+    - cron: '23 */6 * * *'
   workflow_dispatch:
 
 # Non-PR events key on run_id so each gets its own group -- a shared group

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ci.prune_actions_caches import (
     CacheEntry,
+    over_budget_without_candidates,
     parse_caches,
     plan_deletions,
     render_plan,
@@ -180,6 +181,94 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(1, text.count("DELETE"))
 
 
+class OverBudgetWarningTests(unittest.TestCase):
+    """A mutating sweep that deletes nothing must not read as a quiet tick.
+
+    FastLED/fbuild#2519 AC2 is "< 4 GiB 24 h after the sweep", which a green
+    run that planned zero deletions cannot deliver -- and nothing in the log
+    said so (measured 2026-12-23: 87 entries / 9.65 GiB, oldest 9.9 h).
+    """
+
+    def _fresh_cohort(self) -> list[CacheEntry]:
+        return [
+            entry(
+                "setup-soldr-buildcache-v3-linux-x64-a", mib=3000, age_hours=0.5, id_=1
+            ),
+            entry(
+                "setup-soldr-buildcache-v3-macos-x64-b", mib=3800, age_hours=9.9, id_=2
+            ),
+        ]
+
+    def test_only_fresh_entries_over_budget_names_the_wait(self):
+        entries = self._fresh_cohort()
+        message = over_budget_without_candidates(
+            entries,
+            prefixes=(),
+            keep=None,
+            min_age_hours=12,
+            target_gib=4,
+            now=NOW,
+        )
+        self.assertIn("6.64 GiB is over the 4.00 GiB budget", message)
+        self.assertIn("none of the 2 entries is older than 12.0 h", message)
+        self.assertIn("oldest 9.9 h", message)
+        # 9.9 h old is 2.1 h short of the guard.
+        self.assertIn("eligible at 2026-12-17T14:06Z", message)
+        self.assertIn("cache-budget.yml", message)
+
+    def test_a_prunable_candidate_is_not_a_warning(self):
+        entries = [
+            entry(
+                "setup-soldr-buildcache-v3-linux-x64-old", mib=3000, age_hours=48, id_=1
+            ),
+            entry(
+                "setup-soldr-buildcache-v3-linux-x64-new", mib=3800, age_hours=1, id_=2
+            ),
+        ]
+        self.assertEqual(
+            "",
+            over_budget_without_candidates(
+                entries,
+                prefixes=(),
+                keep=None,
+                min_age_hours=12,
+                target_gib=4,
+                now=NOW,
+            ),
+        )
+
+    def test_inside_the_budget_is_silent(self):
+        entries = [
+            entry(
+                "setup-soldr-buildcache-v3-linux-x64-a", mib=100, age_hours=0.5, id_=1
+            )
+        ]
+        self.assertEqual(
+            "",
+            over_budget_without_candidates(
+                entries,
+                prefixes=(),
+                keep=None,
+                min_age_hours=12,
+                target_gib=4,
+                now=NOW,
+            ),
+        )
+
+    def test_no_target_means_nothing_to_enforce(self):
+        self.assertEqual(
+            "",
+            over_budget_without_candidates(
+                self._fresh_cohort(),
+                prefixes=(),
+                keep=None,
+                min_age_hours=12,
+                target_gib=None,
+                now=NOW,
+            ),
+        )
+
+
 STUB = '''#!/usr/bin/env python3
 """Stand-in for `gh api` over an `actions/caches` inventory kept in a file."""
 import json
@@ -257,6 +346,20 @@ class CliTests(unittest.TestCase):
             code = main(argv)
         return code, buffer.getvalue()
 
+    def _run_stderr(self, argv: list[str]) -> tuple[int, str]:
+        import contextlib
+        import io
+
+        from ci.prune_actions_caches import main
+
+        buffer = io.StringIO()
+        with (
+            contextlib.redirect_stderr(buffer),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = main(argv)
+        return code, buffer.getvalue()
+
     def test_dry_run_reports_the_fresh_entry_as_kept(self):
         with tempfile.TemporaryDirectory() as raw:
             self._stub(Path(raw))
@@ -268,6 +371,45 @@ class CliTests(unittest.TestCase):
         # the entry a job touched minutes ago is inside the 12 h guard
         self.assertEqual(1, out.count("DELETE"))
         self.assertEqual("", deleted)
+
+    def test_apply_over_budget_with_a_fresh_cohort_warns_on_stderr(self):
+        """The wiring: `main()` says why a green `--apply` deleted nothing."""
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self._stub(tmp)
+            state = tmp / "caches.json"
+            now = datetime.now(UTC)
+            state.write_text(
+                json.dumps(
+                    {
+                        "total_count": 2,
+                        "actions_caches": [
+                            {
+                                "id": 21,
+                                "key": "setup-soldr-buildcache-v3-linux-x64-fresh-a",
+                                "size_in_bytes": 3000 * MIB,
+                                "created_at": iso(now - timedelta(minutes=30)),
+                                "last_accessed_at": iso(now - timedelta(minutes=30)),
+                            },
+                            {
+                                "id": 22,
+                                "key": "setup-soldr-buildcache-v3-linux-x64-fresh-b",
+                                "size_in_bytes": 3800 * MIB,
+                                "created_at": iso(now - timedelta(hours=1)),
+                                "last_accessed_at": iso(now - timedelta(hours=1)),
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, err = self._run_stderr(
+                ["--prefix", "setup-soldr-", "--target-gib", "4", "--apply"]
+            )
+        self.assertEqual(0, code)
+        self.assertIn("WARNING:", err)
+        self.assertIn("over the 4.00 GiB budget", err)
+        self.assertIn("none of the 2 entries is older than 12.0 h", err)
 
     def test_apply_deletes_only_the_selected_entry_and_refetches(self):
         with tempfile.TemporaryDirectory() as raw:
