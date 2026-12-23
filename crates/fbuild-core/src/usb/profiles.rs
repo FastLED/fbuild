@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use super::data::ONLINE_CACHE_TTL_SECS;
+use super::fetch::{RetryPolicy, USB_FETCH_RETRY_POLICY, fetch_bytes_with_policy};
 
 pub const USB_PROFILES_SCHEMA_VERSION: u64 = 1;
 pub const USB_PROFILES_URL: &str = "https://fastled.github.io/boards/usb-profiles.json";
@@ -231,30 +231,24 @@ fn fetch_verified_pair(
     meta_url: &str,
     profiles_url: &str,
 ) -> Result<(Vec<u8>, Vec<u8>, InstalledProfiles), String> {
-    let client = crate::http::blocking_client(Duration::from_secs(15));
-    let meta = fetch_bytes(&client, meta_url)?;
+    fetch_verified_pair_with_policy(meta_url, profiles_url, USB_FETCH_RETRY_POLICY)
+}
+
+fn fetch_verified_pair_with_policy(
+    meta_url: &str,
+    profiles_url: &str,
+    policy: RetryPolicy,
+) -> Result<(Vec<u8>, Vec<u8>, InstalledProfiles), String> {
+    let client = crate::http::blocking_client(policy.per_attempt_timeout);
+    let meta = fetch_bytes_with_policy(&client, meta_url, policy)?;
     // Metadata is deliberately fetched first. Its schema and digest bind the
     // second response so a site rebuild between requests fails closed.
     let parsed_meta: PublishedMeta =
         serde_json::from_slice(&meta).map_err(|error| format!("metadata JSON: {error}"))?;
     validate_meta(&parsed_meta)?;
-    let profiles = fetch_bytes(&client, profiles_url)?;
+    let profiles = fetch_bytes_with_policy(&client, profiles_url, policy)?;
     let installed = decode_verified(&meta, &profiles)?;
     Ok((meta, profiles, installed))
-}
-
-fn fetch_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, String> {
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|error| format!("GET {url}: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!("GET {url}: HTTP {}", response.status()));
-    }
-    Ok(response
-        .bytes()
-        .map_err(|error| format!("read {url}: {error}"))?
-        .to_vec())
 }
 
 fn decode_verified(meta_bytes: &[u8], profile_bytes: &[u8]) -> Result<InstalledProfiles, String> {
@@ -517,6 +511,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     static PROFILE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -727,5 +722,140 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("schema"));
         assert_eq!(server.join().unwrap(), 0);
+    }
+
+    const FAST_TEST_POLICY: RetryPolicy = RetryPolicy {
+        max_attempts: 3,
+        backoffs: &[Duration::from_millis(10), Duration::from_millis(20)],
+        per_attempt_timeout: Duration::from_secs(2),
+        max_total_duration: Duration::from_secs(5),
+    };
+
+    fn write_http_200(stream: &mut std::net::TcpStream, body: &str) {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        stream.flush().unwrap();
+    }
+
+    #[test]
+    fn populate_profiles_retries_transient_body_decode_error_and_installs() {
+        let _guard = PROFILE_TEST_LOCK.lock().unwrap();
+        clear_profiles_for_tests();
+        let meta_body = fixture_meta(SYNTHETIC_ARTIFACT, 1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_meta = meta_body.clone();
+        let server = std::thread::spawn(move || {
+            let mut request_count = 0usize;
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request);
+                request_count += 1;
+                match step {
+                    0 => write_http_200(&mut stream, &server_meta),
+                    1 => {
+                        // Simulate GitHub Pages closing mid-body on usb-profiles.json
+                        // (FastLED/fbuild#2567: `error decoding response body`).
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 512\r\nConnection: close\r\n\r\n{\"truncated\":",
+                        );
+                        let _ = stream.flush();
+                    }
+                    _ => write_http_200(&mut stream, SYNTHETIC_ARTIFACT),
+                }
+            }
+            request_count
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let meta_path = temp.path().join("_meta.json");
+        let profiles_path = temp.path().join("usb-profiles.json");
+        assert!(populate_profiles_from_paths_and_urls(
+            &meta_path,
+            &profiles_path,
+            &format!("http://{address}/_meta.json"),
+            &format!("http://{address}/usb-profiles.json"),
+        ));
+        assert_eq!(server.join().unwrap(), 3);
+        assert_eq!(profiles_for(0xfeed, 0xc0de).len(), 1);
+        assert_eq!(
+            board_profile("synthetic-alias")
+                .unwrap()
+                .primary_compile_identity,
+            Some((0xfeed, 0xc0de))
+        );
+    }
+
+    #[test]
+    fn fetch_verified_pair_retries_transient_503_on_manifest() {
+        let _guard = PROFILE_TEST_LOCK.lock().unwrap();
+        let meta_body = fixture_meta(SYNTHETIC_ARTIFACT, 1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request);
+                match step {
+                    0 => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.flush();
+                    }
+                    1 => write_http_200(&mut stream, &meta_body),
+                    _ => write_http_200(&mut stream, SYNTHETIC_ARTIFACT),
+                }
+            }
+        });
+
+        let (_meta, _profiles, installed) = fetch_verified_pair_with_policy(
+            &format!("http://{address}/_meta.json"),
+            &format!("http://{address}/usb-profiles.json"),
+            FAST_TEST_POLICY,
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(installed.identities.len(), 1);
+    }
+
+    #[test]
+    fn fetch_verified_pair_permanent_failure_fails_cleanly() {
+        let _guard = PROFILE_TEST_LOCK.lock().unwrap();
+        clear_profiles_for_tests();
+        let meta_body = fixture_meta(SYNTHETIC_ARTIFACT, 1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for step in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request);
+                if step == 0 {
+                    write_http_200(&mut stream, &meta_body);
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let error = fetch_verified_pair_with_policy(
+            &format!("http://{address}/_meta.json"),
+            &format!("http://{address}/usb-profiles.json"),
+            FAST_TEST_POLICY,
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("404"), "unexpected error: {error}");
+        assert!(profiles_for(0xfeed, 0xc0de).is_empty());
     }
 }

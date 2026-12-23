@@ -19,6 +19,7 @@
 pub mod data;
 #[cfg(test)]
 pub mod embedded;
+mod fetch;
 pub mod profiles;
 pub mod recovery;
 pub mod resolver;

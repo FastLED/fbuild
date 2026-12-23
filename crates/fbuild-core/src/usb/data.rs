@@ -54,6 +54,7 @@
 //! deterministic unknown labels.
 
 use super::UsbInfo;
+use super::fetch::{USB_FETCH_RETRY_POLICY, fetch_bytes_with_policy};
 use prost::Message;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -61,6 +62,7 @@ use std::path::Path;
 #[cfg(test)]
 use std::sync::OnceLock;
 use std::sync::RwLock;
+#[cfg(test)]
 use std::time::Duration;
 
 /// FastLED/boards published registry (canonical USB VID:PID source).
@@ -385,7 +387,7 @@ fn fetch_overlay_to(path: &Path, url: &str) -> Result<(), String> {
 }
 
 fn fetch_overlay_to_inner(path: &Path, url: &str) -> Result<(), String> {
-    let client = crate::http::blocking_client(Duration::from_secs(15));
+    let client = crate::http::blocking_client(USB_FETCH_RETRY_POLICY.per_attempt_timeout);
     fetch_overlay_to_inner_with_client(path, &client, url)
 }
 
@@ -394,14 +396,7 @@ fn fetch_overlay_to_inner_with_client(
     client: &reqwest::blocking::Client,
     url: &str,
 ) -> Result<(), String> {
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("http get: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("http status {}", response.status()));
-    }
-    let body = response.bytes().map_err(|e| format!("body read: {e}"))?;
+    let body = fetch_bytes_with_policy(client, url, USB_FETCH_RETRY_POLICY)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
     }
