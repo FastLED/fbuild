@@ -415,6 +415,46 @@ fn registry_esptool_uses_published_source_archives() {
     }
 }
 
+/// `uv tool install` builds esptool's interpreter + wheel closure on a cold
+/// runner: that is a package-install budget, and 300 s (a `python -m venv`
+/// budget) is what a cold Windows runner exceeded mid-download (FastLED/fbuild#2560).
+/// Keep it in the cold-package-install class instead of regressing to a
+/// create-a-venv one.
+#[test]
+fn uv_tool_install_budget_is_the_cold_package_install_class() {
+    assert!(
+        UV_TOOL_INSTALL_TIMEOUT >= Duration::from_secs(900),
+        "uv provisioning budget regressed to {}ms",
+        UV_TOOL_INSTALL_TIMEOUT.as_millis()
+    );
+}
+
+/// A provisioning slower than its budget must report **which** budget it
+/// missed. That message is the whole diagnosis a build log gets, and it is what
+/// separates "uv was slower than we allowed" from "uv is broken" (#2560).
+#[tokio::test]
+async fn run_uv_names_the_budget_a_slow_provisioning_exceeded() {
+    let (program, flag, body) = slow_provisioning_command();
+    let budget = Duration::from_millis(200);
+    let error = run_uv_with_budget(&[program, flag, body], None, budget)
+        .await
+        .expect_err("a provisioning slower than its budget must fail");
+    let message = error.to_string();
+    assert!(message.contains("budget 200ms"), "{message}");
+    assert!(message.contains("timed out"), "{message}");
+}
+
+/// A command that outlives a sub-second budget on every host without needing
+/// `uv` or a network. `cmd`'s `timeout` refuses a redirected stdin, and there is
+/// no `sleep` executable on Windows, so the Windows arm waits on a ping.
+fn slow_provisioning_command() -> (&'static str, &'static str, &'static str) {
+    if fbuild_core::platform::host::is_windows() {
+        ("cmd", "/C", "ping -n 4 localhost > NUL")
+    } else {
+        ("sh", "-c", "sleep 3")
+    }
+}
+
 /// The byte budget is only real if the alternative is still reachable: the
 /// source archive needs `uv` + an interpreter, and a host that cannot build
 /// that environment must degrade to the 82 MiB standalone binary rather than

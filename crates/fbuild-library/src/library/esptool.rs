@@ -41,6 +41,7 @@
 //! which strips everything but the `FBUILD_` prefix (FastLED/fbuild#1220).
 
 use std::path::Path;
+use std::time::Duration;
 
 use fbuild_core::{FbuildError, Result, path::NormalizedPath, subprocess::run_command};
 
@@ -49,6 +50,19 @@ use crate::{CacheSubdir, PackageBase};
 /// Environment variable that overrides esptool resolution with an explicit
 /// executable path, bypassing provisioning entirely (FastLED/fbuild#1220).
 pub const ESPTOOL_PATH_ENV_VAR: &str = "FBUILD_ESPTOOL_PATH";
+
+/// Wall-clock budget for the `uv tool install` that builds esptool's private
+/// environment.
+///
+/// `uv tool install` is a **cold package install**, not a script run: on a
+/// runner with no uv cache it downloads a CPython interpreter, creates the venv
+/// and installs esptool's dependency closure. The ESP-IDF environment budgets
+/// the same class at 900 s and gives only `python -m venv` 300 s
+/// (`PIP_INSTALL_TIMEOUT` / `VENV_CREATE_TIMEOUT` in fbuild-toolchain's
+/// `esp_idf_python`). This replaces an inline 300 s, which a cold Windows runner
+/// exceeded mid-download, so the whole ESP32 build failed with a provisioning
+/// timeout (FastLED/fbuild#2560).
+const UV_TOOL_INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Resolve [`ESPTOOL_PATH_ENV_VAR`] into an executable path.
 ///
@@ -443,11 +457,26 @@ fn source_esptool_binary(dir: &Path) -> Option<NormalizedPath> {
 }
 
 async fn run_uv(args: &[&str], env: Option<&[(&str, &str)]>) -> Result<()> {
-    let output = run_command(args, None, env, Some(std::time::Duration::from_secs(300)))
+    run_uv_with_budget(args, env, UV_TOOL_INSTALL_TIMEOUT).await
+}
+
+/// [`run_uv`] with an explicit budget, split out so the timeout path is
+/// exercisable in a test instead of after a 15-minute wait.
+async fn run_uv_with_budget(
+    args: &[&str],
+    env: Option<&[(&str, &str)]>,
+    budget: Duration,
+) -> Result<()> {
+    let output = run_command(args, None, env, Some(budget))
         .await
         .map_err(|error| {
+            // Name the budget: "uv was slower than we allowed" and "uv is broken"
+            // are different defects, and this message is the whole diagnosis a
+            // build log gets (FastLED/fbuild#2560).
             FbuildError::PackageError(format!(
-                "pinned esptool source needs uv for isolated Python dependencies: {error}"
+                "pinned esptool source needs uv for isolated Python dependencies \
+                 (budget {}ms for a cold interpreter + wheel install): {error}",
+                budget.as_millis()
             ))
         })?;
     if output.success() {
