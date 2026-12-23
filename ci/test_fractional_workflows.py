@@ -350,6 +350,31 @@ class FractionalWorkflowTests(unittest.TestCase):
                 if permissions:
                     self.assertEqual("write", permissions.get("actions"))
 
+    def test_dylint_job_cancels_the_run_on_pr_failure(self):
+        """A red PR releases its dylint runner instead of finishing the run (#2413).
+
+        `dylint` is the last build-cheap gate of the PR lane: `linux` and
+        `ci-summary` wait for it, so nothing downstream can cancel anything in
+        time -- the cancel must be the LAST STEP of the failing job itself
+        (kernal-api ci.yml precedent). Pull requests only: on `push`/
+        `merge_group` a cancelled run would erase the record of which job
+        failed. `gh run cancel` is an `actions: write` call and dylint.yml
+        narrows the workflow token to `contents: read`, so the job re-grants it
+        explicitly -- the same pattern as its `queue-cache-janitor`.
+        """
+        job = self.load("dylint.yml")["jobs"]["dylint"]
+        cancel = job["steps"][-1]
+        self.assertEqual("Cancel the run (this job failed)", cancel["name"])
+        self.assertIn("gh run cancel ${{ github.run_id }}", cancel["run"])
+        self.assertIn("failure()", cancel["if"])
+        self.assertIn("!cancelled()", cancel["if"])
+        self.assertIn("github.event_name == 'pull_request'", cancel["if"])
+        self.assertEqual("${{ github.token }}", cancel["env"]["GH_TOKEN"])
+        self.assertEqual("${{ github.repository }}", cancel["env"]["GH_REPO"])
+        permissions = job.get("permissions") or {}
+        self.assertEqual("read", permissions.get("contents"))
+        self.assertEqual("write", permissions.get("actions"))
+
     def test_ubuntu_setup_uv_steps_do_not_pass_unsupported_python_version(self):
         """astral-sh/setup-uv@v3 rejects python-version with schema warnings (#2397)."""
         jobs = self.load("check-ubuntu.yml")["jobs"]
