@@ -228,6 +228,39 @@ class LintCoverageTests(unittest.TestCase):
             f"{uncovered}",
         )
 
+    def test_every_judged_ui_fixture_asserts_a_diagnostic(self) -> None:
+        # A *silent* case proves nothing and is worse than a missing one: an
+        # empty (or absent) `.stderr` makes compiletest expect no output, so a
+        # lint whose detection silently stopped matching still reports
+        # `test ... ok`. `ban_std_thread_sleep` and `ban_std_sync_mutex_in_async`
+        # were dead exactly that way -- rustc 1.102 nests the item behind
+        # internal grouping modules, so `std::thread::sleep` reports
+        # `std::thread::functions::sleep` (FastLED/fbuild#2539).
+        #
+        # Convention: `disallowed.rs` must produce a diagnostic (snapshot
+        # required), `allowed.rs` is the negative control (no snapshot).
+        library = ROOT / DYLINT_LIBRARY
+        source = (library / "tests" / "ui.rs").read_text(encoding="utf-8")
+        cases = [Path(case) for case in re.findall(r'"(\.\/ui/[^"]+)"', source)]
+        self.assertTrue(cases, "UI_CASES is empty")
+        silent = []
+        for case in cases:
+            for fixture in sorted((library / case).rglob("*.rs")):
+                if fixture.stem == "allowed":
+                    continue
+                snapshot = fixture.with_suffix(".stderr")
+                if not snapshot.is_file() or not snapshot.read_text(
+                    encoding="utf-8"
+                ).strip():
+                    silent.append(str(fixture.relative_to(ROOT)))
+        self.assertEqual(
+            silent,
+            [],
+            "judged UI fixtures whose `.stderr` snapshot is empty or missing "
+            "(compiletest then expects no output, so the case cannot fail and "
+            f"proves nothing): {silent}",
+        )
+
     def test_every_ui_snapshot_is_registered_as_a_case(self) -> None:
         # A snapshot nobody runs proves nothing: `ban_unrooted_tempdir` shipped
         # fixtures that were never in `UI_CASES`, so its lint was never judged.

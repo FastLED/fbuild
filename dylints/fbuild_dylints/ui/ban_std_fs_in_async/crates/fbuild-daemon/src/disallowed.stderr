@@ -1,0 +1,16 @@
+error: `std::fs::read_to_string` blocks the tokio worker. Use `fbuild_core::fs::*` (async) or wrap in `tokio::task::spawn_blocking` if a synchronous filesystem call is genuinely required. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:4:5
+   |
+LL |     std::fs::read_to_string("config.yaml")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_std_fs_in_async)]` on by default
+
+error: `std::fs::read_to_string` blocks the tokio worker. Use `fbuild_core::fs::*` (async) or wrap in `tokio::task::spawn_blocking` if a synchronous filesystem call is genuinely required. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:4:5
+   |
+LL |     std::fs::read_to_string("config.yaml")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+
