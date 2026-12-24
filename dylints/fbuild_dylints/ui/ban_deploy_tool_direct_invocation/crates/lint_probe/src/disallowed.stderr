@@ -1,0 +1,10 @@
+error: `Command::new("esptool")` outside fbuild-deploy bypasses the `fbuild deploy` contract (no post-deploy serial recovery, no emulator routing, no consistent error surface). Route through `fbuild-deploy`'s `Deployer` API or run via `fbuild deploy`.
+  --> $DIR/disallowed.rs:4:18
+   |
+LL |     let _child = std::process::Command::new("esptool");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_deploy_tool_direct_invocation)]` on by default
+
+error: aborting due to 1 previous error
+

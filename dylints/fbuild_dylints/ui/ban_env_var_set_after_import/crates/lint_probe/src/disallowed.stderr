@@ -1,0 +1,16 @@
+error: `std::env::set_var` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Process-global env-var mutation has order-of-init hazards: any module that already read the variable into a `static`/`OnceLock` silently captures the pre-mutation value. Set the env var in `main()` before any module reads it, or pass the value explicitly as a function argument. See FastLED/fbuild#840.
+  --> $DIR/disallowed.rs:6:5
+   |
+LL |     std::env::set_var("FBUILD_FIXTURE_MODE", "1");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_env_var_set_after_import)]` on by default
+
+error: `std::env::set_var` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Process-global env-var mutation has order-of-init hazards: any module that already read the variable into a `static`/`OnceLock` silently captures the pre-mutation value. Set the env var in `main()` before any module reads it, or pass the value explicitly as a function argument. See FastLED/fbuild#840.
+  --> $DIR/disallowed.rs:6:5
+   |
+LL |     std::env::set_var("FBUILD_FIXTURE_MODE", "1");
+   |     ^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

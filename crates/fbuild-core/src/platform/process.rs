@@ -97,12 +97,15 @@ impl ContainedChild {
 }
 
 /// Configure the process-wide originator applied to contained children.
+///
+/// Lazy `get_or_init` rather than `OnceLock::set`: the first originator wins
+/// and a later call is a no-op by construction instead of a silently ignored
+/// `set` result (FastLED/fbuild#840, lint `require_oncelock_install_before_use`).
 pub fn init_containment(originator: &str) -> std::io::Result<()> {
-    if CONTAINMENT.get().is_some() {
-        return Ok(());
+    if CONTAINMENT.get().is_none() {
+        let group = running_process::ContainedProcessGroup::with_originator(originator)?;
+        CONTAINMENT.get_or_init(|| group);
     }
-    let group = running_process::ContainedProcessGroup::with_originator(originator)?;
-    let _ = CONTAINMENT.set(group);
     Ok(())
 }
 

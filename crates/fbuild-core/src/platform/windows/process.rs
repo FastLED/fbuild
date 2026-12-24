@@ -61,7 +61,7 @@ pub(crate) fn daemon_graceful_termination_budget() -> std::time::Duration {
 pub(crate) fn register_daemon_shutdown_handler(
     shutdown_tx: tokio::sync::watch::Sender<bool>,
 ) -> std::io::Result<()> {
-    let _ = SHUTDOWN_TX.set(shutdown_tx);
+    SHUTDOWN_TX.get_or_init(|| shutdown_tx);
     // SAFETY: the callback has the required system ABI and process lifetime.
     let registered = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), 1) };
     if registered == 0 {
@@ -433,12 +433,17 @@ fn ensure_job() -> std::io::Result<Handle> {
         unsafe { CloseHandle(job) };
         return Err(error);
     }
-    if let Err(loser) = TOKIO_JOB.set(JobHandle(job)) {
+    // Lazy `get_or_init` rather than `OnceLock::set`: the loser of the race is
+    // visible as a different handle, so the extra job must still be closed
+    // exactly once (FastLED/fbuild#840, lint
+    // `require_oncelock_install_before_use`).
+    let installed = TOKIO_JOB.get_or_init(|| JobHandle(job));
+    if installed.0 != job {
         // SAFETY: another thread installed the process-lifetime job first;
-        // `loser` is the valid, unshared handle created by this thread.
-        unsafe { CloseHandle(loser.0) };
+        // `job` is the valid, unshared handle created by this thread.
+        unsafe { CloseHandle(job) };
     }
-    Ok(TOKIO_JOB.get().expect("job was initialized").0)
+    Ok(installed.0)
 }
 
 const PROCESS_TERMINATE: u32 = 0x0001;

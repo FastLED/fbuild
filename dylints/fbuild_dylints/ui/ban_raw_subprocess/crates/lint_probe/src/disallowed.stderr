@@ -1,0 +1,10 @@
+error: `std::process::Command::output` bypasses fbuild's spawn discipline; route through `fbuild_core::subprocess::run_command` (sync, capture) or `fbuild_core::platform::process::spawn_contained` / `spawn_detached` / `spawn_tokio_contained` so containment, drain semantics, and originator-env propagation are applied. If raw spawn is truly justified for this file, allowlist it in `dylints/ban_raw_subprocess/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:6:13
+   |
+LL |     let _ = cmd.output();
+   |             ^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_raw_subprocess)]` on by default
+
+error: aborting due to 1 previous error
+
