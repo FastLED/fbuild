@@ -37,7 +37,7 @@ env:
   SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
   SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: '-D warnings'
+  CARGO_BUILD_WARNINGS: deny
   # Match the rest of the fleet: the benchmark job installs two toolchains
   # after building fbuild, so the default 5 GiB free-space floor aborts the
   # build with "build volume has only N GiB free" on a fresh runner.

@@ -480,7 +480,7 @@ def render_fbuild_bin_job(
         header + "    timeout-minutes: 30\n"
         "    env:\n"
         "      CARGO_TERM_COLOR: always\n"
-        '      RUSTFLAGS: "-D warnings"\n'
+        "      CARGO_BUILD_WARNINGS: deny\n"
         '      SOLDR_TARGET_BLOCK_FREE_GB: "2"\n'
         # A GitHub-hosted runner's cache is disposable, so zccache can skip its
         # checkpoint fsync barriers: every write still lands, only the disk
