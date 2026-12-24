@@ -31,16 +31,13 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  # Runner selection (FastLED/fbuild#2214): pool-select reads the forge pool's
-  # tokenless status endpoint and answers FORGE_POOL_LABELS (the self-hosted
-  # Linux x64 Dell pool) when a matching runner is idle, otherwise
-  # ubuntu-latest. This lane is scheduled or dispatched only, so it never sits
-  # on the PR/merge-queue critical path; a caller's `pull_request` event (the
-  # ci-full tier) skips the selector, keeping fork PRs off self-hosted
-  # hardware. Every gate below is a full test-binary compile with vendor
-  # downloads, which is exactly the hosted capacity the pool exists to absorb.
+  # Runner selection (FastLED/fbuild#2214, #2415): a Signal lease names exactly
+  # one runner, so every matrix leg reserves its own and publishes it under its
+  # own output name (the legs share one `outputs` map). `leg` must cover the
+  # consumer's `strategy.job-index`; ci/test_pool_selector.py checks that.
+  # The pool is never offered to a pull request.
   pool:
-    name: Select runner
+    name: Select runner (${{ matrix.leg }})
     if: >-
       vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
@@ -49,17 +46,45 @@ jobs:
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     outputs:
-      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+      leg-0: ${{ steps.leg.outputs.leg-0 }}
+      leg-1: ${{ steps.leg.outputs.leg-1 }}
+      leg-2: ${{ steps.leg.outputs.leg-2 }}
+      leg-3: ${{ steps.leg.outputs.leg-3 }}
+      leg-4: ${{ steps.leg.outputs.leg-4 }}
+      leg-5: ${{ steps.leg.outputs.leg-5 }}
+      leg-6: ${{ steps.leg.outputs.leg-6 }}
+      leg-7: ${{ steps.leg.outputs.leg-7 }}
+      leg-8: ${{ steps.leg.outputs.leg-8 }}
+      leg-9: ${{ steps.leg.outputs.leg-9 }}
+      leg-10: ${{ steps.leg.outputs.leg-10 }}
+      leg-11: ${{ steps.leg.outputs.leg-11 }}
+      leg-12: ${{ steps.leg.outputs.leg-12 }}
     steps:
-      - name: Select pool or hosted
+      - name: Reserve a leased Dell runner or fall back to hosted
         id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
-          fallback: ubuntu-latest
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-${{ matrix.leg }}
+          # A declined lease falls back to the Dell pool, not hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Publish this leg's runner
+        id: leg
+        env:
+          LEG: leg-${{ matrix.leg }}
+          RUNS_ON: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+        run: echo "$LEG=$RUNS_ON" >> "$GITHUB_OUTPUT"
 
   acceptance:
     name: Acceptance (${{ matrix.gate }})
@@ -67,7 +92,7 @@ jobs:
     # A skipped or failed selector means hosted; a bare `needs: pool` would
     # SKIP the gate instead of running it there.
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs[format('leg-{0}', strategy.job-index)] || '"ubuntu-latest"') }}
     # A gate compiles the test binary and then builds the fixture TWICE (plain
     # and farm). Warm that is ~6 min per build; on a cold, loaded pool runner
     # it has measured 16-20 min per build, so the per-build hang guard has to

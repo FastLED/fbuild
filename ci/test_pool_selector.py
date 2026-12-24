@@ -205,10 +205,16 @@ def is_hosted_linux(job: dict) -> bool:
 
 # RUN-007 (forge-ci first, forge-ci/ci.yml#633): these workflows reserve a
 # Signal-leased Dell runner instead of the legacy JIT path. A lease names one
-# runner, so each consuming job gets its own selector. The matrix lanes
-# (acceptance-205, bench-205) stay on the status source: one lease cannot
-# serve several matrix legs.
-LEASED: frozenset[str] = frozenset(ROUTED) - {"acceptance-205.yml", "bench-205.yml"}
+# runner, so each consuming job gets its own selector, and a matrix job gets a
+# selector matrix with one lease per leg (FastLED/fbuild#2415).
+MATRIX_LEASED: dict[str, str] = {
+    "acceptance-205.yml": "acceptance",
+    "bench-205.yml": "bench",
+}
+MATRIX_RUNS_ON = (
+    "${{ fromJSON(needs.pool.outputs[format('leg-{0}', strategy.job-index)] "
+    "|| '\"ubuntu-latest\"') }}"
+)
 
 
 def selector_of(job: dict) -> str:
@@ -233,6 +239,9 @@ class RoutedJobTests(unittest.TestCase):
                 job = workflow["jobs"][job_id]
                 runs_on = str(job.get("runs-on", ""))
                 with self.subTest(workflow=name, job=job_id):
+                    if MATRIX_LEASED.get(name) == job_id:
+                        self.assertEqual(MATRIX_RUNS_ON, runs_on)
+                        continue
                     selector = selector_of(job)
                     self.assertIn(f"needs.{selector}.outputs.runs-on", runs_on)
                     self.assertIn("fromJSON", runs_on)
@@ -272,7 +281,7 @@ class RoutedJobTests(unittest.TestCase):
         self.assertEqual(["pool"], needs_of(job))
 
     def test_leased_selectors_reserve_one_runner_per_job(self) -> None:
-        for name in LEASED:
+        for name in ROUTED:
             workflow = load(name)
             lease_jobs: list[str] = []
             for job_id in ROUTED[name]:
@@ -289,6 +298,24 @@ class RoutedJobTests(unittest.TestCase):
                     lease_jobs.append(step["with"]["lease-job"])
             self.assertEqual(len(lease_jobs), len(set(lease_jobs)))
 
+    def test_matrix_jobs_reserve_one_runner_per_leg(self) -> None:
+        # A lease names one runner. Sharing it between legs would serialize them
+        # on that runner, or strand the ones it never picks up.
+        for name, job_id in MATRIX_LEASED.items():
+            jobs = load(name)["jobs"]
+            legs = range(len(jobs[job_id]["strategy"]["matrix"]["include"]))
+            pool = jobs["pool"]
+            with self.subTest(workflow=name):
+                self.assertEqual(list(legs), pool["strategy"]["matrix"]["leg"])
+                self.assertEqual(
+                    {f"leg-{i}": f"${{{{ steps.leg.outputs.leg-{i} }}}}" for i in legs},
+                    pool["outputs"],
+                )
+                steps = {step["id"]: step for step in pool["steps"]}
+                self.assertIn("${{ matrix.leg }}", steps["select"]["with"]["lease-job"])
+                self.assertEqual("leg-${{ matrix.leg }}", steps["leg"]["env"]["LEG"])
+                self.assertIn("ubuntu-latest", steps["leg"]["env"]["RUNS_ON"])
+
     def test_selector_falls_back_to_dell_or_hosted_on_any_error(self) -> None:
         for name, jobs in ROUTED.items():
             workflow = load(name)
@@ -300,18 +327,15 @@ class RoutedJobTests(unittest.TestCase):
                     self.assertTrue(step.get("continue-on-error"))
                     # A declined lease falls back to the Dell pool; the job
                     # output default stays hosted for a skipped selector.
-                    expected = (
-                        "${{ vars.FORGE_POOL_LABELS }}"
-                        if name in LEASED
-                        else "ubuntu-latest"
+                    self.assertEqual(
+                        step["with"]["fallback"], "${{ vars.FORGE_POOL_LABELS }}"
                     )
-                    self.assertEqual(step["with"]["fallback"], expected)
-                    if name in LEASED:
-                        self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
-                        self.assertIn(
-                            "head.repo.full_name == github.repository", step["if"]
-                        )
-                    self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
+                    self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
+                    self.assertIn(
+                        "head.repo.full_name == github.repository", step["if"]
+                    )
+                    if MATRIX_LEASED.get(name) != job_id:
+                        self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
 
 
 class QuickRoutingTests(unittest.TestCase):
