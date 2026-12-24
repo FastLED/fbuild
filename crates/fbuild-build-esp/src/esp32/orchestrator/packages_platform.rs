@@ -181,30 +181,30 @@ fn platform_repository_source(
 ///      outright — consumer-supplied URL replaces the platform.json-derived
 ///      URL and gets its own cache subdir.
 ///   2. Otherwise, derive the URL from platform.json.
-///   3. Otherwise (very old / missing platform.json), fall back to the
-///      legacy hardcoded URL via `Esp32Framework::new`.
+///
+/// A platform.json that names no framework is an error. There is no built-in
+/// URL to fall back on: the former one answers HTTP 404 (FastLED/fbuild#2128),
+/// so falling back replaced this cause with an unrelated download failure.
 pub(super) fn pioarduino_framework(
     platform: &fbuild_packages::library::Esp32Platform,
     project_dir: &Path,
-    mcu: &str,
     env_config: Option<&HashMap<String, String>>,
-) -> fbuild_packages::library::Esp32Framework {
+) -> Result<fbuild_packages::library::Esp32Framework> {
     let framework_ovr = env_config.and_then(|env| {
         crate::package_override::resolve_override(env, "framework-arduinoespressif32")
     });
-    match framework_ovr {
-        Some(o) => fbuild_packages::library::Esp32Framework::with_override(project_dir, o),
-        None => match platform.get_package_url("framework-arduinoespressif32") {
-            Ok(url) => {
-                tracing::info!("resolved framework URL from platform.json");
-                fbuild_packages::library::Esp32Framework::from_url(project_dir, &url)
-            }
-            Err(e) => {
-                tracing::warn!("could not resolve framework URL, using legacy: {}", e);
-                fbuild_packages::library::Esp32Framework::new(project_dir, mcu)
-            }
-        },
+    if let Some(framework_ovr) = framework_ovr {
+        return Ok(fbuild_packages::library::Esp32Framework::with_override(
+            project_dir,
+            framework_ovr,
+        ));
     }
+    let url = platform.get_package_url("framework-arduinoespressif32")?;
+    tracing::info!("resolved framework URL from platform.json");
+    Ok(fbuild_packages::library::Esp32Framework::from_url(
+        project_dir,
+        &url,
+    ))
 }
 
 /// Resolve a registry framework requirement declared by a pinned PlatformIO
@@ -212,7 +212,6 @@ pub(super) fn pioarduino_framework(
 pub(super) async fn resolve_framework(
     platform: &fbuild_packages::library::Esp32Platform,
     project_dir: &Path,
-    mcu: &str,
     env_config: Option<&HashMap<String, String>>,
     fetch: bool,
 ) -> Result<Option<fbuild_packages::library::Esp32Framework>> {
@@ -264,12 +263,7 @@ pub(super) async fn resolve_framework(
             ),
         ));
     }
-    Ok(Some(pioarduino_framework(
-        platform,
-        project_dir,
-        mcu,
-        env_config,
-    )))
+    pioarduino_framework(platform, project_dir, env_config).map(Some)
 }
 
 /// URLs of the split SDK libs package (pioarduino 3.3.7+) and, for MCUs that
@@ -475,6 +469,24 @@ mod registry_framework_override_tests {
                 "{platform}"
             );
         }
+    }
+
+    /// The built-in URL this used to fall back on answers HTTP 404 (#2128).
+    #[test]
+    fn a_platform_without_a_framework_is_an_error_not_a_dead_url() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let platform = fbuild_packages::library::Esp32Platform::with_override(
+            tmp.path(),
+            fbuild_config::PackageOverride {
+                url: "https://example.test/platform.zip".into(),
+                version: "1.0.0".into(),
+                checksum: None,
+            },
+        );
+        let Err(error) = pioarduino_framework(&platform, tmp.path(), None) else {
+            panic!("a platform.json that cannot be read must not yield a framework");
+        };
+        assert!(error.to_string().contains("platform.json"), "{error}");
     }
 
     #[test]
