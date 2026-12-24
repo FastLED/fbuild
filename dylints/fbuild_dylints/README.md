@@ -35,3 +35,31 @@ fixture cannot link an external crate; `ui/ban_unrooted_tempdir/` therefore
 snapshots only the `std::env::temp_dir` call form, and
 `require_multi_thread_flavor_when_spawning` is covered by an inline unit test
 over its attribute-path policy rather than a `#[tokio::test]` fixture.
+
+## Local cost of the consolidated library
+
+FastLED/fbuild#2414 compared the 27 per-lint crates against this library on CI
+(820 s -> 193 s for a `dylints/**`-changing PR) but never took a local pair.
+Measured 2026-12-24 on a 128-core Linux host at `loadavg` 5.7-6.4, worktree at
+trunk `617e6462`, `DYLINT_DRIVER_PATH=~/.soldr/dylint/drivers`:
+
+| run | wall | zccache |
+| --- | --- | --- |
+| truly cold: empty `SOLDR_CACHE_DIR`, empty `target/` | **21 s** | 148 MISS |
+| cold `target/` (rm -rf), shared soldr cache warm | 8-12 s | served |
+| warm (second run) | 2-3 s | served |
+
+Every row runs the whole crate in one loop: `47 passed` unit tests plus the 9
+`ui` compiletest cases, `0 failed`. `soldr dylint prepare` is a no-op (0 s) once
+the driver for `nightly-2026-11-13` is installed -- it is the step that *builds*
+the driver/library when it is not.
+
+Two harness traps the numbers exposed:
+
+* `soldr cargo test --manifest-path Cargo.toml` also builds the `ui` harness,
+  which needs `DYLINT_DRIVER_PATH`; without it the run dies after ~25 s in
+  `failed to run custom build command for dylint_driver v6.6.0`. Export the
+  variable (as above) for *any* crate-level `cargo test`, not just `--test ui`.
+* `--manifest-path` is resolved against the caller's cwd, so the README recipe
+  only works from inside `dylints/fbuild_dylints`; from the repository root pass
+  `--manifest-path dylints/fbuild_dylints/Cargo.toml`.
