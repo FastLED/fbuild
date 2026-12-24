@@ -145,9 +145,9 @@ pub async fn async_main() {
     let global_policies = GlobalBuildPolicies::from_cli(&cli);
 
     let result = match cli.command {
-        Some(Commands::Login) => super::link::login().await,
+        Some(Commands::Login) => super::link::login(None).await,
         Some(Commands::Logout) => super::link::logout().await,
-        Some(Commands::Link { action }) => super::link::run(action).await,
+        Some(Commands::Link { action, host }) => super::link::run(action, host).await,
         Some(Commands::Symbols {
             input,
             map,

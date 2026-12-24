@@ -153,8 +153,14 @@ pub enum Commands {
     Logout,
     /// Manage FastLED Link controllers.
     Link {
+        /// Link server host or origin to sign in to (e.g. `fastled.dev`).
+        ///
+        /// Without a host, `list`, `pair` and `unpair` manage controllers on
+        /// the selected origin.
+        #[arg(value_name = "HOST")]
+        host: Option<String>,
         #[command(subcommand)]
-        action: super::link::Action,
+        action: Option<super::link::Action>,
     },
     /// Fine-grained per-symbol bloat analysis of an ELF or project.
     ///
