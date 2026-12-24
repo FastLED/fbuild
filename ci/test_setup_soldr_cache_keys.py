@@ -413,6 +413,26 @@ class SetupSoldrDylintCacheTests(unittest.TestCase):
         self.assertFalse(declares_true({}, "dylint"))
 
 
+class SharedCompileKeyTests(unittest.TestCase):
+    def test_linux_lanes_deny_warnings_without_rustflags(self):
+        # RUSTFLAGS reaches every dependency and is part of its zccache key, so
+        # setting it cuts the lane off from the crates other repositories have
+        # already compiled on the same Dell host (FastLED/fbuild#2417).
+        # Cargo's build.warnings only judges workspace crates.
+        lanes = (
+            "acceptance-205.yml",
+            "bench-205.yml",
+            "check-ubuntu.yml",
+            "ci-minimal.yml",
+            "template_build.yml",
+        )
+        for name in lanes:
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            with self.subTest(workflow=name):
+                self.assertNotRegex(text, r"(?m)^\s*RUSTFLAGS:")
+                self.assertRegex(text, r"(?m)^\s*CARGO_BUILD_WARNINGS: deny$")
+
+
 if __name__ == "__main__":
     unittest.main()
 

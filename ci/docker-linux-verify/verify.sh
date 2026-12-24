@@ -19,7 +19,7 @@ set -euo pipefail
 
 export CARGO_TARGET_DIR=/target
 export CARGO_HOME=/cargo-home
-export RUSTFLAGS="-D warnings"
+export CARGO_BUILD_WARNINGS=deny
 
 cd /src
 
