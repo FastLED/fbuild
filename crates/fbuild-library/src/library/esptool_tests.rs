@@ -444,6 +444,43 @@ async fn run_uv_names_the_budget_a_slow_provisioning_exceeded() {
     assert!(message.contains("timed out"), "{message}");
 }
 
+/// The 2026-12-22 failure said only "command timed out after 300s": uv's own
+/// output was dropped, so the slow step is still unknown (#2560).
+#[tokio::test]
+async fn run_uv_reports_what_uv_printed_before_the_timeout() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let error = run_uv_with_budget(
+        &["sh", "-c", "echo Downloading cpython-3.10 >&2; sleep 30"],
+        None,
+        Duration::from_secs(2),
+    )
+    .await
+    .expect_err("the budget must expire");
+    let message = error.to_string();
+    assert!(
+        message.contains("stderr: Downloading cpython-3.10"),
+        "{message}"
+    );
+}
+
+/// uv exited 0 but a process that outlived it still holds its output pipe. The
+/// install is finished and must not wait for that process (#2560).
+#[tokio::test]
+async fn run_uv_is_done_when_uv_exits_even_if_its_pipe_stays_open() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    run_uv_with_budget(
+        &["sh", "-c", "sleep 20 & exit 0"],
+        None,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("uv exited successfully inside its budget");
+}
+
 /// A command that outlives a sub-second budget on every host without needing
 /// `uv` or a network. `cmd`'s `timeout` refuses a redirected stdin, and there is
 /// no `sleep` executable on Windows, so the Windows arm waits on a ping.
