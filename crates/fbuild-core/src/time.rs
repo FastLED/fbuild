@@ -11,6 +11,15 @@
 
 pub use tokio::time::{Duration, interval, sleep, timeout};
 
+/// Block the calling OS thread for `duration`.
+///
+/// Only for code that owns its thread: a plain `std::thread`, a
+/// `spawn_blocking` closure, or a sync entry point with no ambient runtime. On
+/// a tokio worker this stalls every other task there; use [`sleep`] instead.
+pub fn sleep_blocking(duration: Duration) {
+    std::thread::sleep(duration);
+}
+
 // ---- HTTP timeouts ----
 
 /// Short HTTP timeout — fast-fail registry pings, health checks.

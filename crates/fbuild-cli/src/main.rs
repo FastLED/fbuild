@@ -62,9 +62,9 @@ fn async_main_entry() {
             )
         },
         Ok(None) => {}
-        Err(error) => {
-            eprintln!("warning: failed to derive dev daemon-identity namespace: {error}")
-        }
+        Err(error) => crate::output::diagnostic(format!(
+            "warning: failed to derive dev daemon-identity namespace: {error}"
+        )),
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()

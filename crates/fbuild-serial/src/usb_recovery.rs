@@ -301,7 +301,9 @@ impl UsbPnpBackend for PlatformPnpBackend {
     }
 
     fn wait_for_post_operation_poll(&mut self) {
-        std::thread::sleep(fbuild_core::platform::device::usb_pnp_post_operation_poll_interval());
+        fbuild_core::time::sleep_blocking(
+            fbuild_core::platform::device::usb_pnp_post_operation_poll_interval(),
+        );
     }
 }
 

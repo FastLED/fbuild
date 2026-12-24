@@ -43,7 +43,7 @@ pub fn baud_134_trigger(port: &str, verbose: bool) -> Result<bool> {
             // Hold the port open just long enough for the device-side baud
             // observer to fire. Closing the handle here is fine — the reboot
             // is already queued by the time we drop.
-            std::thread::sleep(Duration::from_millis(HOLD_OPEN_MS));
+            fbuild_core::time::sleep_blocking(Duration::from_millis(HOLD_OPEN_MS));
             Ok(true)
         }
         Err(e) if e.kind() == serialport::ErrorKind::NoDevice => {

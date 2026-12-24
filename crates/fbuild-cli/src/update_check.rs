@@ -534,13 +534,13 @@ fn now_epoch_secs() -> u64 {
 fn emit_warning(current: &str, latest: &str, source: InstallSource) {
     // Concise, one-line, stderr-only. Structured enough to grep for in a
     // CI log if someone forgets to set `CI=true`.
-    eprintln!(
+    crate::output::diagnostic(format!(
         "fbuild {} → {} available ({}). {}",
         current,
         latest,
         install_source_display(source),
         source.suggestion(latest)
-    );
+    ));
 }
 
 fn install_source_display(s: InstallSource) -> &'static str {

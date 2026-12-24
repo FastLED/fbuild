@@ -71,7 +71,7 @@ fn reset_teensy(port: &str, verbose: bool) -> Result<bool> {
         })?;
 
     // Hold open briefly — the Teensy bootloader triggers reboot on 134 baud connection
-    std::thread::sleep(Duration::from_millis(100));
+    fbuild_core::time::sleep_blocking(Duration::from_millis(100));
     // Port drops here, closing the connection
 
     Ok(true)
@@ -120,9 +120,9 @@ fn reset_avr(port: &str, verbose: bool) -> Result<bool> {
     serial
         .write_data_terminal_ready(false)
         .map_err(map_serial)?;
-    std::thread::sleep(Duration::from_millis(100));
+    fbuild_core::time::sleep_blocking(Duration::from_millis(100));
     serial.write_data_terminal_ready(true).map_err(map_serial)?;
-    std::thread::sleep(Duration::from_millis(100));
+    fbuild_core::time::sleep_blocking(Duration::from_millis(100));
 
     Ok(true)
 }

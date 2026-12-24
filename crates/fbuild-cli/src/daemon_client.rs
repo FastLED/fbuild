@@ -51,13 +51,13 @@ fn apply_stream_event(event: StreamEvent, final_response: &mut Option<OperationR
                 if msg.starts_with("WARNING:") {
                     crate::output::visible_warning(msg);
                 } else {
-                    println!("{}", msg);
+                    crate::output::result(msg);
                 }
             }
         }
         "status" => {
             if let Some(msg) = stream_status_message(&event) {
-                eprintln!("{}", msg);
+                crate::output::diagnostic(msg);
             }
         }
         "result" => {
@@ -378,11 +378,11 @@ impl DaemonClient {
             |phase, waited| {
                 if !announced && waited >= STARTING_NOTICE_AFTER {
                     announced = true;
-                    eprintln!(
+                    crate::output::diagnostic(format!(
                         "fbuild daemon is still starting (phase: {}, {:.0}s so far); waiting...",
                         phase.unwrap_or("unknown"),
                         waited.as_secs_f64()
-                    );
+                    ));
                 }
             },
         )
@@ -840,7 +840,7 @@ impl DaemonClient {
             self.post_operation_request(path, body),
             || self.progress_sample(),
             &liveness::LivenessPolicy::from_env(LONG_OPERATION_TIMEOUT),
-            |stage| eprintln!("fbuild daemon: {stage}"),
+            |stage| crate::output::diagnostic(format!("fbuild daemon: {stage}")),
         )
         .await
     }
@@ -1275,7 +1275,7 @@ async fn probe_running_daemon(
                     &acquisition,
                 );
                 tracing::info!("{notice}");
-                eprintln!("{notice}");
+                crate::output::diagnostic(notice);
                 let _ = client.shutdown().await;
                 // Wait for it to stop
                 for _ in 0..50 {
@@ -1581,7 +1581,7 @@ async fn warn_if_restart_did_not_take(
         restart_diag::post_respawn_warning(&health, env!("CARGO_PKG_VERSION"), sibling, spawned_pid)
     {
         tracing::warn!("{warning}");
-        eprintln!("{warning}");
+        crate::output::diagnostic(warning);
     }
 }
 

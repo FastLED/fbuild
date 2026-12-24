@@ -151,7 +151,7 @@ pub fn wait_for_new_cdc_port(pre_snapshot: &HashSet<String>, timeout: Duration) 
         if let Some(info) = any_new.first() {
             return NewPortOutcome::Found(info.info.port_name.clone());
         }
-        std::thread::sleep(poll);
+        fbuild_core::time::sleep_blocking(poll);
     }
     NewPortOutcome::TimedOut
 }

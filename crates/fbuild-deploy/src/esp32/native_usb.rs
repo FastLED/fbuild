@@ -173,7 +173,7 @@ pub(super) fn enter_download_mode_blocking(chip: &str, port: &str) -> Result<Str
                 REENUMERATION_DEADLINE.as_secs()
             )));
         }
-        std::thread::sleep(POLL_INTERVAL);
+        fbuild_core::time::sleep_blocking(POLL_INTERVAL);
     }
 }
 

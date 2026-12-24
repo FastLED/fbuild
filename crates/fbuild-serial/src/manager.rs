@@ -1381,13 +1381,13 @@ impl SharedSerialManager {
                         }
                     }
                     Ok(_) => {
-                        std::thread::sleep(Duration::from_millis(10));
+                        fbuild_core::time::sleep_blocking(Duration::from_millis(10));
                     }
                     Err(ref e)
                         if e.kind() == std::io::ErrorKind::TimedOut
                             || e.kind() == std::io::ErrorKind::WouldBlock =>
                     {
-                        std::thread::sleep(Duration::from_millis(10));
+                        fbuild_core::time::sleep_blocking(Duration::from_millis(10));
                     }
                     Err(e) => {
                         let message = e.to_string();

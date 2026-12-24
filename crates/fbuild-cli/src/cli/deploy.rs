@@ -678,14 +678,14 @@ fn handle_monitor_line(
 ) -> MonitorLineAction {
     if !options.no_timestamp {
         let elapsed = started.elapsed().as_secs_f64();
-        println!(
-            "{:02}:{:05.2} {}",
+        crate::output::result_text(format!(
+            "{:02}:{:05.2} {}\n",
             (elapsed / 60.0) as u64,
             elapsed % 60.0,
             line
-        );
+        ));
     } else {
-        println!("{line}");
+        crate::output::result_text(format!("{line}\n"));
     }
     if options
         .expect_re

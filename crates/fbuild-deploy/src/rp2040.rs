@@ -637,7 +637,7 @@ where
         if Instant::now() >= deadline {
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        fbuild_core::time::sleep_blocking(Duration::from_millis(100));
     }
 }
 
@@ -716,7 +716,7 @@ fn touch_1200bps(port: &str) -> Result<()> {
                     "failed to assert DTR while resetting {port}: {error}"
                 ))
             })?;
-            std::thread::sleep(Duration::from_millis(100));
+            fbuild_core::time::sleep_blocking(Duration::from_millis(100));
             serial.write_data_terminal_ready(false).map_err(|error| {
                 FbuildError::SerialError(format!(
                     "failed to deassert DTR while resetting {port}: {error}"
@@ -1434,7 +1434,7 @@ fn wait_for_volume_disappearance_with(
         if !marker_present(volume) {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        fbuild_core::time::sleep_blocking(Duration::from_millis(100));
     }
     Err(FbuildError::DeployFailed(format!(
         "RP2040 BOOTSEL volume {} did not eject after NEW.UF2; deployment is unconfirmed. This symptom alone does not identify a QSPI flash fault or any other root cause; capture the transfer error and reproduce with an independently verified target before diagnosis",
@@ -2376,7 +2376,7 @@ fn wait_for_cdc_port(
         || catalogue_pico_cdc_ports(expected_family),
         probe_cdc_openable,
         || started.elapsed(),
-        std::thread::sleep,
+        fbuild_core::time::sleep_blocking,
     )
 }
 

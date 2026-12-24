@@ -4,6 +4,7 @@ use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
 
 use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 rustc_lint_defs::declare_lint! {
     /// Bans `std::sync::Mutex<T>` and `std::sync::RwLock<T>` type uses inside
@@ -67,12 +68,7 @@ pub fn register_lints(_: &rustc_session::Session, store: &mut rustc_lint::LintSt
 }
 
 /// Banned canonical def-paths for async-reachable crates (daemon / serial).
-const BANNED_PATHS: &[&[&str]] = &[
-    &["std", "sync", "Mutex"],
-    &["std", "sync", "RwLock"],
-    &["std", "sync", "poison", "Mutex"],
-    &["std", "sync", "poison", "RwLock"],
-];
+const BANNED_PATHS: &[&[&str]] = &[&["std", "sync", "Mutex"], &["std", "sync", "RwLock"]];
 
 const ALLOWLIST: &str = include_str!("allowlist.txt");
 
@@ -257,7 +253,7 @@ fn emit_lint(cx: &LateContext<'_>, span: rustc_span::Span, banned: &[&str]) {
                  or restructure so the lock is released before any `.await`. If this \
                  file is a genuinely-synchronous hot path that should keep using \
                  `std::sync`, allowlist it in \
-                 `dylints/ban_std_sync_mutex_in_async/src/allowlist.txt` with a one-line \
+                 `dylints/fbuild_dylints/src/ban_std_sync_mutex_in_async/allowlist.txt` with a one-line \
                  reason."
             ));
         }),
@@ -308,23 +304,10 @@ fn res_banned(cx: &LateContext<'_>, res: Res) -> Option<&'static [&'static str]>
     let Res::Def(_, def_id) = res else {
         return None;
     };
-    let def_path = cx.get_def_path(def_id);
-    for banned in BANNED_PATHS {
-        if def_path_equals_path(&def_path, banned) {
-            return Some(banned);
-        }
-    }
-    None
-}
-
-fn def_path_equals_path(def_path: &[Symbol], expected: &[&str]) -> bool {
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
+    BANNED_PATHS
         .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
+        .find(|banned| def_path_names(cx, def_id, banned))
+        .copied()
 }
 
 #[cfg(test)]

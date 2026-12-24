@@ -252,7 +252,7 @@ pub fn watch_for_bootloader<S: PortSource>(
         if Instant::now() >= deadline {
             return WatchOutcome::Timeout;
         }
-        std::thread::sleep(config.poll_interval);
+        fbuild_core::time::sleep_blocking(config.poll_interval);
     }
 }
 
