@@ -43,7 +43,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use fbuild_core::{FbuildError, Result, path::NormalizedPath, subprocess::run_command};
+use fbuild_core::path::NormalizedPath;
+use fbuild_core::subprocess::{CommandReport, run_command, run_command_reporting};
+use fbuild_core::{FbuildError, Result};
 
 use crate::{CacheSubdir, PackageBase};
 
@@ -467,26 +469,48 @@ async fn run_uv_with_budget(
     env: Option<&[(&str, &str)]>,
     budget: Duration,
 ) -> Result<()> {
-    let output = run_command(args, None, env, Some(budget))
+    // Completion is uv's own exit, not end-of-file on its pipes. A process that
+    // outlives uv and still holds the write end made a finished install run
+    // into the budget, and that timeout dropped everything uv had printed, so
+    // nobody could tell which step was slow (FastLED/fbuild#2560).
+    let report = run_command_reporting(args, None, env, budget)
         .await
         .map_err(|error| {
-            // Name the budget: "uv was slower than we allowed" and "uv is broken"
-            // are different defects, and this message is the whole diagnosis a
-            // build log gets (FastLED/fbuild#2560).
             FbuildError::PackageError(format!(
-                "pinned esptool source needs uv for isolated Python dependencies \
-                 (budget {}ms for a cold interpreter + wheel install): {error}",
-                budget.as_millis()
+                "pinned esptool source needs uv for isolated Python dependencies: {error}"
             ))
         })?;
-    if output.success() {
-        Ok(())
-    } else {
-        Err(FbuildError::PackageError(format!(
-            "uv could not install pinned esptool source (exit {}): {} {}",
-            output.exit_code, output.stdout, output.stderr
-        )))
+    if report.success() {
+        return Ok(());
     }
+    let outcome = match report.exit_code {
+        Some(code) => format!("uv could not install pinned esptool source (exit {code})"),
+        None => format!(
+            "uv timed out installing pinned esptool source (budget {}ms for a cold \
+             interpreter + wheel install)",
+            budget.as_millis()
+        ),
+    };
+    Err(FbuildError::PackageError(format!(
+        "{outcome}{}",
+        captured_output(&report)
+    )))
+}
+
+/// What uv printed, for an error message. uv names each stage it completes
+/// (interpreter download, resolve, prepare, install) on stderr.
+fn captured_output(report: &CommandReport) -> String {
+    let mut detail = String::new();
+    for (label, stream) in [("stderr", &report.stderr), ("stdout", &report.stdout)] {
+        let text = stream.trim();
+        if !text.is_empty() {
+            detail.push_str(&format!("\n  {label}: {text}"));
+        }
+    }
+    if detail.is_empty() {
+        detail.push_str("\n  (no output on stdout or stderr)");
+    }
+    detail
 }
 
 /// Validation callback for [`PackageBase::staged_install`]: the extracted tree
