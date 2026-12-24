@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// Bounded post-recovery rescan (FastLED/fbuild#1152): fresh enumerations
 /// only, health-eligible records only, and a bounded open probe before any
 /// name is reported. Stale COM names and prior scan facts are never reused.
-pub(super) async fn reacquire_recovered_port(
+pub async fn reacquire_recovered_port(
     request: &fbuild_core::usb::UsbRecoveryRequest,
 ) -> Option<String> {
     const REACQUIRE_WINDOW: Duration = Duration::from_secs(10);
@@ -15,7 +15,7 @@ pub(super) async fn reacquire_recovered_port(
     while started.elapsed() < REACQUIRE_WINDOW {
         let request = request.clone();
         let found = tokio::task::spawn_blocking(move || {
-            let ports = fbuild_serial::ports::available_ports().ok()?;
+            let ports = crate::ports::available_ports().ok()?;
             ports
                 .into_iter()
                 .filter(|port| !port.health.is_known_unhealthy())
@@ -46,7 +46,7 @@ pub(super) async fn reacquire_recovered_port(
 /// port is then the only identity that survives (FastLED/fbuild#1331).
 fn is_recovered_endpoint(
     request: &fbuild_core::usb::UsbRecoveryRequest,
-    port: &fbuild_serial::ports::DetectedPort,
+    port: &crate::ports::DetectedPort,
 ) -> bool {
     use fbuild_core::usb::normalize_physical_location;
 
@@ -74,8 +74,8 @@ fn is_recovered_endpoint(
 mod tests {
     use super::*;
 
-    fn usb_port_at(vid: u16, pid: u16, location: &str) -> fbuild_serial::ports::DetectedPort {
-        fbuild_serial::ports::DetectedPort {
+    fn usb_port_at(vid: u16, pid: u16, location: &str) -> crate::ports::DetectedPort {
+        crate::ports::DetectedPort {
             info: serialport::SerialPortInfo {
                 port_name: "COM18".to_string(),
                 port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
@@ -87,7 +87,7 @@ mod tests {
                     interface: None,
                 }),
             },
-            health: fbuild_serial::ports::PortHealth::HealthyPresent,
+            health: crate::ports::PortHealth::HealthyPresent,
             instance_id: None,
             parent_instance_id: None,
             ancestor_instance_ids: Vec::new(),

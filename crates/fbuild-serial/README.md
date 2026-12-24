@@ -20,5 +20,6 @@ Centralized serial port I/O manager for the fbuild daemon. All serial access rou
 - **crash_decoder** -- `CrashDecoder` for Xtensa/RISC-V crash dumps, `derive_addr2line_path`
 - **ports** -- `DetectedPort`/`PortHealth` enumeration; Windows SetupAPI/CfgMgr32 problem-devnode diagnostics, Linux `sysfs` enrichment (see `sysfs_usb`)
 - **sysfs_usb** -- platform-neutral Linux `/sys/bus/usb/devices` topology/health parsing (fixture-testable on any OS; FastLED/fbuild#1091)
+- **usb_reacquire** -- find a board again after the one-shot PnP recovery helper: fresh scan, healthy records, bounded open probe (FastLED/fbuild#1152, #1331)
 
 See `docs/architecture/serial.md` and `docs/architecture/deploy-preemption.md` for architecture details.

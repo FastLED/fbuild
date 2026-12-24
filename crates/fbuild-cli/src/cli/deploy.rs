@@ -397,7 +397,7 @@ async fn maybe_recover_and_retry(
             }
             // Flash already confirmed: never reflash for recovery. Rescan for
             // the freshly enumerated, health-eligible, openable endpoint.
-            match super::usb_reacquire::reacquire_recovered_port(&request).await {
+            match fbuild_serial::usb_reacquire::reacquire_recovered_port(&request).await {
                 Some(port) => {
                     output::result(format!(
                         "recovered runtime CDC endpoint {port} after PnP recovery"
