@@ -9,6 +9,7 @@ use crate::{CacheSubdir, Framework, PackageBase, PackageInfo};
 
 const CH32V_CORE_VERSION: &str = "1.0.4+d767162.ch32l103";
 const CH32V_CORE_URL: &str = "https://github.com/openwch/arduino_core_ch32/archive/d76716239cdf8a084a5045c3dfd3151b3f69eeec.tar.gz";
+const CH32V_CORE_SHA256: &str = "ea9ca65401eee81428adfe290f198281646c2afa1cb6d148caf1af7b1c300705";
 
 // The core declares `libraries/Adafruit_TinyUSB_Arduino` as a submodule, and
 // GitHub's source archive ships it empty, which the unpack-time check (#1401)
@@ -33,7 +34,7 @@ impl Ch32vCores {
                 CH32V_CORE_VERSION,
                 CH32V_CORE_URL,
                 CH32V_CORE_URL,
-                None,
+                Some(CH32V_CORE_SHA256),
                 CacheSubdir::Platforms,
                 project_dir,
             )
@@ -53,7 +54,7 @@ impl Ch32vCores {
                 CH32V_CORE_VERSION,
                 CH32V_CORE_URL,
                 CH32V_CORE_URL,
-                None,
+                Some(CH32V_CORE_SHA256),
                 CacheSubdir::Platforms,
                 project_dir,
             )
@@ -83,7 +84,7 @@ impl Ch32vCores {
                 CH32V_CORE_VERSION,
                 CH32V_CORE_URL,
                 CH32V_CORE_URL,
-                None,
+                Some(CH32V_CORE_SHA256),
                 CacheSubdir::Platforms,
                 project_dir,
                 cache_root,
@@ -236,6 +237,16 @@ mod tests {
         let nested = tmp.path().join("arduino_core_ch32-1.0.4");
         std::fs::create_dir_all(nested.join("cores/openwch")).unwrap();
         assert_eq!(find_core_root(tmp.path()), nested);
+    }
+
+    #[test]
+    fn the_core_archive_is_checksum_pinned() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert_eq!(CH32V_CORE_SHA256.len(), 64);
+        assert_eq!(
+            Ch32vCores::new(tmp.path()).base.checksum.as_deref(),
+            Some(CH32V_CORE_SHA256)
+        );
     }
 
     /// The TinyUSB pin must stay on the path the core's `.gitmodules` declares

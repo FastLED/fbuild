@@ -46,7 +46,8 @@ pub struct Esp32Framework {
 }
 
 impl Esp32Framework {
-    /// Create with hardcoded URL (legacy, for tests).
+    /// Create with a hardcoded URL, for tests only: that asset answers HTTP 404,
+    /// so this can never be installed (FastLED/fbuild#2128).
     pub fn new(project_dir: &Path, _mcu: &str) -> Self {
         Self {
             base: PackageBase::new(

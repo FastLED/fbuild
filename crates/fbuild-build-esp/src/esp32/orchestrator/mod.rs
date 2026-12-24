@@ -46,6 +46,7 @@ mod prebuilt_core;
 mod prefix_map;
 mod shrink_link;
 
+pub use packages::installed_framework;
 pub use packages::resolve_deploy_esptool;
 pub(crate) use packages::{downloadable_lib_deps, provision_esp32};
 

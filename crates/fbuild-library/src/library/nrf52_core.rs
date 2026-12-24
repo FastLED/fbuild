@@ -15,6 +15,7 @@ use crate::{CacheSubdir, Framework, PackageBase, PackageInfo};
 
 const NRF52_CORE_VERSION: &str = "1.10601.0";
 const NRF52_CORE_URL: &str = "https://dl.registry.platformio.org/download/platformio/tool/framework-arduinoadafruitnrf52/1.10601.0/framework-arduinoadafruitnrf52-1.10601.0.tar.gz";
+const NRF52_CORE_SHA256: &str = "97b1d49248182ef48450833dc843eeb82c71222c813a47231ca9bfe1d30ecb37";
 
 // Seeed's "Seeed nRF52 Boards" core (`Seeeduino:nrf52`), a fork of the
 // Adafruit core that adds `variants/Seeed_XIAO_nRF52840{,_Sense}` and the
@@ -82,27 +83,26 @@ impl Nrf52Framework {
             version,
             url,
             url,
-            sha256,
+            Some(sha256),
             CacheSubdir::Platforms,
             project_dir,
         )
     }
 
-    fn pin(
-        self,
-    ) -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        Option<&'static str>,
-    ) {
+    /// `(name, version, url, sha256)`; every core is checksum-pinned.
+    fn pin(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Self::Adafruit => ("nrf52-core", NRF52_CORE_VERSION, NRF52_CORE_URL, None),
+            Self::Adafruit => (
+                "nrf52-core",
+                NRF52_CORE_VERSION,
+                NRF52_CORE_URL,
+                NRF52_CORE_SHA256,
+            ),
             Self::Seeed => (
                 "nrf52-core-seeed",
                 SEEED_NRF52_CORE_VERSION,
                 SEEED_NRF52_CORE_URL,
-                Some(SEEED_NRF52_CORE_SHA256),
+                SEEED_NRF52_CORE_SHA256,
             ),
         }
     }
@@ -156,7 +156,7 @@ impl Nrf52Cores {
                 NRF52_CORE_VERSION,
                 NRF52_CORE_URL,
                 NRF52_CORE_URL,
-                None,
+                Some(NRF52_CORE_SHA256),
                 CacheSubdir::Platforms,
                 project_dir,
                 cache_root,
@@ -427,6 +427,16 @@ fn collect_sources(dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::Package;
+
+    #[test]
+    fn every_core_archive_is_checksum_pinned() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for framework in Nrf52Framework::ALL {
+            let cores = Nrf52Cores::for_framework(tmp.path(), framework);
+            let checksum = cores.base.checksum.as_deref().unwrap_or_default();
+            assert_eq!(checksum.len(), 64, "{framework:?} is not pinned");
+        }
+    }
 
     #[test]
     fn test_nrf52_cores_not_installed() {

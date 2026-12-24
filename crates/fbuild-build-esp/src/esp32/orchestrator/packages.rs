@@ -78,7 +78,7 @@ pub(super) async fn resolve_pioarduino_packages(
     // See fbuild#401.
     provision_helper_toolchains(&platform, project_dir, mcu_config);
 
-    let framework = resolve_framework(&platform, project_dir, mcu, env_config, true)
+    let framework = resolve_framework(&platform, project_dir, env_config, true)
         .await?
         .ok_or_else(|| {
             fbuild_core::FbuildError::PackageError("ESP32 framework unavailable".into())
@@ -305,7 +305,7 @@ pub(crate) async fn provision_esp32(
     rows.push(provision_toolchain(&platform, project_dir, &mcu_config, mode).await);
 
     let Some(framework) =
-        resolve_framework(&platform, project_dir, mcu, env_config, mode.fetches()).await?
+        resolve_framework(&platform, project_dir, env_config, mode.fetches()).await?
     else {
         rows.push(ProvisionedPackage::new(
             PackageKind::Framework,
@@ -937,56 +937,54 @@ pub(crate) fn downloadable_lib_deps(
     inputs: &ProvisionInputs<'_>,
     lib_deps: Vec<String>,
 ) -> Vec<String> {
-    use fbuild_packages::{Framework as _, Package as _};
-    let env_config = Some(inputs.env_config);
-    if inputs
-        .env_config
-        .get("platform")
-        .is_some_and(|value| value.contains('@'))
-        || inputs
-            .env_config
-            .get("platform_packages")
-            .is_some_and(|raw| {
-                fbuild_config::parse_platform_packages_spec(raw, "framework-arduinoespressif32")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|spec| spec.registry().is_some())
-            })
-    {
-        // Library prefiltering is synchronous. Do not inspect the default
-        // pioarduino framework while a registry-pinned platform or framework
-        // is selected.
+    use fbuild_packages::Framework as _;
+    let Some(framework) = installed_framework(inputs.project_dir, inputs.env_config) else {
         return lib_deps;
-    }
-    let platform_override = crate::package_override::resolve_platform_override(
-        inputs.env_config,
-        "platform-espressif32",
-    );
-    let platform = match platform_override {
-        Some(override_package) => fbuild_packages::library::Esp32Platform::with_override(
-            inputs.project_dir,
-            override_package,
-        ),
-        None => fbuild_packages::library::Esp32Platform::new(inputs.project_dir),
     };
-    if !platform.is_installed() {
-        return lib_deps;
-    }
-    let framework = pioarduino_framework(
-        &platform,
-        inputs.project_dir,
-        inputs.board.mcu.as_str(),
-        env_config,
-    );
-    if !framework.is_installed() {
-        return lib_deps;
-    }
     fbuild_library_select::external_declared_deps(
         &lib_deps,
         &fbuild_packages::library::framework_library::discover_framework_libraries(
             &framework.get_libraries_dir(),
         ),
     )
+}
+
+/// The Arduino core a build of this environment uses, if it is on disk.
+///
+/// Never touches the network. `None` also covers a registry-pinned platform or
+/// framework: its version is only known to the async registry resolver, and the
+/// default pioarduino core is not what such an environment builds against.
+pub fn installed_framework(
+    project_dir: &Path,
+    env_config: &HashMap<String, String>,
+) -> Option<fbuild_packages::library::Esp32Framework> {
+    use fbuild_packages::Package as _;
+    let registry_pinned = env_config
+        .get("platform")
+        .is_some_and(|value| value.contains('@'))
+        || env_config.get("platform_packages").is_some_and(|raw| {
+            fbuild_config::parse_platform_packages_spec(raw, "framework-arduinoespressif32")
+                .ok()
+                .flatten()
+                .is_some_and(|spec| spec.registry().is_some())
+        });
+    if registry_pinned {
+        return None;
+    }
+    let platform_override =
+        crate::package_override::resolve_platform_override(env_config, "platform-espressif32");
+    let platform = match platform_override {
+        Some(override_package) => {
+            fbuild_packages::library::Esp32Platform::with_override(project_dir, override_package)
+        }
+        None => fbuild_packages::library::Esp32Platform::new(project_dir),
+    };
+    if !platform.is_installed() {
+        return None;
+    }
+    pioarduino_framework(&platform, project_dir, Some(env_config))
+        .ok()
+        .filter(|framework| framework.is_installed())
 }
 
 #[cfg(test)]
