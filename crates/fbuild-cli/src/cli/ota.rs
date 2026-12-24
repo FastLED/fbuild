@@ -24,7 +24,11 @@ pub async fn deploy(
     shrink_mode: fbuild_build::shrink::ShrinkMode,
     prebuilt_policy: fbuild_build::prebuilt::PrebuiltPolicy,
 ) -> Result<()> {
-    let link = super::link::deploy_session(&url).await?;
+    // A Link target is sent by device name: its server is the session's origin.
+    let (link, url) = match super::link::deploy_session(&url).await? {
+        Some((session, name)) => (Some(session), name),
+        None => (None, url),
+    };
     if link.is_some() && (ota_password_stdin || ota_user.is_some()) {
         return Err(FbuildError::Other("Named devices use fbuild login. Use --ota-user and --ota-password-stdin only with HTTP URLs".into()));
     }
@@ -70,10 +74,7 @@ pub async fn deploy(
         project_dir,
         environment,
         artifact,
-        url: url
-            .strip_prefix("https://fastled.dev/@")
-            .map(|suffix| format!("@{suffix}"))
-            .unwrap_or(url),
+        url,
         user: ota_user,
         password,
         link,
