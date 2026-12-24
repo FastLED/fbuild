@@ -221,10 +221,7 @@ impl Preprocessor for ExternalPreprocessor {
                 // No ambient runtime — spin up a single-thread runtime
                 // just for this call. Acceptable because the probe is
                 // invoked at most once per build.
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(io::Error::other)?;
+                let rt = fbuild_core::runtime::one_shot()?;
                 rt.block_on(async {
                     // FastLED/fbuild#809: shrink-libc probe is a tiny
                     // `gcc -E -x c -` invocation; bound to 30s.

@@ -1,7 +1,9 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::{AmbigArg, Expr, ExprKind, HirId, Ty, TyKind, def::Res};
+use rustc_hir::{AmbigArg, Expr, ExprKind, Ty, TyKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+
+use crate::attrs::owned_by_cfg_test_module;
 
 rustc_lint_defs::declare_lint! {
     /// Bans `std::sync::Mutex<T>` and `std::sync::RwLock<T>` type uses inside
@@ -223,28 +225,6 @@ fn in_production_crate(normalized: &str) -> bool {
         return false;
     };
     normalized[idx + "crates/".len()..].contains("/src/")
-}
-
-/// Walk up the HIR parent chain looking for `#[cfg(test)]`.
-fn owned_by_cfg_test_module(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    std::iter::once(hir_id)
-        .chain(cx.tcx.hir_parent_id_iter(hir_id))
-        .any(|id| cx.tcx.hir_attrs(id).iter().any(attr_is_cfg_test) || is_test_module_node(cx, id))
-}
-
-fn is_test_module_node(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    let rustc_hir::Node::Item(item) = cx.tcx.hir_node(hir_id) else {
-        return false;
-    };
-    let rustc_hir::ItemKind::Mod(ident, _) = item.kind else {
-        return false;
-    };
-    let name = ident.name.as_str();
-    name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
-}
-
-fn attr_is_cfg_test(attr: &rustc_attr_ir::Attribute) -> bool {
-    crate::attrs::is_cfg_test(attr)
 }
 
 fn emit_simple(

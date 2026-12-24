@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use fbuild_core::BuildProfile;
 use long_paths::try_get_home_mode_root;
 
+mod daemon_log;
 pub mod daemon_ownership;
 pub mod debug_prefix_map;
 pub mod dev_daemon_namespace;
@@ -19,6 +20,7 @@ pub mod wheel_targets;
 #[cfg(test)]
 mod owner_port_tests;
 
+pub use daemon_log::open_daemon_log;
 pub use debug_prefix_map::{
     DEBUG_PREFIX_MAP_ROOT, debug_prefix_map_args, portable_prefix_map_args,
 };

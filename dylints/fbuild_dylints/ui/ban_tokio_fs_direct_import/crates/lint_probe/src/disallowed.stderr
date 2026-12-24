@@ -1,0 +1,16 @@
+error: direct `use tokio::fs` bypasses the fbuild fs bridge. Import from `fbuild_core::fs` instead so the workspace has one source of truth for the async filesystem surface. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:2:5
+   |
+LL | use tokio::fs;
+   |     ^^^^^^^^^
+   |
+   = note: `#[deny(ban_tokio_fs_direct_import)]` on by default
+
+error: direct `use tokio::fs` bypasses the fbuild fs bridge. Import from `fbuild_core::fs` instead so the workspace has one source of truth for the async filesystem surface. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:3:13
+   |
+LL | use tokio::{fs::File, time::Instant};
+   |             ^^^^^^^^
+
+error: aborting due to 2 previous errors
+

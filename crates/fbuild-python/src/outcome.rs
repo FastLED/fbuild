@@ -154,10 +154,7 @@ pub(crate) fn send_op(url: &str, req: &OpRequest, timeout: f64) -> OperationOutc
     // current-thread tokio runtime per call so we don't duplicate the HTTP
     // transport code. If the runtime fails to build we surface a structured
     // failure outcome identical to a network error.
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match fbuild_core::runtime::one_shot() {
         Ok(rt) => rt,
         Err(e) => {
             let msg = format!("failed to build tokio runtime: {}", e);

@@ -1,0 +1,40 @@
+error: `reqwest::Client::new` bypasses fbuild's HTTP bridge. Use `fbuild_core::http::client()` (shared async client), `fbuild_core::http::client_with_timeout(...)` (per-call timeout override), or `fbuild_core::http::blocking_client(...)` (for the rare OS-thread case). See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:3:13
+   |
+LL |     let _ = reqwest::Client::new();
+   |             ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_bare_reqwest)]` on by default
+
+error: `reqwest::ClientBuilder::new` bypasses fbuild's HTTP bridge. Use `fbuild_core::http::client()` (shared async client), `fbuild_core::http::client_with_timeout(...)` (per-call timeout override), or `fbuild_core::http::blocking_client(...)` (for the rare OS-thread case). See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:4:13
+   |
+LL |     let _ = reqwest::ClientBuilder::new();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `reqwest::get` bypasses fbuild's HTTP bridge. Use `fbuild_core::http::client()` (shared async client), `fbuild_core::http::client_with_timeout(...)` (per-call timeout override), or `fbuild_core::http::blocking_client(...)` (for the rare OS-thread case). See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:5:13
+   |
+LL |     let _ = reqwest::get("http://localhost");
+   |             ^^^^^^^^^^^^
+
+error: `reqwest::blocking::Client::new` bypasses fbuild's HTTP bridge. Use `fbuild_core::http::client()` (shared async client), `fbuild_core::http::client_with_timeout(...)` (per-call timeout override), or `fbuild_core::http::blocking_client(...)` (for the rare OS-thread case). See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:6:13
+   |
+LL |     let _ = reqwest::blocking::Client::new();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `reqwest::blocking::ClientBuilder::new` bypasses fbuild's HTTP bridge. Use `fbuild_core::http::client()` (shared async client), `fbuild_core::http::client_with_timeout(...)` (per-call timeout override), or `fbuild_core::http::blocking_client(...)` (for the rare OS-thread case). See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:7:13
+   |
+LL |     let _ = reqwest::blocking::ClientBuilder::new();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `reqwest::blocking::get` bypasses fbuild's HTTP bridge. Use `fbuild_core::http::client()` (shared async client), `fbuild_core::http::client_with_timeout(...)` (per-call timeout override), or `fbuild_core::http::blocking_client(...)` (for the rare OS-thread case). See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:8:13
+   |
+LL |     let _ = reqwest::blocking::get("http://localhost");
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 6 previous errors
+

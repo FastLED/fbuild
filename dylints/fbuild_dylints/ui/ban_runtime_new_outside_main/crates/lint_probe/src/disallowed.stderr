@@ -1,0 +1,40 @@
+error: `tokio::runtime::Runtime::new` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Restructure the calling function to be `async fn` (and await directly), accept a `tokio::runtime::Handle` from its caller, or use `tokio::task::spawn_blocking`. A sync bridge with no ambient runtime uses `fbuild_core::runtime`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:4:13
+   |
+LL |     let _ = tokio::runtime::Runtime::new();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_runtime_new_outside_main)]` on by default
+
+error: `tokio::runtime::Runtime::new` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Restructure the calling function to be `async fn` (and await directly), accept a `tokio::runtime::Handle` from its caller, or use `tokio::task::spawn_blocking`. A sync bridge with no ambient runtime uses `fbuild_core::runtime`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:4:13
+   |
+LL |     let _ = tokio::runtime::Runtime::new();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tokio::runtime::Builder::new_current_thread` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Restructure the calling function to be `async fn` (and await directly), accept a `tokio::runtime::Handle` from its caller, or use `tokio::task::spawn_blocking`. A sync bridge with no ambient runtime uses `fbuild_core::runtime`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:5:13
+   |
+LL |     let _ = tokio::runtime::Builder::new_current_thread();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tokio::runtime::Builder::new_current_thread` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Restructure the calling function to be `async fn` (and await directly), accept a `tokio::runtime::Handle` from its caller, or use `tokio::task::spawn_blocking`. A sync bridge with no ambient runtime uses `fbuild_core::runtime`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:5:13
+   |
+LL |     let _ = tokio::runtime::Builder::new_current_thread();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tokio::runtime::Builder::new_multi_thread` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Restructure the calling function to be `async fn` (and await directly), accept a `tokio::runtime::Handle` from its caller, or use `tokio::task::spawn_blocking`. A sync bridge with no ambient runtime uses `fbuild_core::runtime`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:6:13
+   |
+LL |     let _ = tokio::runtime::Builder::new_multi_thread();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tokio::runtime::Builder::new_multi_thread` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. Restructure the calling function to be `async fn` (and await directly), accept a `tokio::runtime::Handle` from its caller, or use `tokio::task::spawn_blocking`. A sync bridge with no ambient runtime uses `fbuild_core::runtime`. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:6:13
+   |
+LL |     let _ = tokio::runtime::Builder::new_multi_thread();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 6 previous errors
+

@@ -96,19 +96,14 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
 
     let board_config = resolve_board_config(&config, &env_name, &board, &project_dir);
 
-    let framework_info = match resolve_framework(
-        &project_dir,
-        platform,
-        &board,
-        board_config.as_ref(),
-        env_cfg,
-    ) {
-        Ok(info) => info,
-        Err(msg) => {
-            eprintln!("lib-select: {}", msg);
-            return 2;
-        }
-    };
+    let framework_info =
+        match resolve_framework(&project_dir, platform, board_config.as_ref(), env_cfg) {
+            Ok(info) => info,
+            Err(msg) => {
+                eprintln!("lib-select: {}", msg);
+                return 2;
+            }
+        };
 
     let libraries = discover_framework_libraries(&framework_info.libraries_dir);
 
@@ -197,13 +192,12 @@ fn info(name: &str, libs: PathBuf) -> (String, PathBuf, PathBuf) {
 fn resolve_framework(
     project_dir: &Path,
     platform: Platform,
-    board: &str,
     board_config: Result<&BoardConfig, &String>,
     env_config: &HashMap<String, String>,
 ) -> Result<FrameworkInfo, String> {
     use fbuild_packages::library::{
-        Apollo3Cores, AvrFramework, Ch32vCores, Esp32Framework, Esp8266Framework, Nrf51Cores,
-        SamCores, SilabsCores, Stm32Cores, TeensyCores,
+        Apollo3Cores, AvrFramework, Ch32vCores, Esp8266Framework, Nrf51Cores, SamCores,
+        SilabsCores, Stm32Cores, TeensyCores,
     };
 
     let (name, libraries_dir, root): (String, PathBuf, PathBuf) = match platform {
@@ -224,15 +218,10 @@ fn resolve_framework(
                 .map_err(|e| format!("AVR framework lookup failed for core 'arduino': {}", e))?;
             info("framework-arduino-avr", fw.get_libraries_dir())
         }
-        Platform::Espressif32 => {
-            // `Esp32Framework::new` accepts an MCU but only consults it for
-            // post-discovery operations; the libraries dir is the same for
-            // every ESP32 variant.
-            info(
-                "framework-arduinoespressif32",
-                Esp32Framework::new(project_dir, board).get_libraries_dir(),
-            )
-        }
+        Platform::Espressif32 => info(
+            "framework-arduinoespressif32",
+            esp32_framework_libraries_dir(project_dir, env_config)?,
+        ),
         Platform::Espressif8266 => info(
             "framework-arduinoespressif8266",
             Esp8266Framework::new(project_dir).get_libraries_dir(),
@@ -310,6 +299,23 @@ fn resolve_framework(
         root,
         libraries_dir,
     })
+}
+
+/// The `libraries/` dir of the installed ESP32 core this environment builds
+/// against. The core's version comes from the platform package's
+/// `platform.json`, so only the build knows it (FastLED/fbuild#2128).
+fn esp32_framework_libraries_dir(
+    project_dir: &Path,
+    env_config: &HashMap<String, String>,
+) -> Result<PathBuf, String> {
+    fbuild_build::esp32::orchestrator::installed_framework(project_dir, env_config)
+        .map(|framework| framework.get_libraries_dir())
+        .ok_or_else(|| {
+            "no installed ESP32 Arduino framework found for this environment (run `fbuild build` \
+             once first to populate the cache; a registry-pinned platform such as \
+             `espressif32@6.10.0` is not supported here)"
+                .to_string()
+        })
 }
 
 /// Return the Arduino-Pico framework path selected by the environment.

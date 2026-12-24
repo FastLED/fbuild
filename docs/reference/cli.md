@@ -121,6 +121,8 @@ then the last successful selection, then `https://fastled.dev`. To switch back,
 run `fbuild link fastled.dev` or unset `FBUILD_LINK_URL`. A failed or cancelled
 sign-in leaves the previous selection and its session untouched, and a saved
 session is never sent to a different origin: the CLI asks you to sign in again.
+A deploy target may name its server (`--ota lights.example.org/@zach/kitchen`).
+A target that names a server other than the selected one is refused.
 
 By default the daemon offers the image on TCP port 8131 on its private
 IPv4 interface. LAN transfers use an unguessable URL over plaintext HTTP.

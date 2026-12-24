@@ -246,7 +246,8 @@ class LintCoverageTests(unittest.TestCase):
         silent = []
         for case in cases:
             for fixture in sorted((library / case).rglob("*.rs")):
-                if fixture.stem == "allowed":
+                # `auxiliary/` holds the crates a fixture links, not cases.
+                if fixture.stem == "allowed" or fixture.parent.name == "auxiliary":
                     continue
                 snapshot = fixture.with_suffix(".stderr")
                 if (

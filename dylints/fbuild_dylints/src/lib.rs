@@ -47,6 +47,7 @@ mod ban_unrooted_tempdir;
 mod ban_unwrap_in_production;
 mod cli_no_build_deploy_direct_use;
 mod enforce_platform_boundary;
+mod paths;
 mod require_multi_thread_flavor_when_spawning;
 mod require_oncelock_install_before_use;
 

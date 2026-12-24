@@ -2,7 +2,9 @@ use rustc_ast::ast::LitKind;
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -89,7 +91,7 @@ impl<'tcx> LateLintPass<'tcx> for BanFileBasedLocks {
                 if let Some(def_id) = cx.typeck_results().type_dependent_def_id(expr.hir_id) {
                     // OpenOptions::create_new(true) — only flag when the
                     // single argument is the literal `true`.
-                    if def_path_equals(cx, def_id, OPEN_OPTIONS_CREATE_NEW) {
+                    if def_path_names(cx, def_id, OPEN_OPTIONS_CREATE_NEW) {
                         if let [arg] = args {
                             if is_literal_true(arg) {
                                 emit_create_new_lint(cx, expr.span);
@@ -98,7 +100,7 @@ impl<'tcx> LateLintPass<'tcx> for BanFileBasedLocks {
                         return;
                     }
                     for banned in BANNED_METHOD_PATHS {
-                        if def_path_equals(cx, def_id, banned) {
+                        if def_path_names(cx, def_id, banned) {
                             emit_lint(cx, expr.span, banned);
                             return;
                         }
@@ -108,7 +110,7 @@ impl<'tcx> LateLintPass<'tcx> for BanFileBasedLocks {
             ExprKind::Path(ref qpath) => {
                 if let Res::Def(_, def_id) = cx.qpath_res(qpath, expr.hir_id) {
                     for banned in BANNED_METHOD_PATHS {
-                        if def_path_equals(cx, def_id, banned) {
+                        if def_path_names(cx, def_id, banned) {
                             emit_lint(cx, expr.span, banned);
                             return;
                         }
@@ -191,21 +193,6 @@ fn is_allowlisted(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]

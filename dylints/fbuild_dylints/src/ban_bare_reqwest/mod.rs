@@ -1,7 +1,10 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -37,14 +40,15 @@ dylint_linting::declare_late_lint! {
     "ban direct reqwest::Client construction outside the fbuild HTTP bridge"
 }
 
-/// Fully-qualified paths to banned items.
+/// Fully-qualified paths to banned items. The blocking forms come first: the
+/// shorter async paths also match them, and the first match names the API.
 const BANNED_PATHS: &[&[&str]] = &[
-    &["reqwest", "Client", "new"],
-    &["reqwest", "ClientBuilder", "new"],
-    &["reqwest", "get"],
     &["reqwest", "blocking", "Client", "new"],
     &["reqwest", "blocking", "ClientBuilder", "new"],
     &["reqwest", "blocking", "get"],
+    &["reqwest", "Client", "new"],
+    &["reqwest", "ClientBuilder", "new"],
+    &["reqwest", "get"],
 ];
 
 const ALLOWLIST: &str = include_str!("allowlist.txt");
@@ -70,6 +74,11 @@ impl<'tcx> LateLintPass<'tcx> for BanBareReqwest {
         if is_bridge_module(&normalized) || is_allowlisted(&normalized) {
             return;
         }
+        // Tests drive throwaway local servers. The shared client would pool
+        // connections across their per-test runtimes.
+        if is_test_file(&normalized) || owned_by_cfg_test_module(cx, expr.hir_id) {
+            return;
+        }
 
         match expr.kind {
             ExprKind::MethodCall(_, _, _, _) => {
@@ -89,7 +98,7 @@ impl<'tcx> LateLintPass<'tcx> for BanBareReqwest {
 
 fn check_def_id(cx: &LateContext<'_>, span: rustc_span::Span, def_id: rustc_hir::def_id::DefId) {
     for banned in BANNED_PATHS {
-        if def_path_equals(cx, def_id, banned) {
+        if def_path_names(cx, def_id, banned) {
             emit_lint(cx, span, banned);
             return;
         }
@@ -144,6 +153,12 @@ fn is_bridge_module(normalized: &str) -> bool {
         .any(|bridge| normalized.ends_with(bridge))
 }
 
+fn is_test_file(normalized: &str) -> bool {
+    normalized.rsplit('/').next().is_some_and(|name| {
+        name == "tests.rs" || name.ends_with("_tests.rs") || name.ends_with("_test.rs")
+    })
+}
+
 fn is_allowlisted(normalized: &str) -> bool {
     ALLOWLIST
         .lines()
@@ -154,21 +169,6 @@ fn is_allowlisted(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]

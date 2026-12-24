@@ -333,7 +333,7 @@ fn test_pico_enriched_fields() {
 fn test_pico_2_w_enriched_fields() {
     let config = BoardConfig::from_board_id("rpipico2w", &HashMap::new()).unwrap();
     assert_eq!(config.mcu, "rp2350");
-    assert_eq!(config.f_cpu, "125000000L");
+    assert_eq!(config.f_cpu, "150000000L");
     assert_eq!(config.core, "earlephilhower");
     assert_eq!(config.variant, "rpipico2w");
     assert_eq!(config.max_flash, Some(4_194_304));
@@ -370,6 +370,33 @@ fn test_cyw43_boards_define_pico_cyw43_supported() {
             );
         }
     }
+}
+
+/// The RP2350 is rated for 150 MHz (`SYS_CLK_HZ` in the Pico SDK's
+/// `src/rp2350/hardware_regs/include/hardware/platform_defs.h`). At any other
+/// `F_CPU` arduino-pico reprograms the clocks at boot and `clk_peri` drops to
+/// 48 MHz (FastLED/fbuild#2587).
+#[test]
+fn rp2350_boards_run_at_the_rated_clock() {
+    let mut checked = 0;
+    for (board_id, board) in get_board_db() {
+        let mcu = board.pointer("/build/mcu").and_then(|v| v.as_str());
+        if mcu != Some("rp2350") {
+            continue;
+        }
+        checked += 1;
+        assert_eq!(
+            board.pointer("/build/f_cpu").and_then(|v| v.as_str()),
+            Some("150000000L"),
+            "{board_id} build.f_cpu"
+        );
+        assert_eq!(
+            board.get("fcpu").and_then(serde_json::Value::as_u64),
+            Some(150_000_000),
+            "{board_id} fcpu"
+        );
+    }
+    assert!(checked >= 3, "only {checked} RP2350 boards found");
 }
 
 #[test]

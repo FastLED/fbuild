@@ -12,25 +12,14 @@
 //! clean install and a warm one selected different compilers for the same MCU.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use fbuild_core::{FbuildError, Result};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Runtime;
 
-/// Module-level fallback runtime for the sync `resolve_toolchain_url_sync`
-/// bridge. Same rationale as
-/// `fbuild_library::library::library_manager::fallback_runtime`: one process-wide
-/// runtime is cheaper than a new one per call when legacy orchestrators
-/// hit this many times during a single build.
 fn fallback_runtime() -> Result<&'static Runtime> {
-    static RT: OnceLock<Runtime> = OnceLock::new();
-    if let Some(rt) = RT.get() {
-        return Ok(rt);
-    }
-    let rt = Runtime::new()
-        .map_err(|e| FbuildError::PackageError(format!("failed to create tokio runtime: {}", e)))?;
-    Ok(RT.get_or_init(|| rt))
+    fbuild_core::runtime::shared()
+        .map_err(|e| FbuildError::PackageError(format!("failed to create tokio runtime: {}", e)))
 }
 
 /// Resolved toolchain download info from tools.json.

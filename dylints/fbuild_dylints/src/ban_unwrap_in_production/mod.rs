@@ -1,7 +1,10 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::{Expr, ExprKind, HirId};
+use rustc_hir::{Expr, ExprKind};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -98,7 +101,7 @@ impl<'tcx> LateLintPass<'tcx> for BanUnwrapInProduction {
 
         let mut is_banned = false;
         for banned in BANNED_METHOD_PATHS {
-            if def_path_equals(cx, def_id, banned) {
+            if def_path_names(cx, def_id, banned) {
                 is_banned = true;
                 break;
             }
@@ -113,28 +116,6 @@ impl<'tcx> LateLintPass<'tcx> for BanUnwrapInProduction {
 
         emit_lint(cx, expr.span);
     }
-}
-
-/// Walk up the HIR parent chain looking for `#[cfg(test)]`.
-fn owned_by_cfg_test_module(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    std::iter::once(hir_id)
-        .chain(cx.tcx.hir_parent_id_iter(hir_id))
-        .any(|id| cx.tcx.hir_attrs(id).iter().any(attr_is_cfg_test) || is_test_module_node(cx, id))
-}
-
-fn is_test_module_node(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    let rustc_hir::Node::Item(item) = cx.tcx.hir_node(hir_id) else {
-        return false;
-    };
-    let rustc_hir::ItemKind::Mod(ident, _) = item.kind else {
-        return false;
-    };
-    let name = ident.name.as_str();
-    name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
-}
-
-fn attr_is_cfg_test(attr: &rustc_attr_ir::Attribute) -> bool {
-    crate::attrs::is_cfg_test(attr)
 }
 
 fn emit_lint(cx: &LateContext<'_>, span: rustc_span::Span) {
@@ -201,21 +182,6 @@ fn is_test_file(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]

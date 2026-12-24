@@ -1647,15 +1647,9 @@ async fn spawn_daemon_process() -> fbuild_core::Result<u32> {
     }
 
     // Redirect stderr to log file so daemon logs are persisted
-    let daemon_dir = fbuild_paths::get_daemon_dir();
-    let _ = std::fs::create_dir_all(&daemon_dir);
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(fbuild_paths::get_daemon_log_file())
-        .map_err(|e| {
-            fbuild_core::FbuildError::DaemonError(format!("failed to open log file: {}", e))
-        })?;
+    let log_file = fbuild_paths::open_daemon_log().map_err(|e| {
+        fbuild_core::FbuildError::DaemonError(format!("failed to open log file: {}", e))
+    })?;
 
     // running-process duplicates this file into its sanitized detached-child
     // handle list; no ambient standard handle can leak into the daemon.
