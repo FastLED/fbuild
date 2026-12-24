@@ -165,6 +165,13 @@ lease is refused with `409 Conflict` before the competitor's serial session is
 preempted, so a second checkout can no longer replace firmware between the
 holder's flash and its validation (FastLED/fbuild#1864).
 
+On Windows an RP2040/RP2350 deploy exits `3` when the firmware was flashed but
+the board then failed USB enumeration (problem code 43 at the board's own
+physical port). The response has `success: false` and
+`usb_recovery.flash_completed: true`: the target needs recovery, not another
+flash. A runtime port that is only slow or absent, with no such failure, stays a
+success with an empty `FBUILD_DEPLOY_PORT=` (FastLED/fbuild#1331).
+
 `--transport picotool|uf2|swd` selects the RP2040/RP2350 deploy transport
 (FastLED/fbuild#1162, #1423). `swd` skips the target's USB stack entirely and
 flashes the build's ELF through a CMSIS-DAP probe with probe-rs, so it is the
