@@ -63,22 +63,21 @@ jobs:
           }
 
           violations=0
-          while IFS= read -r -d '' file; do
-            rel="${file#./}"
-            lines=$(wc -l < "$file" | tr -d ' ')
-            if [ "$lines" -gt "$THRESHOLD" ]; then
-              base_lines="$(base_line_count "$rel")"
-              if [[ -n "$base_lines" && "$base_lines" -gt "$THRESHOLD" ]]; then
-                echo "BASELINE ${lines} ${file} (base already has ${base_lines} LOC)"
-                continue
-              fi
-              echo "::error file=${file}::${file} has ${lines} LOC (limit: ${THRESHOLD})"
-              echo "FAIL ${lines} ${file}"
-              violations=$((violations + 1))
+          # One `wc` for all files. Forking `wc | tr` per file took 65-100 s on
+          # a forge-quick runner and overran its 120 s job budget (run 51659501079).
+          while read -r lines file; do
+            base_lines="$(base_line_count "${file#./}")"
+            if [[ -n "$base_lines" && "$base_lines" -gt "$THRESHOLD" ]]; then
+              echo "BASELINE ${lines} ${file} (base already has ${base_lines} LOC)"
+              continue
             fi
+            echo "::error file=${file}::${file} has ${lines} LOC (limit: ${THRESHOLD})"
+            echo "FAIL ${lines} ${file}"
+            violations=$((violations + 1))
           done < <(find . \
             \( -path './target' -o -path './.git' \) -prune -o \
-            -type f -name '*.rs' -print0)
+            -type f -name '*.rs' -exec wc -l {} + |
+            awk -v max="$THRESHOLD" '$1 > max && $2 != "total"')
           if [ "$violations" -gt 0 ]; then
             echo ""
             echo "Found ${violations} new .rs file(s) over ${THRESHOLD} LOC."
