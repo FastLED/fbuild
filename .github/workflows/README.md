@@ -8,6 +8,14 @@ CI/CD workflows for the fbuild project, covering lint, test, documentation, and 
   check, Clippy, tests, and the independent checks below. `dylint.yml` also
   runs on every PR, with native Linux, Windows, and macOS workspace passes
   behind the required `Dylint` status.
+- `ci-minimal.yml` also runs once a day on a `schedule` (09:00 UTC = 01:00 PST /
+  02:00 PDT). That run is the GEN-021 clause 6 **writer** for the
+  default-branch caches its own validation jobs own (`linux / Check` saves the
+  check-ubuntu uv cache, `dylint` the soldr lint cache, `fbuild_bin`
+  fbuild-rust-debug) and the drift backstop that lets `reuse_decision`
+  graduate from `shadow` to `enforce` (FastLED/fbuild#2413). It plans the core
+  board set only so `fbuild_bin` has a cache key, and skips `pr_boards`:
+  `nightly-platforms.yml` is already the daily board sweep.
 - Add the `ci-test` PR label (or dispatch manually) for the Linux check plus
   the Arduino Uno quick/release firmware build.
 - Add the `ci-full` PR label (or dispatch manually) for all boards in

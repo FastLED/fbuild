@@ -1610,6 +1610,44 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("workflow_call", fast[True])
         self.assertIn("ci-test", fast["jobs"]["boards"]["if"])
 
+    def test_a_scheduled_run_owns_the_default_branch_cache_writes(self):
+        """GEN-021 clause 6 (FastLED/fbuild#2413): the writers keep running.
+
+        A reused default-branch push may skip validation only when the jobs
+        that write default-branch caches keep running, or when those writes
+        move to a scheduled default-branch run. In this repository the writers
+        ARE the validation -- `linux` / Check saves the check-ubuntu uv cache,
+        `dylint` saves the soldr lint cache, `fbuild_bin` saves
+        fbuild-rust-debug -- so the daily schedule is that run. Without it,
+        shadow -> enforce would silently stop every `main` cache write.
+        """
+        minimal = self.load("ci-minimal.yml")
+        self.assertIn("schedule", minimal[True])
+        self.assertEqual([{"cron": "0 9 * * *"}], minimal[True]["schedule"])
+        # The writer jobs must be admissible on a schedule: none of them may
+        # exclude the event, and board_plan has to answer so `fbuild_bin` runs.
+        plan_if = str(minimal["jobs"]["board_plan"]["if"])
+        self.assertIn("github.event_name == 'schedule'", plan_if)
+        for job_id in ("linux", "dylint", "fbuild_bin"):
+            condition = str(minimal["jobs"][job_id]["if"])
+            with self.subTest(job=job_id):
+                self.assertIn("!cancelled()", condition)
+                self.assertNotIn("github.event_name != 'schedule'", condition)
+                self.assertNotIn("github.event_name == 'push' &&", condition)
+        # nightly-platforms.yml is already the daily full board sweep (GEN-026
+        # clause 2): the scheduled ci-minimal writes caches, it does not build
+        # a second board matrix.
+        self.assertEqual(
+            "${{ !cancelled() && github.event_name != 'schedule' }}",
+            minimal["jobs"]["pr_boards"]["if"],
+        )
+        # The decision itself stays a push-only shadow: the writer run is what
+        # makes enforcement legal, so it can never skip on its own reuse.
+        self.assertEqual(
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            minimal["jobs"]["reuse_decision"]["if"],
+        )
+
     def test_labeled_tiers_follow_head_sha_and_invalidate_removed_labels(self):
         minimal = self.load("ci-minimal.yml")
         self.assertEqual(

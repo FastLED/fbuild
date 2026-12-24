@@ -536,13 +536,17 @@ def render_pr_boards() -> str:
     pyproject.toml select all core boards. On push to main and manual
     dispatch (FastLED/fbuild#2476), runs the core board subset (uno, esp32dev,
     teensy41, sparkfun_thingplusmatter) so a green main proves board builds
-    stay releasable. Merge-queue runs skip this job to keep queue latency low.
+    stay releasable. Merge-queue runs skip this job to keep queue latency low,
+    and a scheduled run skips it too: ci-minimal's schedule exists for the
+    GEN-021 clause 6 cache writes, and nightly-platforms.yml is already the
+    daily full board sweep (GEN-026 clause 2).
     """
     head = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}"
     return (
         "  board_plan:\n"
         "    name: Select boards for changed paths\n"
-        f"    if: ({PR_DEFAULT_TIER}) || github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
+        f"    if: ({PR_DEFAULT_TIER}) || github.event_name == 'push'"
+        " || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n"
         # FastLED/fbuild#2413 AC1(b): a seconds-long path selector never needed
         # a Dell build lease. The forge-quick tier's 256 MiB job budget is a
         # CHECKOUT constraint: select_boards.py reads only
@@ -592,6 +596,10 @@ def render_pr_boards() -> str:
         )
         + "  pr_boards:\n"
         "    name: ${{ matrix.workflow_name }}\n"
+        # A scheduled ci-minimal is the GEN-021 clause 6 cache writer, not a
+        # second board sweep: nightly-platforms.yml already builds every
+        # board daily (GEN-026 clause 2), so the matrix stays push/PR/dispatch.
+        "    if: ${{ !cancelled() && github.event_name != 'schedule' }}\n"
         "    needs: [board_plan, fbuild_bin]\n"
         "    strategy:\n"
         "      fail-fast: false\n"
@@ -638,6 +646,12 @@ def render_reuse_decision() -> str:
     can neither skip a job nor fail the run. REUSE_STEP_TIMEOUTS sum below
     REUSE_JOB_TIMEOUT, so a stall
     ends as a (tolerated) step timeout rather than a job cancellation.
+
+    Promotion from shadow to enforce is additionally blocked on GEN-021 clause
+    6 in this repository: the jobs a reused push would skip (linux / Check,
+    dylint) are also its only default-branch cache writers, so enforcement
+    waits for the daily scheduled run to own those writes and stay green for
+    three days (design section 9.3 criterion 3).
     """
     required = "".join(
         f'          --required-job "{job}"\n' for job in REUSE_REQUIRED_JOBS
@@ -1047,6 +1061,22 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         "    branches: [main]\n"
         "    types: [opened, labeled, unlabeled, synchronize, reopened]\n"
         "  merge_group:\n"
+        # GEN-021 clause 6 (FastLED/fbuild#2413): "cache writers are not
+        # validation". A reused default-branch push may skip the validation
+        # jobs, but this repository's writers ARE that validation -- linux /
+        # Check saves the check-ubuntu uv cache, dylint saves the soldr lint
+        # cache and fbuild_bin saves fbuild-rust-debug. The clause allows the
+        # skip only once those writes move to "a scheduled default-branch
+        # run", which this daily run is (design section 8, strategy ii): it is
+        # both the cache writer and the documentation-drift backstop of
+        # promotion criterion 3. Board builds are NOT duplicated here --
+        # nightly-platforms.yml is the daily full board sweep (GEN-026
+        # clause 2), so a scheduled ci-minimal keeps the core plan only for
+        # the fbuild_bin cache key and skips pr_boards.
+        "  schedule:\n"
+        # 09:00 UTC = 01:00 PST / 02:00 PDT -- ahead of the 11:00 UTC board
+        # sweep so a drift backstop failure is visible before the matrix.
+        "    - cron: '0 9 * * *'\n"
         "  workflow_dispatch: {}\n"
     )
     gate = (
