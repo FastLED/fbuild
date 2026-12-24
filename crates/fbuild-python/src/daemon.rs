@@ -259,17 +259,26 @@ async fn ensure_running_async_impl(
     if dev_mode {
         cmd.arg("--dev");
     }
-    if fbuild_core::platform::process::spawn_detached(
-        &mut cmd,
-        None,
-        fbuild_core::platform::process::DetachedEnvironment::Inherit,
-    )
-    .is_err()
-    {
+    // The daemon logs to stderr, exactly as when the CLI launches it. An
+    // unwritable log must not stop a serial monitor from getting its daemon.
+    let log = fbuild_paths::open_daemon_log().ok();
+    if spawn_daemon(&mut cmd, log.as_ref()).is_err() {
         return false;
     }
 
     wait_until_healthy(url).await
+}
+
+/// Launch the detached daemon with `log` as its stderr.
+fn spawn_daemon(
+    command: &mut std::process::Command,
+    log: Option<&std::fs::File>,
+) -> std::io::Result<u32> {
+    fbuild_core::platform::process::spawn_detached(
+        command,
+        log,
+        fbuild_core::platform::process::DetachedEnvironment::Inherit,
+    )
 }
 
 /// Wait up to [`READINESS_BUDGET`] for the daemon at `url` to answer, longer
@@ -511,6 +520,31 @@ mod tests {
         let tmp = tempfile::tempdir().expect("create tempdir");
         let missing = tmp.path().join("does-not-exist");
         assert!(daemon_in_dir(&missing).is_none());
+    }
+
+    /// FastLED/fbuild#2095: a daemon launched from Python had its stderr sent
+    /// to null, so a failing attach left nothing in `daemon.log` to diagnose.
+    #[test]
+    fn a_launched_daemon_writes_its_stderr_to_the_log() {
+        if fbuild_core::platform::host::is_windows() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        let path = tmp.path().join("daemon.log");
+        let log = fs::File::create(&path).expect("create log");
+        let mut command = fbuild_core::platform::process::command("sh");
+        command.args(["-c", "echo daemon starting >&2"]);
+
+        super::spawn_daemon(&mut command, Some(&log)).expect("spawn");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while fs::read_to_string(&path).unwrap() != "daemon starting\n" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the daemon's stderr never reached the log"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     fn daemon_info_for_cache_identity(
