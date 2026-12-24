@@ -29,6 +29,15 @@ const UI_CASES: &[(&str, &[&str])] = &[
     ),
     ("./ui/ban_std_pathbuf", &[]),
     (
+        "./ui/ban_process_exit_outside_main/crates/lint_probe/src",
+        &[],
+    ),
+    ("./ui/ban_std_fs_in_async/crates/fbuild-daemon/src", &[]),
+    (
+        "./ui/ban_unwrap_in_production/crates/fbuild-daemon/src",
+        &[],
+    ),
+    (
         "./ui/ban_unrooted_tempdir/std_only",
         &["-Aban_unwrap_in_production"],
     ),

@@ -1,0 +1,10 @@
+error: `.unwrap()` inside fbuild production code (fbuild-daemon/src/** or fbuild-cli/src/cli/**) can crash the daemon / drop the CLI user into a Rust backtrace. Convert the error into a structured response (HTTP 500 / WS error frame), propagate it with `?` if the fn returns `Result`, use `.unwrap_or_else(|e| e.into_inner())` for poison-tolerant `Mutex::lock()`, or use `.expect("<post-mortem-friendly reason>")` with an actionable invariant message. Tests are exempt — either move the call into a `#[cfg(test)] mod tests { ... }` block or put it in a sibling `tests.rs` / `*_tests.rs` / `tests_*.rs` file.
+  --> $DIR/disallowed.rs:5:5
+   |
+LL |     missing.unwrap();
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_unwrap_in_production)]` on by default
+
+error: aborting due to 1 previous error
+

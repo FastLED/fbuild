@@ -1,0 +1,10 @@
+error: `std::process::exit` outside `main.rs` / `src/bin/*.rs` skips destructors — temp files leak, containment guards don't run, the tokio runtime is dropped abruptly, and in-flight HTTP/WS responses get truncated. Return a `Result` / `FbuildError` and let `main` translate it into an exit code in one place. If `process::exit` is truly justified here, allowlist the file in `dylints/ban_process_exit_outside_main/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:4:5
+   |
+LL |     std::process::exit(3);
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_process_exit_outside_main)]` on by default
+
+error: aborting due to 1 previous error
+
