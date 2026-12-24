@@ -249,9 +249,10 @@ class LintCoverageTests(unittest.TestCase):
                 if fixture.stem == "allowed":
                     continue
                 snapshot = fixture.with_suffix(".stderr")
-                if not snapshot.is_file() or not snapshot.read_text(
-                    encoding="utf-8"
-                ).strip():
+                if (
+                    not snapshot.is_file()
+                    or not snapshot.read_text(encoding="utf-8").strip()
+                ):
                     silent.append(str(fixture.relative_to(ROOT)))
         self.assertEqual(
             silent,
