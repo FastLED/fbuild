@@ -92,6 +92,8 @@ widestring = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+# Paused-clock tests for the daemon readiness budgets.
+tokio = { workspace = true, features = ["test-util"] }
 # Test-only embedded USB-vendor fixture extraction. Production never links it.
 tar = { workspace = true }
 # FastLED/fbuild#1361: the on-CPU sampler, its frame symbolizer, and the

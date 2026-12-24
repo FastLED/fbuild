@@ -12,6 +12,7 @@
 //! "not healthy yet", so both version skews degrade to the previous behavior.
 
 use serde::Deserialize;
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 /// `status` a daemon reports once it serves requests.
@@ -133,21 +134,25 @@ impl ReadinessDeadline {
     pub fn expired(&self, now: Instant) -> bool {
         now >= self.deadline
     }
+
+    fn remaining(&self, now: Instant) -> Duration {
+        self.deadline.saturating_duration_since(now)
+    }
 }
 
 /// Result of [`wait_until_healthy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitOutcome {
     Healthy,
-    /// The deadline passed; `last` is the final probe result.
+    /// The deadline passed; `last` is the last probe result received.
     TimedOut {
         last: DaemonHealth,
     },
 }
 
-/// Poll `health_url` (each probe bounded by `probe_timeout`) until the daemon
-/// is healthy or the [`ReadinessDeadline`] built from `base` and
-/// [`STARTING_BUDGET`] expires.
+/// Poll `health_url` until the daemon is healthy or the [`ReadinessDeadline`]
+/// built from `base` and [`STARTING_BUDGET`] expires. Each probe is bounded by
+/// `probe_timeout` and by the time left, so the wait never outlasts its budget.
 ///
 /// `on_starting` runs for every `starting` answer with the reported phase and
 /// the time waited so far, so callers can surface progress.
@@ -175,31 +180,54 @@ async fn wait_until_healthy_with(
     base: Duration,
     probe_timeout: Duration,
     starting_budget: Duration,
+    on_starting: impl FnMut(Option<&str>, Duration),
+) -> WaitOutcome {
+    poll_until_healthy(
+        || probe(client, health_url, probe_timeout),
+        base,
+        starting_budget,
+        on_starting,
+    )
+    .await
+}
+
+/// The polling loop behind [`wait_until_healthy`], on tokio's clock so tests
+/// can check the budgets exactly.
+async fn poll_until_healthy<F: Future<Output = DaemonHealth>>(
+    mut probe: impl FnMut() -> F,
+    base: Duration,
+    starting_budget: Duration,
     mut on_starting: impl FnMut(Option<&str>, Duration),
 ) -> WaitOutcome {
-    let started = Instant::now();
+    let now = || tokio::time::Instant::now().into_std();
+    let started = now();
     let mut deadline = ReadinessDeadline::new(started, base, starting_budget);
+    let mut last = DaemonHealth::Unreachable;
     loop {
-        let health = probe(client, health_url, probe_timeout).await;
-        if health == DaemonHealth::Healthy {
-            return WaitOutcome::Healthy;
+        // A probe cut off by the deadline is no answer either way, so it leaves
+        // `last` alone (FastLED/fbuild#2606).
+        if let Ok(health) = tokio::time::timeout(deadline.remaining(now()), probe()).await {
+            let answered = now();
+            deadline.observe(answered, &health);
+            match &health {
+                DaemonHealth::Healthy => return WaitOutcome::Healthy,
+                DaemonHealth::Starting { phase } => {
+                    on_starting(phase.as_deref(), answered - started);
+                }
+                DaemonHealth::Unreachable => {}
+            }
+            last = health;
         }
-        let now = Instant::now();
-        deadline.observe(now, &health);
-        if let DaemonHealth::Starting { phase } = &health {
-            on_starting(phase.as_deref(), now - started);
+        tokio::time::sleep(POLL_INTERVAL.min(deadline.remaining(now()))).await;
+        if deadline.expired(now()) {
+            return WaitOutcome::TimedOut { last };
         }
-        if deadline.expired(now) {
-            return WaitOutcome::TimedOut { last: health };
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -288,11 +316,10 @@ mod tests {
 
     /// Minimal HTTP/1.1 responder: answers the first `starting_answers`
     /// requests with `503 starting`, then `200 healthy`.
-    async fn serve(starting_answers: usize) -> (String, Arc<AtomicUsize>) {
+    async fn serve(starting_answers: usize) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/health", listener.local_addr().unwrap());
-        let served = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&served);
+        let served = AtomicUsize::new(0);
         tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -300,7 +327,7 @@ mod tests {
                 };
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf).await;
-                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let n = served.fetch_add(1, Ordering::SeqCst);
                 let (status, body) = if n < starting_answers {
                     (
                         "503 Service Unavailable",
@@ -317,74 +344,105 @@ mod tests {
                 let _ = stream.write_all(response.as_bytes()).await;
             }
         });
-        (url, served)
+        url
     }
 
     #[tokio::test]
-    async fn wait_outlasts_the_base_budget_while_the_daemon_reports_starting() {
-        // ~20 starting answers at 100 ms polls is ~2 s, far past the 300 ms
-        // base budget that would have given up before FastLED/fbuild#1480.
-        let (url, served) = serve(20).await;
-        let started = Instant::now();
+    async fn wait_follows_a_real_endpoint_from_starting_to_healthy() {
+        let url = serve(3).await;
         let mut phases = Vec::new();
         let outcome = wait_until_healthy_with(
             crate::http::client(),
             &url,
-            Duration::from_millis(300),
-            crate::time::SHORT_HTTP_TIMEOUT,
             30 * SECOND,
+            30 * SECOND,
+            60 * SECOND,
             |phase, _| phases.push(phase.map(str::to_string)),
         )
         .await;
         assert_eq!(outcome, WaitOutcome::Healthy);
-        // Bounds, not equalities. The HTTP client may replay a request on a
-        // fresh connection when the pooled one has been closed under it, and a
-        // replay makes the fixture serve one answer twice, so the exact number
-        // of round trips is not observable from outside the waiter. The old
-        // equalities flaked at 19 observed answers of 21 served ones on a
-        // loaded CI runner (run 44790566297, 2026-11-20).
-        let served = served.load(Ordering::SeqCst);
-        assert!(served >= 21, "the fixture served {served} answers");
-        assert!(
-            phases.len() >= 10,
-            "on_starting should run for the starting answers, saw {phases:?}"
-        );
+        // At least one, not exactly three: the HTTP client may replay a request
+        // on a fresh connection, so the fixture can serve an answer twice.
+        assert!(!phases.is_empty());
         assert!(
             phases
                 .iter()
                 .all(|phase| phase.as_deref() == Some("compile_backend")),
             "every starting answer names its phase: {phases:?}"
         );
-        // The property FastLED/fbuild#1480 is about: the wait outlived the
-        // 300 ms base budget that ended it before the starting state existed.
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(300), "{waited:?}");
     }
 
-    #[tokio::test]
-    async fn wait_on_a_daemon_stuck_starting_ends_at_the_starting_budget() {
-        let (url, _) = serve(usize::MAX).await;
-        let started = Instant::now();
-        let outcome = wait_until_healthy_with(
-            crate::http::client(),
-            &url,
+    // The budget tests run on tokio's paused clock with a scripted probe, so
+    // they see only the time the loop itself spends. On the wall clock they
+    // also timed host stalls: a starved runner reported 5.58 s for an 800 ms
+    // budget (FastLED/fbuild#2606).
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_outlasts_the_base_budget_while_the_daemon_reports_starting() {
+        let started = tokio::time::Instant::now();
+        let mut probes = 0;
+        let mut announced = 0;
+        let outcome = poll_until_healthy(
+            || {
+                probes += 1;
+                std::future::ready(if probes <= 20 {
+                    starting()
+                } else {
+                    DaemonHealth::Healthy
+                })
+            },
             Duration::from_millis(300),
-            crate::time::SHORT_HTTP_TIMEOUT,
+            30 * SECOND,
+            |_, _| announced += 1,
+        )
+        .await;
+        assert_eq!(outcome, WaitOutcome::Healthy);
+        assert_eq!(announced, 20);
+        // Far past the 300 ms base budget that gave up before
+        // FastLED/fbuild#1480.
+        assert_eq!(started.elapsed(), 20 * POLL_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_on_a_daemon_stuck_starting_ends_at_the_starting_budget() {
+        let started = tokio::time::Instant::now();
+        let outcome = poll_until_healthy(
+            || std::future::ready(starting()),
+            Duration::from_millis(300),
             Duration::from_millis(800),
             |_, _| {},
         )
         .await;
-        assert_eq!(
-            outcome,
-            WaitOutcome::TimedOut {
-                last: DaemonHealth::Starting {
-                    phase: Some("compile_backend".to_string())
+        assert_eq!(outcome, WaitOutcome::TimedOut { last: starting() });
+        assert_eq!(started.elapsed(), Duration::from_millis(800));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_probe_cannot_outlast_the_starting_budget() {
+        let started = tokio::time::Instant::now();
+        let mut probes = 0;
+        let outcome = poll_until_healthy(
+            || {
+                probes += 1;
+                let stall = if probes > 1 {
+                    30 * SECOND
+                } else {
+                    Duration::ZERO
+                };
+                async move {
+                    tokio::time::sleep(stall).await;
+                    starting()
                 }
-            }
-        );
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(800), "{waited:?}");
-        assert!(waited < 5 * SECOND, "{waited:?}");
+            },
+            SECOND,
+            10 * SECOND,
+            |_, _| {},
+        )
+        .await;
+        // The probe that was cut off said nothing, so the last answer stands:
+        // the CLI must report a stuck daemon rather than start another one.
+        assert_eq!(outcome, WaitOutcome::TimedOut { last: starting() });
+        assert_eq!(started.elapsed(), SECOND);
     }
 
     /// Endpoint that completes no HTTP exchange: every accepted connection is
@@ -406,9 +464,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_gives_up_on_an_unreachable_endpoint_after_the_base_budget() {
+    async fn an_endpoint_that_never_answers_is_unreachable() {
         let url = serve_nothing().await;
-        let started = Instant::now();
         let outcome = wait_until_healthy_with(
             crate::http::client(),
             &url,
@@ -424,8 +481,24 @@ mod tests {
                 last: DaemonHealth::Unreachable
             }
         );
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(300), "{waited:?}");
-        assert!(waited < 5 * SECOND, "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_gives_up_on_an_unreachable_endpoint_after_the_base_budget() {
+        let started = tokio::time::Instant::now();
+        let outcome = poll_until_healthy(
+            || std::future::ready(DaemonHealth::Unreachable),
+            Duration::from_millis(350),
+            30 * SECOND,
+            |_, _| panic!("an unreachable endpoint never reports starting"),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            WaitOutcome::TimedOut {
+                last: DaemonHealth::Unreachable
+            }
+        );
+        assert_eq!(started.elapsed(), Duration::from_millis(350));
     }
 }
