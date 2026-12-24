@@ -528,3 +528,55 @@ done
 
 `/usr/bin/time` prints the exit status inside the same line on a failure, so
 grep it out before trusting a number (`2>&1 | grep elapsed`).
+
+### Recorded run 2026-12-24 (boot proof needs its own reset)
+
+Same procedure and the same committed fixture, re-run on `origin/main`
+`e6ac1112` with release binaries built from that commit
+(`fbuild 2.5.60+git.e6ac111200ff`), ESP32-C6FH4 (4 MB) on `/dev/ttyACM2`,
+USB serial `8C:BF:EA:CF:87:B4`, `firmware.bin` 289,456 B as esptool reports
+the written image, host 1-min load 4.39/6.76/9.63 on **128** cores (this host
+is no longer the 16-core box the older tables were taken on — read the load
+column, not the core count).
+
+| case | env | exit | elapsed | notes |
+|---|---|---|---|---|
+| refusal | `esp32c6_8mb` | 1 | 1.44 s | names `board_upload.flash_size = 4MB`; nothing written |
+| deploy x12 | `esp32c6_4mb` | 0 | 4.84-4.90 s | every trial exactly 3x `Hash of data verified.`, no flash-size warning |
+
+Twelve consecutive trials of the same image on one daemon lifetime:
+
+| statistic | value |
+|---|---|
+| fastest / median / slowest | 4.84 s / 4.87 s / 4.90 s |
+| mean / stdev | 4.871 s / 0.016 s |
+| trials under 5 s | 12 |
+| refusals (`esp32c6_8mb`) | 1.44 s, exit 1, nothing written |
+| port renumbering | none: `/dev/ttyACM2` before and after all 13 flashes |
+
+The esptool phases are flat across the twelve logs, which is what makes the
+0.06 s spread a property of this binary and host state rather than of the
+flash: bootloader 19,872 B in 0.4 s (409.3-424.7 kbit/s), `partitions.bin`
+3,072 B in 0.0 s, `firmware.bin` 289,456 B in 2.3 s (1013.0-1026.4 kbit/s).
+Builds: the `esp32c6_8mb` image cold in 92.8 s, the `esp32c6_4mb` image warm
+in 3.2 s. If you quote a number, quote the median with the trial count.
+
+**The receipt is not the boot proof, and neither is a read right after the
+deploy.** Immediately after a single `fbuild deploy -e esp32c6_4mb` that ended
+`Hard resetting via RTS pin...` + `deploy succeeded (full flash)`, an
+`fbuild serial probe read /dev/ttyACM2 --seconds 6` returned **0 bytes**, and
+so did a pyserial open with `dtr = True`. One explicit
+`fbuild reset -p "ser=8C:BF:EA:CF:87:B4"` later the same port answers
+
+```
+fbuild-boot-proof up
+fbuild-boot-proof tick
+```
+
+(the `up` line then 6 ticks inside the 6 s window, and 4 ticks in a 3 s
+window). So on this USB-Serial/JTAG part the deploy's own post-flash reset did
+not leave the application talking to the host, while a follow-up reset did —
+recorded here because the archived rows above read as if the deploy's reset
+were enough. Treat an empty read as *not yet proven*, never as a failed
+deploy, and take the boot proof after an explicit reset. (The sketch itself is
+fine: the next deploy of the identical image booted the same `up` line.)
