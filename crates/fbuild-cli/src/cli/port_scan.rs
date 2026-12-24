@@ -395,7 +395,8 @@ fn render_usb_port_with_kernel_class(
     };
     let _ = writeln!(
         out,
-        "{name:<10}{vid:04X}:{pid:04X}    {descriptor}{serial_field}{interface_field}",
+        "{}{vid:04X}:{pid:04X}    {descriptor}{serial_field}{interface_field}",
+        name_column(name),
     );
     let info = fbuild_core::usb::resolve(vid, pid);
     let friendly_product = friendly_product_name(pid, &info.product, product);
@@ -457,9 +458,21 @@ fn is_generic_descriptor(d: &str) -> bool {
     )
 }
 
+/// The port name padded to the 10-column layout `COMnn` fits in, or followed by
+/// the usual four-space separator when it is too long for that, as
+/// `/dev/ttyACM0` and `/dev/cu.usbmodem1101` are (FastLED/fbuild#1091).
+fn name_column(name: &str) -> String {
+    const WIDTH: usize = 10;
+    if name.len() < WIDTH {
+        format!("{name:<WIDTH$}")
+    } else {
+        format!("{name}    ")
+    }
+}
+
 fn render_non_usb(out: &mut String, name: &str, kind: &str) {
     use std::fmt::Write as _;
-    let _ = writeln!(out, "{name:<10}[{kind}]");
+    let _ = writeln!(out, "{}[{kind}]", name_column(name));
     // Uniform "every port gets two rows" — for non-USB the second row
     // is a placeholder explaining there's no VID:PID to resolve.
     let _ = writeln!(out, "          └─ (no USB identifier — {kind} endpoint)");
@@ -519,6 +532,28 @@ mod tests {
             port_name: name.to_string(),
             port_type,
         })
+    }
+
+    /// Linux and macOS device names are longer than the `COMnn` the column was
+    /// sized for; the name must still end where the VID:PID begins (#1091).
+    #[test]
+    fn long_port_names_stay_separated_from_the_next_field() {
+        for name in ["/dev/ttyACM0", "/dev/ttyUSB12", "/dev/cu.usbmodem1101"] {
+            let out = render_scan(&[usb_port(name, 0x303A, 0x1001, None, None)]);
+            let mut fields = out.split_whitespace();
+            assert_eq!(fields.next(), Some(name), "got: {out}");
+            assert_eq!(fields.next(), Some("303A:1001"), "got: {out}");
+
+            let mut non_usb = String::new();
+            render_non_usb(&mut non_usb, name, "Unknown");
+            assert_eq!(non_usb.split_whitespace().next(), Some(name));
+        }
+    }
+
+    #[test]
+    fn windows_port_names_keep_their_ten_column_layout() {
+        let out = render_scan(&[usb_port("COM25", 0x303A, 0x1001, None, None)]);
+        assert!(out.starts_with("COM25     303A:1001    "), "got: {out}");
     }
 
     #[test]
