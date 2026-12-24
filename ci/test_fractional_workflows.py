@@ -1086,10 +1086,21 @@ class FractionalWorkflowTests(unittest.TestCase):
                     f"{name}:{job_id} is a needs-only aggregator; it must not "
                     "check out or run an action",
                 )
-        text = (render_workflows.WORKFLOWS_DIR / "ci-minimal.yml").read_text()
-        self.assertNotIn("FORGE_POOL_LEASE_CLASS", text)
-        self.assertNotIn("FORGE_POOL_LABELS", text)
-        self.assertNotIn("pool-select", text)
+        # Scoped per JOB, not per file: FastLED/fbuild#2415 routed the rendered
+        # `fbuild_bin` compile onto the lease pool, so ci-minimal.yml now also
+        # carries a `pool` selector. The contract is that no forge-quick job
+        # asks for a build lease -- a file-level scan would forbid the build
+        # job the runner it belongs on.
+        for job_id in ("ci-summary", "queue-cache-janitor", "selected-coverage"):
+            job = minimal["jobs"][job_id]
+            with self.subTest(job=job_id):
+                # A `pool` entry in `needs` is only a dependency (the janitor
+                # waits for every job); the lease would show in `runs-on`.
+                self.assertEqual(quick, job["runs-on"])
+                for step in job.get("steps") or []:
+                    self.assertNotIn(
+                        "pool-select", str(step.get("uses", "")), f"ci-minimal:{job_id}"
+                    )
 
     def test_partial_clone_checkouts_are_blobless(self):
         # FastLED/fbuild#2413 AC1(c): a `fetch-depth: 0` clone pulls every blob
@@ -1258,7 +1269,11 @@ class FractionalWorkflowTests(unittest.TestCase):
         # Badges track runs of each build-<board>.yml file, so the nightly /
         # push-to-main path must dispatch them (not build in a matrix).
         nightly = self.load("nightly-platforms.yml")
-        self.assertEqual({"plan", "fbuild_bin", "dispatch"}, set(nightly["jobs"]))
+        # `pool` is the #2415 lease selector the dispatched fbuild binary is
+        # built on (a real Rust compile, not a board build).
+        self.assertEqual(
+            {"plan", "pool", "fbuild_bin", "dispatch"}, set(nightly["jobs"])
+        )
         self.assertEqual(["main"], nightly[True]["push"]["branches"])
         self.assertIn("schedule", nightly[True])
         self.assertIn("select_boards.py", nightly["jobs"]["plan"]["steps"][2]["run"])
@@ -1485,6 +1500,8 @@ class FractionalWorkflowTests(unittest.TestCase):
                 "glibc_floor",
                 "validate_boards",
                 "board_plan",
+                # #2415: the leased selector `fbuild_bin` consumes.
+                "pool",
                 "fbuild_bin",
                 "pr_boards",
                 "reuse_decision",

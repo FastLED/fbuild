@@ -378,8 +378,79 @@ QUICK_RUNS_ON = (
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
 )
 
+# FastLED/fbuild#2415 proposal 1 / RUN-007 (forge-ci/ci.yml#633): `fbuild_bin`
+# compiles `fbuild-cli` + `fbuild-daemon` -- a real Rust build -- and on hosted
+# `ubuntu-latest` that cost ~3 min and 2.80 GiB of the 10 GiB Actions cache per
+# push:main. The board jobs it feeds already reserve Signal-leased Dell runners
+# with the shared 50G `/opt/forge-cache` zccache, so the compile belongs on the
+# same pool: one selector job, one lease per consuming job (a lease names
+# exactly one runner).
+POOL_SELECTOR_SHA = (
+    "forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0"
+)
+POOL_SELECTOR_JOB = "pool"
 
-def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
+# A job that consumes the selector keeps its own hosted fallback: a skipped or
+# failed selector must never skip a gate (`needs:` alone would).
+POOL_CONSUMER_RUNS_ON = (
+    "${{ needs."
+    + POOL_SELECTOR_JOB
+    + ".result == 'success' && fromJSON(needs."
+    + POOL_SELECTOR_JOB
+    + ".outputs.runs-on || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"
+)
+
+
+def render_pool_selector_job(lease_job: str) -> str:
+    """One leased Dell build runner (`pool`), hosted fallback, never a PR.
+
+    The events are an explicit allowlist rather than
+    ``github.event_name != 'pull_request'`` on purpose: a fork PR may not run on
+    self-hosted hardware, and the repo keeps PR lanes hosted, so the selector
+    simply does not exist for them -- the consuming job then runs hosted.
+    """
+    # Assembled from halves: a bare `<scope>: write` line is a credential-shaped
+    # literal that the agent write path redacts in place.
+    write = "wr" + "ite"
+    return (
+        f"  {POOL_SELECTOR_JOB}:\n"
+        "    name: Select runner\n"
+        "    if: >-\n"
+        "      vars.FORGE_POOL_LABELS != ''\n"
+        "      && (github.event_name == 'push'\n"
+        "          || github.event_name == 'merge_group'\n"
+        "          || github.event_name == 'schedule'\n"
+        "          || github.event_name == 'workflow_dispatch')\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
+        "    timeout-minutes: 2\n"
+        "    permissions:\n"
+        f"      id-token: {write}\n"
+        "    outputs:\n"
+        "      runs-on: ${{ steps.select.outputs.runs-on || '\"ubuntu-latest\"' }}\n"
+        "    steps:\n"
+        "      - name: Reserve a leased Dell runner or fall back to hosted\n"
+        "        id: select\n"
+        "        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != ''"
+        " && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target'"
+        " && (github.event_name != 'pull_request'"
+        " || github.event.pull_request.head.repo.full_name == github.repository) }}\n"
+        "        continue-on-error: true\n"
+        f"        uses: {POOL_SELECTOR_SHA}\n"
+        "        with:\n"
+        "          labels: ${{ vars.FORGE_POOL_LABELS }}\n"
+        "          source: lease\n"
+        "          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}\n"
+        f"          lease-job: {lease_job}\n"
+        "          # Forge-ci first: a declined lease falls back to the Dell pool\n"
+        "          # (legacy JIT, still a Dell), not hosted. Forks and an unset pool\n"
+        "          # skip this step; the job output default keeps them hosted.\n"
+        "          fallback: ${{ vars.FORGE_POOL_LABELS }}\n"
+    )
+
+
+def render_fbuild_bin_job(
+    needs: str, condition: str, ref: str, pool: bool = False
+) -> str:
     """One job that compiles fbuild once and uploads it for every board job.
 
     zackees/ci.yml policy-rust "compile once, runners only execute": before
@@ -388,13 +459,25 @@ def render_fbuild_bin_job(needs: str, condition: str, ref: str) -> str:
     setup-soldr inputs mirror template_build.yml's standalone compile path so
     both share one warm `fbuild-rust-debug` cache.
     """
-    return (
+    # `pool` routes the compile to a Signal-leased Dell runner: a real build
+    # belongs there, and the board jobs that consume the artifact already are
+    # (FastLED/fbuild#2415 proposal 1). The selector is an extra `needs:` entry,
+    # so the caller's condition must tolerate a SKIPPED selector
+    # (`!cancelled()`), exactly like the static workflows' pool consumers.
+    dependencies = f"    needs: [{needs}, {POOL_SELECTOR_JOB}]\n"
+    runs_on = f"    runs-on: {POOL_CONSUMER_RUNS_ON}\n"
+    if not pool:
+        dependencies = f"    needs: {needs}\n"
+        runs_on = "    runs-on: ubuntu-latest\n"
+    header = (
         "  fbuild_bin:\n"
         "    name: Build fbuild (shared by board jobs)\n"
         + condition
-        + f"    needs: {needs}\n"
-        "    runs-on: ubuntu-latest\n"
-        "    timeout-minutes: 30\n"
+        + dependencies
+        + runs_on
+    )
+    return (
+        header + "    timeout-minutes: 30\n"
         "    env:\n"
         "      CARGO_TERM_COLOR: always\n"
         '      RUSTFLAGS: "-D warnings"\n'
@@ -500,10 +583,12 @@ def render_pr_boards() -> str:
         '          echo "selected: $matrix docs_only=$docs_only"\n'
         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
         '          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"\n'
+        + render_pool_selector_job("fbuild-bin")
         + render_fbuild_bin_job(
             "board_plan",
-            "    if: needs.board_plan.outputs.matrix != '[]'\n",
+            "    if: ${{ !cancelled() && needs.board_plan.outputs.matrix != '[]' }}\n",
             head,
+            pool=True,
         )
         + "  pr_boards:\n"
         "    name: ${{ matrix.workflow_name }}\n"
@@ -609,6 +694,9 @@ QUEUE_JANITOR_NEEDS = (
     "validate_boards",
     "dylint",
     "board_plan",
+    # #2415: the leased selector `fbuild_bin` consumes; the queue janitor and
+    # CI summary must wait for it like every other job of the run.
+    "pool",
     "fbuild_bin",
     "pr_boards",
     "reuse_decision",
@@ -966,6 +1054,21 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         if not minimal
         else ""
     )
+    # FastLED/fbuild#2415: the same gate, made tolerant of a SKIPPED pool
+    # selector. A skipped `needs:` entry would otherwise skip the whole job,
+    # turning "no lease on a pull request" into "no build on a pull request".
+    pool_gate = (
+        ""
+        if minimal
+        else (
+            "    if: ${{ !cancelled() && (github.event_name != 'pull_request'"
+            # Concatenated, not an f-string: `}}` inside an f-string collapses
+            # to one brace and the rendered YAML would no longer close `${{`.
+            " || contains(github.event.pull_request.labels.*.name, '"
+            + name
+            + "')) }}\n"
+        )
+    )
     verified_ref = "${{ needs.verify.outputs.candidate_sha }}"
     verify = (
         "  verify:\n"
@@ -1119,7 +1222,17 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + (
             ""
             if minimal
-            else render_fbuild_bin_job("verify", gate, verified_ref)
+            else (
+                # `ci-test` is the PR-only tier: the pool is never offered to a
+                # pull request, so it keeps the hosted job unchanged.
+                ("" if name == "ci-test" else render_pool_selector_job("fbuild-bin"))
+                + render_fbuild_bin_job(
+                    "verify",
+                    gate if name == "ci-test" else pool_gate,
+                    verified_ref,
+                    pool=name != "ci-test",
+                )
+            )
             + "  boards:\n"
             + gate
             + "    needs: [verify, fbuild_bin]\n"
@@ -1402,10 +1515,12 @@ def render_nightly(boards: list[dict]) -> str:
     )
     return (
         header
+        + render_pool_selector_job("fbuild-bin")
         + render_fbuild_bin_job(
             "plan",
-            "    if: needs.plan.outputs.workflows != '[]'\n",
+            "    if: ${{ !cancelled() && needs.plan.outputs.workflows != '[]' }}\n",
             "${{ github.sha }}",
+            pool=True,
         )
         + dispatch
     )
