@@ -292,7 +292,10 @@ mod tests {
             &segments(&["core", "sync", "OnceLock", "set"]),
             &banned
         ));
-        assert!(!path_ends_with(&segments(&["std", "sync", "OnceLock"]), &banned));
+        assert!(!path_ends_with(
+            &segments(&["std", "sync", "OnceLock"]),
+            &banned
+        ));
     }
 
     #[test]
