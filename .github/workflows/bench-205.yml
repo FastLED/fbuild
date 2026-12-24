@@ -24,13 +24,13 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
-  # Runner selection (FastLED/fbuild#2214): pool-select reads the forge pool's
-  # tokenless status endpoint and answers FORGE_POOL_LABELS (the self-hosted
-  # Linux x64 Dell pool) when a matching runner is idle, otherwise
-  # ubuntu-latest. Never for a pull request (`allow_pr: false`): fork PRs may
-  # not run on self-hosted hardware and PR lanes stay hosted for now.
+  # Runner selection (FastLED/fbuild#2214, #2415): a Signal lease names exactly
+  # one runner, so every matrix leg reserves its own and publishes it under its
+  # own output name (the legs share one `outputs` map). `leg` must cover the
+  # consumer's `strategy.job-index`; ci/test_pool_selector.py checks that.
+  # The pool is never offered to a pull request.
   pool:
-    name: Select runner
+    name: Select runner (${{ matrix.leg }})
     if: >-
       vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
@@ -38,23 +38,68 @@ jobs:
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [0, 1, 2]
     outputs:
-      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+      leg-0: ${{ steps.leg.outputs.leg-0 }}
+      leg-1: ${{ steps.leg.outputs.leg-1 }}
+      leg-2: ${{ steps.leg.outputs.leg-2 }}
     steps:
-      - name: Select pool or hosted
+      - name: Reserve a leased Dell runner or fall back to hosted
         id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
-          fallback: ubuntu-latest
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: bench-${{ matrix.leg }}
+          # A declined lease falls back to the Dell pool, not hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Publish this leg's runner
+        id: leg
+        env:
+          LEG: leg-${{ matrix.leg }}
+          RUNS_ON: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+        run: echo "$LEG=$RUNS_ON" >> "$GITHUB_OUTPUT"
+
+  pool-fastled-examples:
+    name: Select runner (fastled-examples)
+    if: >-
+      vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'push'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'workflow_dispatch')
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: bench-fastled-examples
+          # A declined lease falls back to the Dell pool, not hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
 
   bench:
     name: Bench (${{ matrix.bench }})
     needs: pool
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.pool.outputs[format('leg-{0}', strategy.job-index)] || '"ubuntu-latest"') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -112,9 +157,9 @@ jobs:
 
   fastled-examples:
     name: Bench (fastled-examples — AC#5 ≤ 50 ms warm)
-    needs: pool
+    needs: pool-fastled-examples
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ needs.pool-fastled-examples.result == 'success' && fromJSON(needs.pool-fastled-examples.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
