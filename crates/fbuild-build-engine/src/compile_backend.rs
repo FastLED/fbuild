@@ -77,11 +77,17 @@ static GLOBAL: OnceLock<CompileBackend> = OnceLock::new();
 /// `FbuildZccacheService` directly to the code under test rather
 /// than going through the global.
 pub fn install_global(backend: CompileBackend) {
-    if GLOBAL.set(backend).is_err() {
+    if GLOBAL.get().is_some() {
         tracing::warn!(
             "compile_backend::install_global called more than once; second call ignored"
         );
+        return;
     }
+    // Lazy `get_or_init` rather than `OnceLock::set`: installation is
+    // idempotent and an already-populated global is the documented outcome,
+    // not a silently ignored `set` result (FastLED/fbuild#840, lint
+    // `require_oncelock_install_before_use`).
+    GLOBAL.get_or_init(|| backend);
 }
 
 /// Read the process-wide compile backend, if installed.

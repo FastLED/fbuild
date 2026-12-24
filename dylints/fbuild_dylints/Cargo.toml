@@ -4,7 +4,9 @@ name = "fbuild_dylints"
 # changes: setup-soldr's Dylint cache hashes the manifest but not those files.
 # (Lifted from the per-lint crates this library replaced: the highest was
 # ban_raw_fbuild_path 0.1.7.)
-version = "0.2.0"
+# 0.2.1: lint source changed (require_oncelock_install_before_use matching),
+# same rationale -- the cached library must not be reused across the change.
+version = "0.2.1"
 description = "fbuild's custom Dylint lints, consolidated into one library (FastLED/fbuild#2414)"
 edition = "2021"
 publish = false

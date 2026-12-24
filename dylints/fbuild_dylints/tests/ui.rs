@@ -22,6 +22,18 @@ const UI_CASES: &[(&str, &[&str])] = &[
         &["-Aban_unwrap_in_production"],
     ),
     ("./ui/ban_raw_fbuild_path", &[]),
+    ("./ui/ban_raw_path_prefix_compare/crates/lint_probe/src", &[]),
+    ("./ui/ban_raw_subprocess/crates/lint_probe/src", &[]),
+    ("./ui/ban_env_var_set_after_import/crates/lint_probe/src", &[]),
+    (
+        "./ui/ban_deploy_tool_direct_invocation/crates/lint_probe/src",
+        &[],
+    ),
+    ("./ui/ban_file_based_locks/crates/lint_probe/src", &[]),
+    (
+        "./ui/require_oncelock_install_before_use/crates/lint_probe/src",
+        &[],
+    ),
     ("./ui/ban_std_fs_canonicalize/crates/lint_probe/src", &[]),
     (
         "./ui/ban_std_mpsc_in_async_reachable/crates/lint_probe/src",

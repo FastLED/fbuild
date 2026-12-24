@@ -1,0 +1,10 @@
+error: `std::path::Path::starts_with` compares path component strings as written, so a canonicalized vs raw spelling (or `/?/` prefix, trailing slash, or case difference) silently mismatches. When either side is a cache root or project dir this defeats a cache key (FastLED/fbuild#952). Normalize both sides through `fbuild_core::path::normalize_for_key` (or compare `NormalizedPath` values) first. If this comparison is already same-normalized or does not feed a cache key, allowlist the file in `dylints/ban_raw_path_prefix_compare/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:6:5
+   |
+LL |     Path::new("/opt/fbuild/project").starts_with(child)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_raw_path_prefix_compare)]` on by default
+
+error: aborting due to 1 previous error
+

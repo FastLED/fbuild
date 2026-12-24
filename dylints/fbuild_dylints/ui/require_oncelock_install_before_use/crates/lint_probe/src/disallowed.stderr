@@ -1,0 +1,10 @@
+error: `std::sync::OnceLock::set` is only allowed in `main.rs`, `src/bin/*.rs`, `#[cfg(test)]` modules, or `tests/**`. `OnceLock` is process-global single-assignment state — installing it from any other site is an order-of-init hazard (a reader may have already populated the lock via `get_or_init` and the late `.set(...)` silently no-ops). Either move the install to `main()` before any reader runs, or rewrite around `get_or_init(|| ...)` so installation is lazy and idempotent. See FastLED/fbuild#840.
+  --> $DIR/disallowed.rs:9:13
+   |
+LL |     let _ = MODE.set(1);
+   |             ^^^^^^^^^^^
+   |
+   = note: `#[deny(require_oncelock_install_before_use)]` on by default
+
+error: aborting due to 1 previous error
+

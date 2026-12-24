@@ -21,8 +21,12 @@ static DEFAULT_CACHE_ROOT: OnceLock<NormalizedPath> = OnceLock::new();
 
 /// Register the fbuild cache selected by the application at startup.
 /// The first registration wins, as with the original fbuild loader.
+///
+/// Lazy `get_or_init` rather than `OnceLock::set`: installation is idempotent
+/// and an already-populated lock is the intended outcome, not a silent no-op
+/// (FastLED/fbuild#840, lint `require_oncelock_install_before_use`).
 pub fn set_default_cache_root(dir: impl AsRef<Path>) {
-    let _ = DEFAULT_CACHE_ROOT.set(NormalizedPath::new(dir));
+    DEFAULT_CACHE_ROOT.get_or_init(|| NormalizedPath::new(dir));
 }
 
 /// Whether a file is an APE image.
