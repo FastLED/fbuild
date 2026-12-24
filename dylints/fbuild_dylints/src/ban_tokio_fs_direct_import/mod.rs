@@ -3,6 +3,8 @@ use rustc_hir::{Item, ItemKind};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_span::{FileName, RemapPathScopeComponents};
 
+use crate::paths::imports_of;
+
 dylint_linting::declare_late_lint! {
     /// ### What it does
     ///
@@ -57,18 +59,8 @@ impl<'tcx> LateLintPass<'tcx> for BanTokioFsDirectImport {
         }
 
         if let ItemKind::Use(tree) = &item.kind {
-            let segs = tree
-                .prefix
-                .segments
-                .iter()
-                .map(|s| s.ident.as_str().to_string())
-                .collect::<Vec<_>>();
-            // `use tokio::fs[::...]`. The resolver expands list-imports
-            // (`use tokio::{fs, sync}`) into individual `UseKind::Single`
-            // items in HIR — each one shows up here with its own
-            // resolved path, so this single check covers all forms.
-            if segs.len() >= 2 && segs[0] == "tokio" && segs[1] == "fs" {
-                emit_lint(cx, item.span);
+            for span in imports_of(tree, &["tokio", "fs"]) {
+                emit_lint(cx, span);
             }
         }
     }

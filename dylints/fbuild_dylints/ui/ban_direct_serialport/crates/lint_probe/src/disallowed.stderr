@@ -1,0 +1,16 @@
+error: direct `serialport::*` reference outside fbuild-serial — route serial access through `fbuild_serial::manager` so the Windows USB-CDC contract (30-retry open, drain semantics, DTR/RTS rules) is applied. If raw access is truly justified for this file, allowlist it in `dylints/ban_direct_serialport/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:3:20
+   |
+LL | fn describe(port: &serialport::SerialPortInfo) -> String {
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_direct_serialport)]` on by default
+
+error: direct `serialport::*` reference outside fbuild-serial — route serial access through `fbuild_serial::manager` so the Windows USB-CDC contract (30-retry open, drain semantics, DTR/RTS rules) is applied. If raw access is truly justified for this file, allowlist it in `dylints/ban_direct_serialport/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:9:13
+   |
+LL |     let _ = serialport::new("/dev/null", 115_200);
+   |             ^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

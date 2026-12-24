@@ -28,5 +28,6 @@ Core types, errors, and utilities shared across all fbuild crates.
 - **file_lock** -- Generic OS-released shared/exclusive file-lock primitives, used by `fbuild-paths::daemon_ownership` for fbuild-daemon startup/lifetime ownership (not object-cache access, which stays zccache-internal)
 - **platform::process** -- neutral containment, detached and Tokio child spawning, PID liveness/image inspection, termination, wait, and exit-code interpretation; concrete host mechanics stay in the selected platform tree and compatible operations delegate to `running-process`
 - **response_file** -- GCC `@file` response file writer for Windows command-line length limits
+- **runtime** -- tokio runtimes for sync entry points (one-shot and process-wide shared)
 - **shell_split** -- Quote-aware string splitting that treats backslashes as literal (Windows-safe)
 - **subprocess** -- Command runner with timeout, `CREATE_NO_WINDOW` on Windows, and MSYS environment stripping

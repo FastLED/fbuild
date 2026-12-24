@@ -15,7 +15,6 @@
 //! and return the lease + path.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use fbuild_core::{FbuildError, Result};
 use sha2::{Digest, Sha256};
@@ -27,19 +26,9 @@ use crate::DiskCache;
 use crate::disk_cache::{CacheEntry, Kind, Lease};
 use crate::downloader::download_file;
 
-/// Module-level fallback runtime for the sync `.lnk` resolver bridge.
-///
-/// See `fbuild_library::library::library_manager::fallback_runtime` for the same
-/// pattern — building a Tokio runtime per call is expensive and pointless
-/// when this module gets hit repeatedly during a build.
 fn fallback_runtime() -> Result<&'static Runtime> {
-    static RT: OnceLock<Runtime> = OnceLock::new();
-    if let Some(rt) = RT.get() {
-        return Ok(rt);
-    }
-    let rt = Runtime::new()
-        .map_err(|e| FbuildError::PackageError(format!("failed to create tokio runtime: {}", e)))?;
-    Ok(RT.get_or_init(|| rt))
+    fbuild_core::runtime::shared()
+        .map_err(|e| FbuildError::PackageError(format!("failed to create tokio runtime: {}", e)))
 }
 
 /// A successfully resolved `.lnk` blob. Holds a `Lease` that keeps the

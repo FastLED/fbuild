@@ -30,11 +30,12 @@ Regenerating a snapshot:
 appends the toolchain name itself, and a wrong value makes it try to build
 `dylint_driver` from source, which soldr refuses (binary-or-exit).
 
-`compiletest` does not pass `--extern` for the test crate's dependencies, so a
-fixture cannot link an external crate; `ui/ban_unrooted_tempdir/` therefore
-snapshots only the `std::env::temp_dir` call form, and
-`require_multi_thread_flavor_when_spawning` is covered by an inline unit test
-over its attribute-path policy rather than a `#[tokio::test]` fixture.
+`dylint_testing` passes no `--extern`, so `tests/ui.rs` supplies them itself for
+`reqwest`, `serialport`, `tempfile` and `tokio` (`EXTERN_CRATES`, dev-dependencies of this
+crate). To let a fixture name another crate, add it to both. Link the real
+crate, not a stub: a stub only proves that the lint matches the path its author
+guessed. `cli_no_build_deploy_direct_use` is the one exception, because it
+matches on nothing but the crate name.
 
 ## Fixtures added for FastLED/fbuild#2539
 
@@ -48,41 +49,28 @@ sibling suppressions needed): `ban_raw_subprocess`,
 
 ### A `DefId` path is not the path an author writes
 
-`require_oncelock_install_before_use` shipped with exact-length path matching
-and was **dead**: `std` nests the public item behind an internal grouping
-module, so `OnceLock::set` reports a five-segment path with `once_lock`
-inserted, the comparison never matched, and the lint was green everywhere while
-`.set(...)` sites went unflagged. Five real `.set(...)` install sites existed
-at the time (two in `fbuild-core` -- the APE default cache root and the
-containment originator -- one in `fbuild-build-engine`, and two on the Windows
-path) -- all converted to `get_or_init` so the gate is live and `soldr lint
-rust --host-only --check` is clean.
+A `DefId` path names the module an item is *defined* in. `OnceLock::set` reports
+`std::sync::once_lock::OnceLock::set`, and `reqwest::Client::new` reports
+`reqwest::async_impl::client::Client::new`. Comparing it segment for segment
+with the public path never matches and fails nothing. That had silently disarmed
+`require_oncelock_install_before_use`, four of the six constructors in
+`ban_bare_reqwest`, and all of `ban_runtime_new_outside_main`. Match through
+`src/paths.rs::def_path_names`, which skips defining modules but never types.
 
-Any lint that matches a resolved `DefId` path must therefore tolerate the
-grouping module: match the expected segments as an **ordered subsequence** of the
-real path, anchored on equal last segments (see `path_ends_with` in
-`require_oncelock_install_before_use`). An exact-length comparison is the shape
-that goes silently dead.
+Grouped imports have a similar trap: `use tokio::{fs::File, time}` is one HIR item
+whose nested trees hold relative prefixes, so `ban_tokio_fs_direct_import` and
+`ban_tokio_mpsc_direct_import` saw only `tokio`. Use `src/paths.rs::imports_of`.
 
 ### What still has no firing snapshot
 
-Ten of 27 modules have neither a judged fixture nor a live proof:
+Four of 27 modules are dead on `nightly-2026-11-13`; each has live call sites to
+migrate before it can be revived (FastLED/fbuild#2539):
 
-- `ban_bare_reqwest`, `ban_direct_serialport`, `ban_runtime_new_outside_main`,
-  `ban_tokio_fs_direct_import`, `ban_tokio_mpsc_direct_import`,
-  `cli_no_build_deploy_direct_use` -- the detection keys on the *first* segment
-  of the `DefId` path (`reqwest`, `serialport`, `tokio`, `fbuild_build`), which
-  `compiletest` cannot reproduce: it passes no `--extern`, so a fixture cannot
-  link those crates. These need a workspace-pass proof (a violating line at a
-  real `crates/*/src/` path, `soldr lint rust --host-only --check` red, then
-  removed), not a fixture.
-- `require_multi_thread_flavor_when_spawning` -- keyed on `tokio::spawn`, same
-  `--extern` limit; covered by an inline unit test over its attribute-path
-  policy only.
 - `ban_print_in_production`, `ban_std_sync_mutex_in_async`,
-  `ban_std_thread_sleep` -- dead on `nightly-2026-11-13` (see the #2539
-  receipt): reviving them flags 62 + 93 existing call sites, so their deadness
-  is load-bearing until the Phase-2 bridge migration lands.
+  `ban_std_thread_sleep` -- their path or macro detection no longer matches.
+- `require_multi_thread_flavor_when_spawning` -- `#[tokio::test]` is consumed by
+  macro expansion before a late pass can see the attribute. Its inline unit test
+  covers only the attribute-path policy.
 
 ## Local cost of the consolidated library
 

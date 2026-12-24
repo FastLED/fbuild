@@ -559,12 +559,9 @@ where
     std::thread::scope(|scope| {
         scope
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect(
-                        "failed to build single-threaded tokio runtime for blocking subprocess call",
-                    );
+                let rt = crate::runtime::one_shot().expect(
+                    "failed to build single-threaded tokio runtime for blocking subprocess call",
+                );
                 rt.block_on(async move {
                     match tokio::time::timeout(bound, fut).await {
                         Ok(result) => result,

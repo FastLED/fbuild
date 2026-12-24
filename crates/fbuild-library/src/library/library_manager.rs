@@ -3,7 +3,6 @@
 //! Coordinates: spec parsing → download → include discovery → compile → archive.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use fbuild_core::{FbuildError, Result};
 use tokio::runtime::Runtime;
@@ -17,22 +16,9 @@ use super::library_spec::LibrarySpec;
 #[path = "archive_policy_tests.rs"]
 mod archive_policy_tests;
 
-/// Module-level fallback runtime for sync bridge entry points.
-///
-/// Constructed lazily on first sync invocation that occurs outside an
-/// existing Tokio runtime. Reusing one runtime across calls is dramatically
-/// cheaper than building/tearing one down per invocation (each construction
-/// spawns worker threads + an I/O reactor). `OnceLock` makes this thread-safe
-/// for free.
 fn fallback_runtime() -> Result<&'static Runtime> {
-    static RT: OnceLock<Runtime> = OnceLock::new();
-    if let Some(rt) = RT.get() {
-        return Ok(rt);
-    }
-    let rt = Runtime::new()
-        .map_err(|e| FbuildError::PackageError(format!("failed to create tokio runtime: {}", e)))?;
-    // If another thread won the race, our `rt` is dropped and we use theirs.
-    Ok(RT.get_or_init(|| rt))
+    fbuild_core::runtime::shared()
+        .map_err(|e| FbuildError::PackageError(format!("failed to create tokio runtime: {}", e)))
 }
 
 /// Resolve a local dependency relative to its project and return a canonical

@@ -1,0 +1,16 @@
+error: `fbuild-cli` references `fbuild_build::*` — the CLI is supposed to be a thin HTTP client to the daemon (see `crates/CLAUDE.md` §"Dependency Graph"). Build orchestration belongs in the daemon. If this is a read-only diagnostic subcommand that legitimately bypasses the daemon, allowlist the file in `dylints/cli_no_build_deploy_direct_use/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:8:12
+   |
+LL | fn plan(_: fbuild_build::Plan) {}
+   |            ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(cli_no_build_deploy_direct_use)]` on by default
+
+error: `fbuild-cli` references `fbuild_deploy::*` — the CLI is supposed to be a thin HTTP client to the daemon (see `crates/CLAUDE.md` §"Dependency Graph"). Build orchestration belongs in the daemon. If this is a read-only diagnostic subcommand that legitimately bypasses the daemon, allowlist the file in `dylints/cli_no_build_deploy_direct_use/src/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:12:5
+   |
+LL |     fbuild_deploy::deploy();
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+
