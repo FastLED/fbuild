@@ -62,6 +62,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
         if build_system == EspBuildSystem::EspIdf {
             return espidf_delegate::delegate_build(params, ctx).await;
         }
+        super::helpers::warn_ignored_sdkconfig_block(&mut ctx, &params.env_name);
         // Compute eh_frame strip policy once per build (FastLED/fbuild#243).
         // Reads sdkconfig from the project dir (ESP32 only) so panic-backtrace
         // / gdbstub users automatically Preserve.

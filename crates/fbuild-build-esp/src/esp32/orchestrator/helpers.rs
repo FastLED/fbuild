@@ -236,6 +236,26 @@ pub(super) fn requested_frameworks(framework: &str) -> RequestedFrameworks {
     requested
 }
 
+/// Say when the sketch carries an `@sdkconfig` block, which only the delegated
+/// ESP-IDF build reads (FastLED/fbuild#1880).
+pub(super) fn warn_ignored_sdkconfig_block(
+    ctx: &mut crate::pipeline::BuildContext,
+    env_name: &str,
+) {
+    let framework = ctx
+        .config
+        .get_env_config(env_name)
+        .ok()
+        .and_then(|env| env.get("framework"))
+        .map_or("arduino", String::as_str);
+    if let Some(warning) =
+        super::super::espidf_sdkconfig::ignored_block_warning(&ctx.src_dir, framework)
+    {
+        tracing::warn!("{warning}");
+        ctx.build_log.push(format!("warning: {warning}"));
+    }
+}
+
 /// Record the requested framework, the requested package pins and the actual
 /// integration mode beside the installed stack so a successful build cannot
 /// conceal a cross-version framework, an SDK mismatch or an integration mode
