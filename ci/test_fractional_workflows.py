@@ -1638,8 +1638,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         # clause 2): the scheduled ci-minimal writes caches, it does not build
         # a second board matrix.
         self.assertEqual(
-            "${{ !cancelled() && github.event_name != 'schedule' }}",
-            minimal["jobs"]["pr_boards"]["if"],
+            "github.event_name != 'schedule'", minimal["jobs"]["pr_boards"]["if"]
         )
         # The decision itself stays a push-only shadow: the writer run is what
         # makes enforcement legal, so it can never skip on its own reuse.

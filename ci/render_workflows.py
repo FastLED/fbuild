@@ -599,7 +599,13 @@ def render_pr_boards() -> str:
         # A scheduled ci-minimal is the GEN-021 clause 6 cache writer, not a
         # second board sweep: nightly-platforms.yml already builds every
         # board daily (GEN-026 clause 2), so the matrix stays push/PR/dispatch.
-        "    if: ${{ !cancelled() && github.event_name != 'schedule' }}\n"
+        # No `!cancelled()` here on purpose: the matrix is
+        # `fromJSON(needs.board_plan.outputs.matrix)`, and overriding the
+        # needs-skip rule would run the job with `fromJSON('')` on every
+        # merge_group run (board_plan is skipped there) -- a failure, not a
+        # skip. Without a status function the job still skips when its plan
+        # skips, which is the pre-existing merge-queue behaviour.
+        "    if: github.event_name != 'schedule'\n"
         "    needs: [board_plan, fbuild_bin]\n"
         "    strategy:\n"
         "      fail-fast: false\n"

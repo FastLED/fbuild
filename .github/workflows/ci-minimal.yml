@@ -244,7 +244,7 @@ jobs:
           retention-days: 1
   pr_boards:
     name: ${{ matrix.workflow_name }}
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    if: github.event_name != 'schedule'
     needs: [board_plan, fbuild_bin]
     strategy:
       fail-fast: false
