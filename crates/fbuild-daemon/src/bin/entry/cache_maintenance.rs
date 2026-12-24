@@ -27,6 +27,11 @@
 //! `as: unrecognized option '--longcalls'` once the toolchain's own assembler
 //! was gone). Deferring one interval costs nothing -- the pass is a budget
 //! sweep, not a deadline.
+//!
+//! The same flag is read again before every eviction, so an operation that
+//! starts while a pass is already running ends that pass. A build in a sibling
+//! daemon raises no flag here; `BACKGROUND_GC_IDLE_FLOOR` covers it by keeping
+//! everything used recently.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,7 +146,7 @@ pub fn spawn_periodic_gc(
 /// deferred path returns before the cache is opened, so a caller (or a test)
 /// can prove the deferral without touching a real cache root -- and a live
 /// build is guaranteed to see no eviction at all.
-pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &AtomicBool) -> bool {
+pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &Arc<AtomicBool>) -> bool {
     // Serialize with manual /api/cache/gc endpoint.
     // Scope the guard so it's dropped before the caller's sleep.
     let _guard = gc_mutex.lock().await;
@@ -151,7 +156,8 @@ pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &AtomicBo
     // FastLED/fbuild#808 (HIGH): `sweep_and_log` does sync filesystem I/O over
     // the cache tree. Match the `/api/cache/gc` handler and push the work onto
     // `spawn_blocking` so a slow disk does not peg a tokio worker.
-    match tokio::task::spawn_blocking(sweep_and_log).await {
+    let busy = Arc::clone(operation_in_progress);
+    match tokio::task::spawn_blocking(move || sweep_and_log(&busy)).await {
         Ok(()) => {}
         Err(e) => tracing::warn!("background GC task panicked: {}", e),
     }
@@ -159,14 +165,16 @@ pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &AtomicBo
 }
 
 /// One budget pass over the cache root, and the log line that describes it.
-fn sweep_and_log() {
-    let report = match fbuild_packages::DiskCache::open().and_then(|dc| dc.run_gc()) {
-        Ok(report) => report,
-        Err(e) => {
-            tracing::warn!("background GC failed: {}", e);
-            return;
-        }
-    };
+fn sweep_and_log(operation_in_progress: &AtomicBool) {
+    let keep_going = || !deferred_while_operation_in_progress(operation_in_progress);
+    let report =
+        match fbuild_packages::DiskCache::open().and_then(|dc| dc.run_background_gc(&keep_going)) {
+            Ok(report) => report,
+            Err(e) => {
+                tracing::warn!("background GC failed: {}", e);
+                return;
+            }
+        };
     if report.total_bytes_freed() > 0 {
         tracing::info!(
             "background GC: freed {} installed ({} entries) + {} archives ({} entries)",

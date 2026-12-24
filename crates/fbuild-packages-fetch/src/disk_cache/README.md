@@ -12,6 +12,7 @@ installed directories to be evicted before expensive-to-fetch archive blobs.
 - `index.rs` - SQLite open/migrate/query/touch/reconcile
 - `budget.rs` - Size accounting, watermark math, auto-scaling from disk space
 - `gc.rs` - Eviction loop, lease reaping, lock handling
+- `evict.rs` - Rename-then-delete removal, so no build sees a half-evicted install
 - `reclaim.rs` - On-demand, budgeted eviction in a fixed order (FastLED/fbuild#1750 item 3)
 - `lease.rs` - RAII `Lease` guard that pins entries during builds
 - `concurrency_tests.rs` - Shared-root tests: concurrent writers, in-flight installs
@@ -28,7 +29,7 @@ pinned entry is invisible to both) but not the policy:
 | Trigger | background loop / `fbuild purge` | explicit CLI command |
 | Target | low watermark, #20 budgets | a byte count (`--needed`, else the pre-flight shortfall) |
 | Order | installed, then archives, across all kinds | `RECLAIM_ORDER`: toolchains → packages → platforms → libraries → frameworks → lnk-blobs, installed before archives within each |
-| Mid-build | allowed (that is #1341's bug) | refused while `daemon_status.json` reports an operation in progress |
+| Mid-build | background pass: never evicts an entry used within `BACKGROUND_GC_IDLE_FLOOR`, and stops when an operation starts (#1341, #2556) | refused while `daemon_status.json` reports an operation in progress |
 
 The zccache object cache is not evicted by `reclaim`: its LRU budget lives
 inside the embedded zccache service in `fbuild-daemon`, and there is no

@@ -48,6 +48,37 @@ fn in_flight(path: &Path, grace: Duration) -> bool {
     }
 }
 
+/// How long an entry must have gone unused before the background sweep may
+/// evict it, however far over budget the cache is.
+///
+/// Resolving a package touches its row, and an operation is capped at 60
+/// minutes, so everything a live build resolved stays younger than this. That
+/// holds for a build in a sibling daemon too, which the in-process
+/// `operation_in_progress` deferral cannot see (FastLED/fbuild#2556).
+pub const BACKGROUND_GC_IDLE_FLOOR: Duration = Duration::from_secs(65 * 60);
+
+/// What a GC pass may touch.
+pub struct GcPolicy<'a> {
+    /// Entries used more recently than this are kept.
+    pub idle_floor: Duration,
+    /// Asked before every eviction; `false` ends the pass.
+    pub keep_going: &'a dyn Fn() -> bool,
+}
+
+impl GcPolicy<'_> {
+    /// An explicit request (`fbuild purge`, `/api/cache/gc`): evict by budget.
+    pub const EXPLICIT: GcPolicy<'static> = GcPolicy {
+        idle_floor: Duration::ZERO,
+        keep_going: &|| true,
+    };
+
+    /// Re-read at eviction time: the pass works from a list it took earlier,
+    /// and a build may have resolved or leased the entry since.
+    fn may_evict(&self, index: &CacheIndex, entry_id: i64) -> rusqlite::Result<bool> {
+        index.is_evictable(entry_id, self.idle_floor)
+    }
+}
+
 /// Report of a GC run.
 #[derive(Debug, Clone, Default)]
 pub struct GcReport {
@@ -85,7 +116,11 @@ impl std::fmt::Display for GcReport {
 
 /// Run a full GC pass against the index and on-disk state.
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
-pub fn run_gc(index: &CacheIndex, budget: &CacheBudget) -> rusqlite::Result<GcReport> {
+pub fn run_gc(
+    index: &CacheIndex,
+    budget: &CacheBudget,
+    policy: &GcPolicy<'_>,
+) -> rusqlite::Result<GcReport> {
     let leases_reaped = index.reap_dead_leases()?;
     let mut report = GcReport {
         leases_reaped,
@@ -104,12 +139,18 @@ pub fn run_gc(index: &CacheIndex, budget: &CacheBudget) -> rusqlite::Result<GcRe
             if installed_bytes <= target {
                 break;
             }
+            if !(policy.keep_going)() {
+                return Ok(report);
+            }
+            if !policy.may_evict(index, entry.id)? {
+                continue;
+            }
             let bytes = entry.installed_bytes.unwrap_or(0) as u64;
 
             // Remove the directory from disk
             if let Some(ref path) = entry.installed_path {
                 let full_path = index.cache_root().join(path);
-                match std::fs::remove_dir_all(&full_path) {
+                match super::evict::remove_installed_tree(index.cache_root(), &full_path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => {
@@ -141,6 +182,12 @@ pub fn run_gc(index: &CacheIndex, budget: &CacheBudget) -> rusqlite::Result<GcRe
         for entry in entries {
             if archive_bytes <= budget.archive_budget && total_bytes <= budget.high_watermark {
                 break;
+            }
+            if !(policy.keep_going)() {
+                return Ok(report);
+            }
+            if !policy.may_evict(index, entry.id)? {
+                continue;
             }
             let bytes = entry.archive_bytes.unwrap_or(0) as u64;
 
@@ -404,7 +451,7 @@ mod tests {
             .unwrap();
 
         let budget = make_budget(1_000_000, 1_000_000, 2_000_000);
-        let report = run_gc(&idx, &budget).unwrap();
+        let report = run_gc(&idx, &budget, &GcPolicy::EXPLICIT).unwrap();
         assert_eq!(report.installed_evicted, 0);
         assert_eq!(report.archives_evicted, 0);
     }
@@ -452,7 +499,7 @@ mod tests {
         .unwrap();
 
         let budget = make_budget(10000, 2000, 5000);
-        let report = run_gc(&idx, &budget).unwrap();
+        let report = run_gc(&idx, &budget, &GcPolicy::EXPLICIT).unwrap();
 
         // Should evict installed to get under budget, archives untouched
         assert!(report.installed_evicted > 0);
@@ -494,7 +541,7 @@ mod tests {
         .unwrap();
 
         let budget = make_budget(1000, 10000, 20000);
-        let report = run_gc(&idx, &budget).unwrap();
+        let report = run_gc(&idx, &budget, &GcPolicy::EXPLICIT).unwrap();
 
         assert!(report.archives_evicted > 0);
         assert!(report.archive_bytes_freed > 0);
@@ -519,7 +566,7 @@ mod tests {
 
         // Budget is tiny — would normally evict
         let budget = make_budget(100, 100, 200);
-        let report = run_gc(&idx, &budget).unwrap();
+        let report = run_gc(&idx, &budget, &GcPolicy::EXPLICIT).unwrap();
 
         // But it's pinned, so no eviction
         assert_eq!(report.installed_evicted, 0);
@@ -546,7 +593,7 @@ mod tests {
         // Combined = 1000, not > high_watermark (1200), but installed (1000) > installed_budget (500)
         // Should evict down to low_watermark min installed_budget = 500
         let budget = make_budget(10000, 500, 1200);
-        let report = run_gc(&idx, &budget).unwrap();
+        let report = run_gc(&idx, &budget, &GcPolicy::EXPLICIT).unwrap();
 
         // Should have evicted some entries
         assert!(report.installed_evicted > 0);

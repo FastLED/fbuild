@@ -97,7 +97,7 @@ fn an_idle_daemon_does_not_defer_the_sweep() {
 /// between `validate_install` and the compiler's first use (#2556, #1341).
 #[tokio::test]
 async fn a_running_operation_defers_the_periodic_pass() {
-    let building = AtomicBool::new(true);
+    let building = Arc::new(AtomicBool::new(true));
     assert!(
         !maybe_run_gc(&Mutex::new(()), &building).await,
         "a build in flight must defer the sweep instead of evicting its toolchain"
@@ -111,7 +111,7 @@ async fn a_running_operation_defers_the_periodic_pass() {
 
     // A deferral must not leave the shared mutex held: the next tick has to
     // acquire it again (the manual `/api/cache/gc` endpoint serializes on it).
-    let busy = AtomicBool::new(true);
+    let busy = Arc::new(AtomicBool::new(true));
     let mutex = Arc::new(Mutex::new(()));
     assert!(!maybe_run_gc(&mutex, &busy).await);
     let guard = mutex.try_lock();
