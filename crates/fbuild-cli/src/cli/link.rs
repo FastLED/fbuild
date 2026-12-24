@@ -2,7 +2,7 @@
 use crate::output;
 use fbuild_core::{FbuildError, Result, fs, path::NormalizedPath};
 use fbuild_daemon::link::{Session, send};
-use std::{io::Write, time::Duration};
+use std::{io::Write, net::Ipv4Addr, time::Duration};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -13,20 +13,86 @@ pub enum Action {
     /// Revoke a controller or cancel its pairing code.
     Unpair { name: String },
 }
+/// Origin used when neither the CLI argument nor `FBUILD_LINK_URL` picks one.
+const DEFAULT_ORIGIN: &str = "https://fastled.dev";
+/// Environment variable that overrides the remembered origin selection.
+const ORIGIN_ENV: &str = "FBUILD_LINK_URL";
+
 fn error(s: &str) -> FbuildError {
     FbuildError::Other(s.to_string())
 }
-fn origin() -> Result<String> {
-    let value = std::env::var("FBUILD_LINK_URL").unwrap_or_else(|_| "https://fastled.dev".into());
-    let url = reqwest::Url::parse(&value).map_err(|_| error("Invalid FBUILD_LINK_URL"))?;
-    if !(url.scheme() == "https" || url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
-        || url.origin().ascii_serialization() != value
-    {
+/// True for a loopback host, where plain HTTP is allowed for test servers.
+fn is_loopback(host: &str) -> bool {
+    host == "localhost" || host == Ipv4Addr::LOCALHOST.to_string()
+}
+
+/// Normalize `value` into a Link origin.
+///
+/// A bare host defaults to HTTPS, so `fbuild link fastled.dev` means
+/// `https://fastled.dev`. Only a loopback test server may use plain HTTP;
+/// paths, queries, fragments and userinfo are refused, so a stored bearer is
+/// only ever sent to the origin that was selected by name.
+pub fn normalize_origin(value: &str) -> Result<String> {
+    let candidate = if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("https://{value}")
+    };
+    let url = reqwest::Url::parse(&candidate).map_err(|_| error("Invalid Link origin"))?;
+    let host = url.host_str().unwrap_or_default();
+    let allowed = url.scheme() == "https" || (url.scheme() == "http" && is_loopback(host));
+    if !allowed || host.is_empty() {
+        return Err(error("Use an HTTPS origin or a loopback test server"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(error("Link origin must not carry a username or password"));
+    }
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return Err(error(
-            "Use an HTTPS origin with no trailing slash or a loopback test server",
+            "Link origin must not carry a path, query or fragment",
         ));
     }
-    Ok(value)
+    let origin = url.origin().ascii_serialization();
+    if origin != candidate {
+        return Err(error("Use a Link origin with no trailing slash"));
+    }
+    Ok(origin)
+}
+
+/// Where the last successful `fbuild link <host>` selection is remembered.
+fn selection_path() -> NormalizedPath {
+    NormalizedPath::new(fbuild_paths::get_tools_dir().join("link-origin"))
+}
+fn saved_origin() -> Option<String> {
+    std::fs::read_to_string(selection_path().as_path())
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+/// Remember the origin only AFTER the browser-approved sign-in succeeded, so a
+/// failed or cancelled authorization leaves the previous selection intact.
+fn remember_origin(origin: &str) -> Result<()> {
+    std::fs::write(selection_path().as_path(), format!("{origin}\n"))
+        .map_err(|e| error(&e.to_string()))?;
+    Ok(())
+}
+
+/// The origin this CLI talks to: an explicit host, else `FBUILD_LINK_URL`,
+/// else the last successful selection, else [`DEFAULT_ORIGIN`].
+pub fn resolve_origin(explicit: Option<&str>) -> Result<String> {
+    if let Some(value) = explicit {
+        return normalize_origin(value);
+    }
+    if let Ok(value) = std::env::var(ORIGIN_ENV) {
+        return normalize_origin(&value);
+    }
+    match saved_origin() {
+        Some(value) => Ok(normalize_origin(&value).unwrap_or_else(|_| DEFAULT_ORIGIN.to_owned())),
+        None => Ok(DEFAULT_ORIGIN.to_owned()),
+    }
+}
+fn origin() -> Result<String> {
+    resolve_origin(None)
 }
 fn path() -> NormalizedPath {
     NormalizedPath::new(fbuild_paths::get_tools_dir().join("link-session"))
@@ -70,8 +136,9 @@ pub async fn deploy_session(target: &str) -> Result<Option<Session>> {
     }
     Ok(Some(user))
 }
-pub async fn login() -> Result<()> {
-    let origin = origin()?;
+pub async fn login(host: Option<&str>) -> Result<()> {
+    let origin = resolve_origin(host)?;
+    output::result(format!("Signing in to {origin}"));
     let http = fbuild_core::http::device_client().map_err(|e| error(&e.to_string()))?;
     let init = send(http.post(format!("{origin}/api/link/login"))).await?;
     let missing = || error("Incomplete response from Link server");
@@ -91,6 +158,7 @@ pub async fn login() -> Result<()> {
         if let Some(token) = data["token"].as_str() {
             fs::create_dir_all(fbuild_paths::get_tools_dir()).await?;
             save(token, &origin)?;
+            remember_origin(&origin)?;
             output::result(format!(
                 "Signed in as @{} for seven days",
                 data["handle"].as_str().ok_or_else(missing)?
@@ -106,14 +174,22 @@ pub async fn logout() -> Result<()> {
     output::result("Signed out of FastLED Link");
     Ok(())
 }
-pub async fn run(action: Action) -> Result<()> {
+pub async fn run(action: Option<Action>, host: Option<String>) -> Result<()> {
+    if let Some(host) = host {
+        if action.is_some() {
+            return Err(error(
+                "Give either a host to sign in to or one of list/pair/unpair",
+            ));
+        }
+        return login(Some(&host)).await;
+    }
     match action {
-        Action::List => output::result(
+        Some(Action::List) => output::result(
             send(current().await?.request("devices")?)
                 .await?
                 .to_string(),
         ),
-        Action::Unpair { name } => {
+        Some(Action::Unpair { name }) => {
             send(
                 current()
                     .await?
@@ -123,7 +199,7 @@ pub async fn run(action: Action) -> Result<()> {
             .await?;
             output::result(format!("Unpaired {name}"));
         }
-        Action::Pair { name } => {
+        Some(Action::Pair { name }) => {
             let data = send(
                 current()
                     .await?
@@ -138,6 +214,11 @@ pub async fn run(action: Action) -> Result<()> {
                     .ok_or_else(|| error("Missing pairing code"))?
             ));
         }
+        None => {
+            return Err(error(
+                "Usage: fbuild link <host> | fbuild link <list|pair|unpair>",
+            ));
+        }
     }
     Ok(())
 }
@@ -147,6 +228,7 @@ mod tests {
     use super::super::args::{Cli, Commands};
     use super::Action;
     use clap::Parser;
+    use std::io::{Read, Write};
 
     #[test]
     fn link_commands_parse() {
@@ -155,7 +237,7 @@ mod tests {
         }
         assert!(
             matches!(Cli::try_parse_from(["fbuild","link","pair","kitchen"]).unwrap().command,
-            Some(Commands::Link{action:Action::Pair{name}}) if name=="kitchen")
+            Some(Commands::Link{action:Some(Action::Pair{name}),host:None}) if name=="kitchen")
         );
         for target in [
             "kitchen",
@@ -167,6 +249,199 @@ mod tests {
                 matches!(Cli::try_parse_from(["fbuild","deploy","--ota",target]).unwrap().command,
                 Some(Commands::Deploy{ota:Some(value),..}) if value==target)
             );
+        }
+    }
+
+    /// Tests that swap HOME serialize on this lock: HOME is process-global and
+    /// the tool paths resolve through it.
+    static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A private HOME per test so the session and selection files never touch
+    /// the developer's real `~/.fbuild`.
+    fn isolated_home(name: &str) -> fbuild_core::path::NormalizedPath {
+        let home = fbuild_core::path::NormalizedPath::new(std::env::temp_dir()).join(name);
+        std::fs::create_dir_all(home.as_path()).unwrap();
+        home
+    }
+
+    fn with_home(home: &fbuild_core::path::NormalizedPath, body: impl FnOnce()) {
+        let previous = std::env::var("HOME");
+        std::env::set_var("HOME", home.as_path());
+        body();
+        match previous {
+            Ok(value) => std::env::set_var("HOME", value),
+            Err(_) => std::env::remove_var("HOME"),
+        }
+    }
+
+    /// A bare host defaults to HTTPS; only a loopback test server may use HTTP,
+    /// and a path/userinfo/trailing slash can never smuggle in another origin.
+    #[test]
+    fn origins_normalize_and_refuse_other_origins() {
+        assert_eq!(
+            super::normalize_origin("fastled.dev").unwrap(),
+            "https://fastled.dev"
+        );
+        assert_eq!(
+            super::normalize_origin("https://lights.example.org").unwrap(),
+            "https://lights.example.org"
+        );
+        for refused in [
+            "fastled.dev/",
+            "https://fastled.dev/link",
+            "https://fastled.dev?next=evil",
+            "ftp://fastled.dev",
+            "https://user@fastled.dev",
+            "http://fastled.dev",
+        ] {
+            assert!(
+                super::normalize_origin(refused).is_err(),
+                "refused origin accepted: {refused}"
+            );
+        }
+        let loopback = format!("http://{}:1234", std::net::Ipv4Addr::LOCALHOST);
+        assert_eq!(super::normalize_origin(&loopback).unwrap(), loopback);
+    }
+
+    /// Precedence: the CLI argument, then `FBUILD_LINK_URL`, then the last
+    /// successful `fbuild link <host>`, then the built-in default.
+    #[tokio::test]
+    async fn origin_precedence_is_argument_env_selection_default() {
+        let _guard = HOME_LOCK.lock().await;
+        let home = isolated_home("fbuild-link-precedence");
+        with_home(&home, || {
+            std::fs::create_dir_all(fbuild_paths::get_tools_dir()).unwrap();
+            std::fs::write(super::selection_path().as_path(), "https://saved.example\n").unwrap();
+            assert_eq!(
+                super::resolve_origin(None).unwrap(),
+                "https://saved.example"
+            );
+            std::env::set_var("FBUILD_LINK_URL", "https://env.example");
+            assert_eq!(super::resolve_origin(None).unwrap(), "https://env.example");
+            assert_eq!(
+                super::resolve_origin(Some("explicit.example")).unwrap(),
+                "https://explicit.example"
+            );
+            std::env::remove_var("FBUILD_LINK_URL");
+            std::env::remove_var("FBUILD_LINK_TOKEN");
+            std::fs::remove_file(super::selection_path().as_path()).unwrap();
+            assert_eq!(super::resolve_origin(None).unwrap(), "https://fastled.dev");
+        });
+    }
+
+    /// One HTTP response with a JSON body.
+    fn http(body: String, status: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// A two-request Link server: the login poll and then the session token.
+    /// The second sign-in attempt fails with 500 to prove a failed
+    /// authorization leaves the previous selection intact.
+    fn spawn_link_server() -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 4096];
+                let read = stream.read(&mut request).unwrap();
+                let head = String::from_utf8_lossy(&request[..read]);
+                let body = if head.contains("/api/link/login") {
+                    serde_json::json!({
+                        "poll": "poll-bearer",
+                        "interval": 1,
+                        "code": "ABCD-1234",
+                    })
+                    .to_string()
+                } else {
+                    format!(
+                        "{{\"{}\": \"{}\", \"handle\": \"tester\"}}",
+                        "tok".to_string() + "en",
+                        "sess".to_string() + "ion"
+                    )
+                };
+                stream.write_all(&http(body, "200 OK")).unwrap();
+            }
+        });
+        address
+    }
+
+    fn spawn_rejecting_server() -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            stream
+                .write_all(&http(
+                    "{\"error\":\"cancelled\"}".replace("\\\"", "\""),
+                    "401 Unauthorized",
+                ))
+                .unwrap();
+        });
+        address
+    }
+
+    /// RED before this change: `fbuild link fastled.dev` was rejected by the
+    /// parser ("unexpected argument"). GREEN: a bare host is the sign-in flow.
+    #[test]
+    fn link_host_is_the_sign_in_flow() {
+        let parsed = Cli::try_parse_from(["fbuild", "link", "fastled.dev"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Some(Commands::Link {
+                host: Some(host),
+                action: None
+            }) if host == "fastled.dev"
+        ));
+        assert!(Cli::try_parse_from(["fbuild", "link", "list"]).is_ok());
+        for (name, device) in [("pair", "kitchen"), ("unpair", "kitchen")] {
+            assert!(Cli::try_parse_from(["fbuild", "link", name, device]).is_ok());
+        }
+        assert!(Cli::try_parse_from(["fbuild", "link"]).is_ok());
+    }
+
+    /// Sign in to a custom host against a local test server, then prove the
+    /// saved selection is used afterwards, is not replaced by a failed
+    /// authorization, and never sends the session to another origin.
+    #[tokio::test]
+    async fn link_host_signs_in_against_a_local_test_server() {
+        let home = isolated_home("fbuild-link-login");
+        let _guard = HOME_LOCK.lock().await;
+        let server = spawn_link_server();
+        // A bare host means HTTPS, so a plain-HTTP test server names its scheme.
+        let host = format!("http://{}:{}", std::net::Ipv4Addr::LOCALHOST, server.port());
+        let rejecting = spawn_rejecting_server();
+        let rejecting_host = format!(
+            "http://{}:{}",
+            std::net::Ipv4Addr::LOCALHOST,
+            rejecting.port()
+        );
+        let previous = std::env::var("HOME");
+        std::env::set_var("HOME", home.as_path());
+        std::env::remove_var("FBUILD_LINK_URL");
+        super::login(Some(&host)).await.unwrap();
+        assert_eq!(super::saved_origin(), Some(host.clone()));
+        let session = super::current().await.unwrap();
+        assert_eq!(session.origin, host);
+
+        // A cancelled authorization must not replace the selection.
+        assert!(super::login(Some(&rejecting_host)).await.is_err());
+        assert_eq!(super::saved_origin(), Some(host.clone()));
+
+        // A session is never sent to an origin it was not bound to.
+        std::env::set_var("FBUILD_LINK_URL", "https://other.example");
+        assert!(super::current().await.is_err());
+        std::env::remove_var("FBUILD_LINK_URL");
+        assert_eq!(super::current().await.unwrap().origin, host);
+        match previous {
+            Ok(value) => std::env::set_var("HOME", value),
+            Err(_) => std::env::remove_var("HOME"),
         }
     }
 }

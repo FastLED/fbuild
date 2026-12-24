@@ -110,6 +110,18 @@ origin is `https://fastled.dev`. For a pilot or self-hosted service, set
 `FBUILD_LINK_URL` to the trusted HTTPS origin before login and keep that
 setting for subsequent commands. The private dashboard is at `/link`.
 
+`fbuild link <host>` signs in to any compatible Link server: a bare host means
+HTTPS (`fbuild link lights.example.org`), and only a loopback test server may
+name `http://`. The CLI prints the selected origin before it opens the browser
+and remembers it after a successful sign-in, so later `fbuild link ...`
+commands and `--ota` deploys keep using it.
+
+Origin precedence is: the `fbuild link <host>` argument, then `FBUILD_LINK_URL`,
+then the last successful selection, then `https://fastled.dev`. To switch back,
+run `fbuild link fastled.dev` or unset `FBUILD_LINK_URL`. A failed or cancelled
+sign-in leaves the previous selection and its session untouched, and a saved
+session is never sent to a different origin: the CLI asks you to sign in again.
+
 By default the daemon offers the image on TCP port 8131 on its private
 IPv4 interface. LAN transfers use an unguessable URL over plaintext HTTP.
 Only use this mode on a trusted LAN. Set `FBUILD_LINK_RELAY=1` for HTTPS
