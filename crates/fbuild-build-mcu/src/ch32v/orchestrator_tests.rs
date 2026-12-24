@@ -95,6 +95,36 @@ fn effective_board_settings_invalidate_fingerprint() {
     }
 }
 
+fn build_params(project: &Path, env_name: &str, profile: fbuild_core::BuildProfile) -> BuildParams {
+    let build_dir =
+        fbuild_paths::BuildLayout::new(project.to_path_buf(), env_name.into(), profile).resolve();
+    BuildParams {
+        prebuilt_libs: Default::default(),
+        project_dir: project.to_path_buf(),
+        shrink: Default::default(),
+        env_name: env_name.into(),
+        clean_all: false,
+        clean_only: false,
+        clean: false,
+        profile,
+        build_dir,
+        verbose: false,
+        jobs: Some(2),
+        generate_compiledb: false,
+        compiledb_only: false,
+        log_sender: None,
+        symbol_analysis: false,
+        symbol_analysis_path: None,
+        no_timestamp: true,
+        src_dir: None,
+        pio_env: std::collections::BTreeMap::new(),
+        extra_build_flags: Vec::new(),
+        watch_set_cache: None,
+        bloat_analysis: false,
+        caller_path: None,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads CH32V platform, compiler, and framework packages"]
 async fn pinned_github_platform_builds_ch32v003_with_gcc8() {
@@ -117,37 +147,11 @@ async fn pinned_github_platform_builds_ch32v003_with_gcc8() {
         project.path().join("src/ch32v003.ino"),
     )
     .unwrap();
-    let build_dir = fbuild_paths::BuildLayout::new(
-        project.path().to_path_buf(),
-        "ch32v003".into(),
+    let params = build_params(
+        project.path(),
+        "ch32v003",
         fbuild_core::BuildProfile::Release,
-    )
-    .resolve();
-    let params = BuildParams {
-        prebuilt_libs: Default::default(),
-        project_dir: project.path().to_path_buf(),
-        shrink: Default::default(),
-        env_name: "ch32v003".into(),
-        clean_all: false,
-        clean_only: false,
-        clean: false,
-        profile: fbuild_core::BuildProfile::Release,
-        build_dir,
-        verbose: false,
-        jobs: Some(2),
-        generate_compiledb: false,
-        compiledb_only: false,
-        log_sender: None,
-        symbol_analysis: false,
-        symbol_analysis_path: None,
-        no_timestamp: true,
-        src_dir: None,
-        pio_env: std::collections::BTreeMap::new(),
-        extra_build_flags: Vec::new(),
-        watch_set_cache: None,
-        bloat_analysis: false,
-        caller_path: None,
-    };
+    );
     let built = Ch32vOrchestrator.build(&params).await.unwrap();
     assert!(built.success);
     assert!(built.elf_path.as_ref().is_some_and(|path| path.is_file()));
@@ -159,6 +163,64 @@ async fn pinned_github_platform_builds_ch32v003_with_gcc8() {
     assert!(log.contains("toolchain-riscv-linux/archive/"));
     assert!(log.contains("arduino_core_ch32/archive/"));
     assert!(log.contains("8.2.0"));
+}
+
+/// Static objects with destructors must link on every CH32V series, in both
+/// profiles (FastLED/fbuild#2603). GCC registers them through `__cxa_atexit`
+/// by default, which needs `__dso_handle` from the `crtbegin.o` that
+/// `-nostartfiles` drops.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads the CH32V compiler and framework packages"]
+async fn static_objects_with_destructors_link_on_every_series() {
+    let backend = crate::compile_backend::CompileBackend::start()
+        .await
+        .expect("compile backend starts");
+    crate::compile_backend::install_global(backend);
+    let boards = [
+        "genericCH32V003F4P6",
+        "genericCH32V006K8U6",
+        "genericCH32V103C8T6",
+        "genericCH32V203C8T6",
+        "genericCH32V208WBU6",
+        "genericCH32V303VCT6",
+        "genericCH32V307VCT6",
+        "genericCH32X035C8T6",
+        "genericCH32L103C8T6",
+    ];
+    let project = tempdir();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
+    let ini: String = boards
+        .iter()
+        .map(|board| {
+            format!("[env:{board}]\nplatform = ch32v\nboard = {board}\nframework = arduino\n\n")
+        })
+        .collect();
+    std::fs::write(project.path().join("platformio.ini"), ini).unwrap();
+    std::fs::write(
+        project.path().join("src/main.cpp"),
+        "#include <Arduino.h>\n\
+         struct Pin { ~Pin() { digitalWrite(PA1, LOW); } };\n\
+         Pin global;\n\
+         Pin *used;\n\
+         void setup() { static Pin local; used = &local; }\n\
+         void loop() {}\n",
+    )
+    .unwrap();
+
+    let mut failures = Vec::new();
+    for board in boards {
+        for profile in [
+            fbuild_core::BuildProfile::Release,
+            fbuild_core::BuildProfile::Quick,
+        ] {
+            let params = build_params(project.path(), board, profile);
+            match Ch32vOrchestrator.build(&params).await {
+                Ok(built) => println!("{board} {}: {:?}", profile_label(profile), built.size_info),
+                Err(error) => failures.push(format!("{board} {}: {error}", profile_label(profile))),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

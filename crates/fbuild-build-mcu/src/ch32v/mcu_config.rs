@@ -258,6 +258,23 @@ mod tests {
         );
     }
 
+    /// `-nostartfiles` drops the `crtbegin.o` that defines `__dso_handle`, so
+    /// `__cxa_atexit` registration cannot link (FastLED/fbuild#2603).
+    #[test]
+    fn cxx_flags_register_static_destructors_with_atexit() {
+        for series in ["ch32v003", "ch32v203", "ch32v307", "ch32x035", "ch32l103"] {
+            let config = get_ch32v_config_for_mcu(series).unwrap();
+            assert!(config.linker_flags.contains(&"-nostartfiles".to_string()));
+            assert!(
+                config
+                    .compiler_flags
+                    .cxx
+                    .contains(&"-fno-use-cxa-atexit".to_string()),
+                "{series}"
+            );
+        }
+    }
+
     #[test]
     fn test_linker_flags() {
         let config = get_ch32v_config_for_mcu("ch32v003").unwrap();
