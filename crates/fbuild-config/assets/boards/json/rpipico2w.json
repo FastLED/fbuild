@@ -2,7 +2,7 @@
   "build": {
     "core": "earlephilhower",
     "extra_flags": "-DARDUINO_RASPBERRY_PI_PICO_2W -DARDUINO_ARCH_RP2040 -DUSBD_MAX_POWER_MA=250 -DPICO_CYW43_SUPPORTED=1 -DCYW43_PIN_WL_DYNAMIC=1",
-    "f_cpu": "125000000L",
+    "f_cpu": "150000000L",
     "mcu": "rp2350",
     "variant": "rpipico2w"
   },
@@ -13,7 +13,7 @@
       "raspberrypi-swd": {}
     }
   },
-  "fcpu": 125000000,
+  "fcpu": 150000000,
   "frameworks": [
     "arduino"
   ],
