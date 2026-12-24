@@ -120,10 +120,40 @@ pub async fn current() -> Result<Session> {
         lan: None,
     })
 }
-pub async fn deploy_session(target: &str) -> Result<Option<Session>> {
-    if target.contains("://") && !target.starts_with("https://fastled.dev/@") {
+/// True for the URL of a device itself. Those never carry an `/@` path.
+fn is_direct(target: &str) -> bool {
+    target.contains("://") && !target.contains("/@")
+}
+/// The device name to send to `origin` for a Link target.
+///
+/// A target may name its Link server (`lights.example.org/@zach/kitchen`). That
+/// server must be the selected one: the same handle on another server is a
+/// different controller.
+fn device_name(target: &str, origin: &str) -> Result<String> {
+    let Some((server, device)) = target.split_once("/@") else {
+        return Ok(target.to_owned());
+    };
+    let selected = match server.contains("://") {
+        true => origin,
+        false => origin.split_once("://").map_or(origin, |(_, host)| host),
+    };
+    if !server.eq_ignore_ascii_case(selected) {
+        // Normalizing also refuses userinfo, so the message cannot echo it.
+        let named = normalize_origin(server)?;
+        return Err(error(&format!(
+            "This target is on {named}, but the selected Link server is {origin}. \
+             Run fbuild link {named} first"
+        )));
+    }
+    Ok(format!("@{device}"))
+}
+/// The signed-in session and device name for a Link target, or `None` for a
+/// direct device URL.
+pub async fn deploy_session(target: &str) -> Result<Option<(Session, String)>> {
+    if is_direct(target) {
         return Ok(None);
     }
+    let name = device_name(target, &origin()?)?;
     let mut user = current().await?;
     if std::env::var_os("FBUILD_LINK_RELAY").is_none() {
         let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
@@ -134,7 +164,7 @@ pub async fn deploy_session(target: &str) -> Result<Option<Session>> {
             }
         }
     }
-    Ok(Some(user))
+    Ok(Some((user, name)))
 }
 pub async fn login(host: Option<&str>) -> Result<()> {
     let origin = resolve_origin(host)?;
@@ -301,6 +331,51 @@ mod tests {
         }
         let loopback = format!("http://{}:1234", std::net::Ipv4Addr::LOCALHOST);
         assert_eq!(super::normalize_origin(&loopback).unwrap(), loopback);
+    }
+
+    /// `--ota` targets follow the selected server, and never cross to another.
+    #[test]
+    fn ota_targets_use_the_selected_origin() {
+        let custom = "https://lights.example.org";
+        let loopback = format!("http://{}:1234", std::net::Ipv4Addr::LOCALHOST);
+        let loopback_target = format!("{}:1234/@zach/kitchen", std::net::Ipv4Addr::LOCALHOST);
+        for (target, origin, sent) in [
+            ("kitchen", custom, "kitchen"),
+            ("@zach/kitchen", custom, "@zach/kitchen"),
+            ("lights.example.org/@zach/kitchen", custom, "@zach/kitchen"),
+            (
+                "https://lights.example.org/@zach/kitchen",
+                custom,
+                "@zach/kitchen",
+            ),
+            (
+                "https://fastled.dev/@zach/kitchen",
+                super::DEFAULT_ORIGIN,
+                "@zach/kitchen",
+            ),
+            (&loopback_target, &loopback, "@zach/kitchen"),
+        ] {
+            assert!(!super::is_direct(target), "{target}");
+            assert_eq!(
+                super::device_name(target, origin).unwrap(),
+                sent,
+                "{target}"
+            );
+        }
+        for direct in ["http://lights.local", "https://lights.example.org/update"] {
+            assert!(super::is_direct(direct), "{direct}");
+        }
+        for other in [
+            "fastled.dev/@zach/kitchen",
+            "https://fastled.dev/@zach/kitchen",
+            "http://lights.example.org/@zach/kitchen",
+        ] {
+            assert!(super::device_name(other, custom).is_err(), "{other}");
+        }
+        let refused = super::device_name("https://zach:hunter2@fastled.dev/@zach/kitchen", custom)
+            .unwrap_err()
+            .to_string();
+        assert!(!refused.contains("hunter2"), "{refused}");
     }
 
     /// Precedence: the CLI argument, then `FBUILD_LINK_URL`, then the last
