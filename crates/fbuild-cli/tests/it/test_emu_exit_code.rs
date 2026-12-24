@@ -213,6 +213,9 @@ fn deploy_output_survives_nonzero_exit() {
         "uno",
         "--skip-build",
     ])
+    // Never raise the USB-rules dialog: on a desktop with a board attached and
+    // no udev rules, deploy would wait for someone to click it.
+    .env("FBUILD_NO_ELEVATE", "1")
     .env("FBUILD_DAEMON_PORT", port.to_string())
     .env("FBUILD_DEV_MODE", "0")
     .env("FBUILD_CACHE_DIR", cache.path())
