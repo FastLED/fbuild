@@ -233,6 +233,22 @@ fn reject_conflicting_sdkconfig(
     Ok(())
 }
 
+/// The build-log line for a project that carries its own `sdkconfig`.
+///
+/// `idf.py set-target` regenerates the configuration from the defaults files on
+/// every build, so that file never reached the image. Say so, because it is
+/// what `idf.py menuconfig` writes and nothing else would reveal it.
+fn unread_sdkconfig_note(project_dir: &NormalizedPath) -> Option<String> {
+    let path = project_dir.join("sdkconfig");
+    path.as_path().is_file().then(|| {
+        format!(
+            "{path} is not used by this build: the configuration is generated from \
+             sdkconfig.defaults. Put settings to keep in that file \
+             (`idf.py save-defconfig` writes it)"
+        )
+    })
+}
+
 /// Where fbuild puts the per-build `SDKCONFIG_DEFAULTS` entries it owns.
 ///
 /// NEVER the IDF build root: `idf.py set-target` implies `fullclean`, and IDF
@@ -361,7 +377,7 @@ impl IdfDelegate {
         let build = self
             .step(request, &["build"], self.build_timeout, "build")
             .await?;
-        let artifacts = discover_and_publish(&request.build_dir, &request.project_dir)?;
+        let artifacts = discover_and_publish(&request.build_dir)?;
         Ok(IdfBuildOutcome {
             artifacts,
             configure,
@@ -397,7 +413,13 @@ impl IdfDelegate {
         Err(DelegateFailure::new(stage, argv, request, report, budget).into_error())
     }
 
-    /// `python idf.py -C <project> -B <build> <extra...>`.
+    /// `python idf.py -C <project> -B <build> -DSDKCONFIG=... <extra...>`.
+    ///
+    /// `SDKCONFIG` moves the generated configuration into the build directory.
+    /// IDF's default is `<project>/sdkconfig`, which `set-target` renames to
+    /// `sdkconfig.old` on every build: that took a committed file away from the
+    /// user, and two environments of one project overwrote each other's
+    /// (FastLED/fbuild#1880).
     ///
     /// `-C` and `-B` are explicit rather than relying on the working directory:
     /// the project directory is also the caller's cwd, but the build directory
@@ -410,6 +432,10 @@ impl IdfDelegate {
             request.project_dir.to_string(),
             "-B".to_string(),
             request.build_dir.to_string(),
+            format!(
+                "-DSDKCONFIG={}",
+                request.build_dir.join("sdkconfig").display_slash()
+            ),
             "--no-hints".to_string(),
         ];
         argv.extend(extra.iter().map(|arg| (*arg).to_string()));
@@ -612,6 +638,9 @@ pub(super) async fn delegate_build(
         ))
     })?;
 
+    if let Some(note) = unread_sdkconfig_note(&NormalizedPath::new(&params.project_dir)) {
+        ctx.build_log.push(note);
+    }
     ctx.build_log.push(provisioning_line(&chip, profile));
     let install = EspIdfInstall::new(&params.project_dir, profile)?;
     let installed = install.install().await?;

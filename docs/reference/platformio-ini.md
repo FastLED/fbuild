@@ -182,6 +182,10 @@ board_build.build_system = espidf
   `bin`/`elf`/`map`/`bootloader.bin`/`partition-table.bin`/`sdkconfig`/
   `compile_commands.json` under `<build>/idf/`, with an `idf-artifacts.json`
   index recording each file's byte count.
+- The configuration is generated from the project's `sdkconfig.defaults` and
+  `sdkconfig.defaults.<chip>` on every build, into `<build>/idf/sdkconfig`. The
+  project directory is not written to. A `sdkconfig` in the project is not used,
+  and the build log says so: keep settings in `sdkconfig.defaults`.
 - The chip comes from the board. Provisioned targets and their first-use
   install size:
 

@@ -21,7 +21,7 @@ impl FakeBuildRoot {
         root.write(&format!("{project}.map"), 3_108_610);
         root.write("bootloader/bootloader.bin", 21_056);
         root.write("partition_table/partition-table.bin", 3_072);
-        root.write("project/sdkconfig", 73_024);
+        root.write("sdkconfig", 73_024);
         root.write("compile_commands.json", 7_391_003);
         std::fs::write(
             root.path().join("flasher_args.json"),
@@ -59,11 +59,6 @@ impl FakeBuildRoot {
     fn root(&self) -> NormalizedPath {
         NormalizedPath::new(self.path())
     }
-
-    /// The project directory IDF-generated `sdkconfig` lives in.
-    fn project(&self) -> NormalizedPath {
-        self.root().join("project")
-    }
 }
 
 /// Every artifact #1971 names is discovered from IDF's own metadata, and the
@@ -71,7 +66,7 @@ impl FakeBuildRoot {
 #[test]
 fn discovery_publishes_all_artifacts_flat() {
     let fake = FakeBuildRoot::new("component_demo");
-    let artifacts = discover_and_publish(&fake.root(), &fake.project()).unwrap();
+    let artifacts = discover_and_publish(&fake.root()).unwrap();
 
     assert_eq!(artifacts.project, "component_demo");
     assert_eq!(
@@ -124,7 +119,7 @@ fn discovery_publishes_all_artifacts_flat() {
 #[test]
 fn index_records_every_artifact_with_bytes() {
     let fake = FakeBuildRoot::new("component_demo");
-    let artifacts = discover_and_publish(&fake.root(), &fake.project()).unwrap();
+    let artifacts = discover_and_publish(&fake.root()).unwrap();
     let index_path = artifacts
         .write_index("esp32s3", &fake.root(), "cold-only")
         .unwrap();
@@ -172,7 +167,7 @@ fn index_records_every_artifact_with_bytes() {
 fn missing_flasher_args_is_an_error() {
     let dir = tempfile::TempDir::new().unwrap();
     let root = NormalizedPath::new(dir.path());
-    let error = discover_and_publish(&root, &root).unwrap_err();
+    let error = discover_and_publish(&root).unwrap_err();
     let message = error.to_string();
     assert!(message.contains("flasher_args.json"), "{message}");
     assert!(message.contains("unreadable"), "{message}");
@@ -183,7 +178,7 @@ fn missing_flasher_args_is_an_error() {
 fn missing_app_image_is_reported_by_name() {
     let fake = FakeBuildRoot::new("component_demo");
     std::fs::remove_file(fake.path().join("component_demo.bin")).unwrap();
-    let error = discover_and_publish(&fake.root(), &fake.project()).unwrap_err();
+    let error = discover_and_publish(&fake.root()).unwrap_err();
     let message = error.to_string();
     assert!(message.contains("app image"), "{message}");
     assert!(message.contains("component_demo.bin"), "{message}");
@@ -195,7 +190,7 @@ fn missing_app_image_is_reported_by_name() {
 fn missing_compile_database_is_an_error() {
     let fake = FakeBuildRoot::new("component_demo");
     std::fs::remove_file(fake.path().join("compile_commands.json")).unwrap();
-    let error = discover_and_publish(&fake.root(), &fake.project()).unwrap_err();
+    let error = discover_and_publish(&fake.root()).unwrap_err();
     assert!(error.to_string().contains("compile database"), "{error}");
 }
 
@@ -212,6 +207,6 @@ fn flasher_args_without_a_bootloader_is_an_error() {
         .to_string(),
     )
     .unwrap();
-    let error = discover_and_publish(&fake.root(), &fake.project()).unwrap_err();
+    let error = discover_and_publish(&fake.root()).unwrap_err();
     assert!(error.to_string().contains("no bootloader image"), "{error}");
 }

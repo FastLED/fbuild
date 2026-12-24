@@ -202,15 +202,21 @@ async fn set_target_then_build_runs_with_the_installed_environment() {
     assert_eq!(argv[2], fake.project().to_string());
     assert_eq!(argv[3], "-B");
     assert_eq!(argv[4], fake.build().to_string());
+    // The generated configuration belongs to the build, never to the project
+    // (FastLED/fbuild#1880).
+    let sdkconfig = format!(
+        "-DSDKCONFIG={}",
+        fake.build().join("sdkconfig").display_slash()
+    );
     assert_eq!(
         argv[5..],
-        ["--no-hints", "set-target", "esp32s3"],
+        [sdkconfig.as_str(), "--no-hints", "set-target", "esp32s3"],
         "argv: {argv:?}"
     );
     assert_eq!(invocations[1].0, *program);
     assert_eq!(
         invocations[1].1[5..],
-        ["--no-hints", "build"],
+        [sdkconfig.as_str(), "--no-hints", "build"],
         "{invocations:?}"
     );
 
@@ -246,6 +252,18 @@ async fn set_target_then_build_runs_with_the_installed_environment() {
     );
     assert!(outcome.configure.stdout.contains("fake idf.py"));
     assert!(outcome.build.success());
+}
+
+/// A project `sdkconfig` is not an input, and the build log says so.
+#[test]
+fn an_unread_project_sdkconfig_is_reported() {
+    let fake = FakeIdf::new();
+    assert_eq!(unread_sdkconfig_note(&fake.project()), None);
+    let path = fake.project().join("sdkconfig");
+    std::fs::write(path.as_path(), "CONFIG_FREERTOS_HZ=1000\n").unwrap();
+    let note = unread_sdkconfig_note(&fake.project()).unwrap();
+    assert!(note.contains(&path.to_string()), "{note}");
+    assert!(note.contains("sdkconfig.defaults"), "{note}");
 }
 
 /// A step that exits non-zero becomes a structured failure: stage, argv, exit
