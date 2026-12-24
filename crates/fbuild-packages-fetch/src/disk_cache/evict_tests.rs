@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use fbuild_core::path::NormalizedPath;
+
 use super::super::budget::CacheBudget;
 use super::super::gc::{BACKGROUND_GC_IDLE_FLOOR, GcPolicy, reconcile_with_grace, run_gc};
 use super::super::index::CacheIndex;
@@ -18,7 +20,7 @@ const OVER_BUDGET: CacheBudget = CacheBudget {
 };
 
 /// Record a complete install of `name` holding one tool, and return its path.
-fn install(index: &CacheIndex, name: &str) -> std::path::PathBuf {
+fn install(index: &CacheIndex, name: &str) -> NormalizedPath {
     let rel = format!("installed/toolchains/{name}");
     let dir = index.cache_root().join(&rel);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
@@ -27,7 +29,7 @@ fn install(index: &CacheIndex, name: &str) -> std::path::PathBuf {
     index
         .record_install(Kind::Toolchains, name, "1.0", &rel, 100)
         .unwrap();
-    dir
+    dir.into()
 }
 
 #[test]

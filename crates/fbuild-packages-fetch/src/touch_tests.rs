@@ -1,3 +1,5 @@
+use fbuild_core::path::NormalizedPath;
+
 use super::*;
 use crate::{CacheSubdir, DiskCache};
 
@@ -24,7 +26,9 @@ fn a_warm_chip_slice_refreshes_its_own_index_row() {
     std::fs::create_dir_all(&install).unwrap();
     std::fs::write(disk_cache::paths::install_complete_sentinel(&install), b"").unwrap();
     let dc = DiskCache::open_at(&cache_root).unwrap();
-    let rel = install.strip_prefix(dc.cache_root()).unwrap();
+    let rel = NormalizedPath::from(install.as_path())
+        .relative_to(&NormalizedPath::from(dc.cache_root()))
+        .unwrap();
     dc.record_install(
         disk_cache::Kind::Toolchains,
         key,
