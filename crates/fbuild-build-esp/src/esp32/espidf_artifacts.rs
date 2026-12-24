@@ -136,17 +136,12 @@ struct FlashRegion {
 
 /// Discover, validate and publish a completed build's artifacts.
 ///
-/// `root` is the delegated build directory (the one passed to `idf.py -B`) and
-/// `project_dir` the project it was configured from. Everything IDF writes in
-/// place stays there; the artifacts IDF keeps *outside* the build directory
-/// (today: the generated `sdkconfig`, which lives in the project root and is
-/// what a user edits and commits) and the two nested ones (bootloader,
-/// partition table) are published flat so every name #1971 lists lives in one
-/// directory.
-pub(super) fn discover_and_publish(
-    root: &NormalizedPath,
-    project_dir: &NormalizedPath,
-) -> Result<IdfArtifacts> {
+/// `root` is the delegated build directory (the one passed to `idf.py -B`).
+/// Everything IDF writes in place stays there, and the two nested artifacts
+/// (bootloader, partition table) are published flat so every name #1971 lists
+/// lives in one directory. Nothing is read from the project: fbuild points
+/// `SDKCONFIG` at this directory (FastLED/fbuild#1880).
+pub(super) fn discover_and_publish(root: &NormalizedPath) -> Result<IdfArtifacts> {
     let args_path = root.join("flasher_args.json");
     let raw = std::fs::read(args_path.as_path()).map_err(|error| {
         FbuildError::Other(format!(
@@ -183,38 +178,10 @@ pub(super) fn discover_and_publish(
             &nested_partition_table,
             &root.join("partition-table.bin"),
         )?,
-        sdkconfig: publish_flat(
-            &generated_sdkconfig(root, project_dir)?,
-            &root.join("sdkconfig"),
-        )?,
+        sdkconfig: required_file(root, "sdkconfig", "generated sdkconfig")?,
         compile_commands: required_file(root, "compile_commands.json", "compile database")?,
         project,
     })
-}
-
-/// The generated `sdkconfig`.
-///
-/// `idf.py` writes it in the **project** directory (`<project>/sdkconfig`),
-/// next to `sdkconfig.defaults`, not in the build directory: it is the resolved
-/// configuration the user edits and commits. Older trees also carry a copy in
-/// the build directory, so that is accepted as a fallback; both are named in
-/// the error when neither exists.
-fn generated_sdkconfig(
-    root: &NormalizedPath,
-    project_dir: &NormalizedPath,
-) -> Result<NormalizedPath> {
-    let in_project = project_dir.join("sdkconfig");
-    if in_project.as_path().is_file() {
-        return Ok(in_project);
-    }
-    let in_build = root.join("sdkconfig");
-    if in_build.as_path().is_file() {
-        return Ok(in_build);
-    }
-    Err(FbuildError::Other(format!(
-        "the delegated ESP-IDF build did not produce the generated sdkconfig: \
-         neither {in_project} nor {in_build} exists"
-    )))
 }
 
 /// The `file` of one flasher-args region, or an error naming the region.

@@ -298,6 +298,45 @@ async fn espidf_riscv_component_project_builds_for_esp32c6() {
     build_riscv_component_project("esp32c6", "esp32c6").await;
 }
 
+/// Two environments of one project build in a row without touching each other's
+/// configuration or the `sdkconfig` the project commits (FastLED/fbuild#1880).
+#[tokio::test]
+#[ignore = "installs the pinned ESP-IDF release with the RISC-V toolchain (~2.8 GB) and runs two real idf.py builds"]
+async fn espidf_environments_keep_the_project_sdkconfig_and_their_own() {
+    let (_scratch, root) = build_root();
+    let project = root.join("project-shared");
+    copy_fixture("espidf_component_riscv", project.as_path());
+    let committed = project.join("sdkconfig");
+    std::fs::write(committed.as_path(), "CONFIG_FREERTOS_HZ=1000\n").unwrap();
+
+    for chip in ["esp32c3", "esp32c6"] {
+        let build_dir = root.join(format!("build-shared-{chip}"));
+        let result = crate::esp32::Esp32Orchestrator
+            .build(&params(&project, &build_dir, chip))
+            .await
+            .expect("the delegated build must succeed");
+        assert!(result.success, "{}", result.message);
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(committed.as_path()).unwrap(),
+        "CONFIG_FREERTOS_HZ=1000\n"
+    );
+    assert!(!project.join("sdkconfig.old").as_path().exists());
+    for chip in ["esp32c3", "esp32c6"] {
+        let own = root
+            .join(format!("build-shared-{chip}"))
+            .join("idf")
+            .join("sdkconfig");
+        let own = std::fs::read_to_string(own.as_path()).unwrap();
+        assert!(
+            own.contains(&format!("CONFIG_IDF_TARGET=\"{chip}\"")),
+            "{chip} lost its own configuration"
+        );
+        assert!(own.contains("CONFIG_LOG_DEFAULT_LEVEL_WARN=y"));
+    }
+}
+
 /// ESP32-P4 rev-3 silicon builds on the moved pin, and the image is built for
 /// the rev-3 family (`CONFIG_ESP32P4_REV_MIN_FULL=300`); the pre-rev-3 board
 /// keeps its own family on the same release (FastLED/fbuild#2133).
