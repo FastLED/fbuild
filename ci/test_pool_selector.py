@@ -22,6 +22,7 @@ unrouted Linux job fails this test instead of silently costing pool capacity.
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
@@ -40,6 +41,14 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "bench-205.yml": ("bench", "fastled-examples"),
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
     "ci-workflow-drift.yml": ("check",),
+    # FastLED/fbuild#2415 proposal 1: `fbuild_bin` is the one rendered job that
+    # compiles Rust, so it reserves a lease like the board jobs it feeds. On a
+    # pull request the selector does not exist and the job keeps its hosted
+    # `ubuntu-latest` fallback (ci-test.yml is the PR-only tier and stays
+    # hosted outright -- see DEFERRED).
+    "ci-full.yml": ("fbuild_bin",),
+    "ci-minimal.yml": ("fbuild_bin",),
+    "nightly-platforms.yml": ("fbuild_bin",),
     "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
     "template_build.yml": ("build",),
@@ -137,8 +146,6 @@ DEFERRED: dict[tuple[str, str], str] = {
     ): "netns-shaped link must stay reproducible",
     ("benchmark-build-comparison.yml", "deploy-pages"): "Pages deployment, not a build",
     ("ci-full.yml", "verify"): "rendered aggregator, seconds long",
-    ("ci-full.yml", "fbuild_bin"): "rendered; router change is stage 2",
-    ("ci-minimal.yml", "fbuild_bin"): "rendered; router change is stage 2",
     ("ci-minimal.yml", "reuse_decision"): "rendered shadow decision, seconds",
     (
         "ci-minimal.yml",
@@ -165,7 +172,6 @@ DEFERRED: dict[tuple[str, str], str] = {
         "publish",
     ): "checksum generation and GitHub release upload, seconds long",
     ("nightly-platforms.yml", "plan"): "scheduler that dispatches runs, not a build",
-    ("nightly-platforms.yml", "fbuild_bin"): "scheduler run; next stage",
     (
         "nightly-platforms.yml",
         "dispatch",
@@ -326,18 +332,26 @@ class QuickRoutingTests(unittest.TestCase):
         # A leftover `pool` selector or a FORGE_POOL_LEASE_CLASS reference is
         # the exact regression this contract exists for: it silently restores
         # the Dell queue wait the change removed.
+        #
+        # Scoped per JOB, not per file: FastLED/fbuild#2415 routed the rendered
+        # `fbuild_bin` compile onto the lease pool, and its workflows also carry
+        # quick-tier jobs (ci-minimal.yml:board_plan, ci-full.yml:coverage). A
+        # file-level scan would have forced the build job back onto a hosted
+        # runner -- exactly the above-budget shape this class forbids.
         for name, jobs in QUICK.items():
-            path = WORKFLOWS / name
-            text = path.read_text(encoding="utf-8")
             workflow = load(name)
-            with self.subTest(workflow=name):
-                self.assertNotIn("FORGE_POOL_LEASE_CLASS", text)
-                self.assertNotIn("FORGE_POOL_LABELS", text)
-                self.assertNotIn("pool-select", text)
-                self.assertNotIn("pool", workflow["jobs"])
             for job_id in jobs:
+                job = workflow["jobs"][job_id]
                 with self.subTest(workflow=name, job=job_id):
-                    self.assertNotIn("pool", needs_of(workflow["jobs"][job_id]))
+                    # A `pool` entry in `needs` is only a dependency (the
+                    # janitor and the summary wait for every job); the lease
+                    # shows in `runs-on` and in a pool-select step.
+                    self.assertNotIn("pool", str(job.get("runs-on", "")))
+                    self.assertNotIn(
+                        "FORGE_POOL_LEASE_CLASS", json.dumps(job), f"{name}:{job_id}"
+                    )
+                    for step in job.get("steps") or []:
+                        self.assertNotIn("pool-select", str(step.get("uses", "")))
 
     def test_quick_jobs_check_out_sparsely_inside_the_memory_budget(self) -> None:
         # The 256 MiB budget is the reason this tier is a per-job win and not a

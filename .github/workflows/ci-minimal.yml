@@ -171,11 +171,40 @@ jobs:
           echo "selected: $matrix docs_only=$docs_only"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+  pool:
+    name: Select runner
+    if: >-
+      vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'push'
+          || github.event_name == 'merge_group'
+          || github.event_name == 'schedule'
+          || github.event_name == 'workflow_dispatch')
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+    steps:
+      - name: Reserve a leased Dell runner or fall back to hosted
+        id: select
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: fbuild-bin
+          # Forge-ci first: a declined lease falls back to the Dell pool
+          # (legacy JIT, still a Dell), not hosted. Forks and an unset pool
+          # skip this step; the job output default keeps them hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
   fbuild_bin:
     name: Build fbuild (shared by board jobs)
-    if: needs.board_plan.outputs.matrix != '[]'
-    needs: board_plan
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && needs.board_plan.outputs.matrix != '[]' }}
+    needs: [board_plan, pool]
+    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -315,7 +344,7 @@ jobs:
   ci-summary:
     name: CI summary
     if: always()
-    needs: [cancel-superseded, verify, py_static, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, test, full, selected-coverage]
+    needs: [cancel-superseded, verify, py_static, linux, glibc_floor, validate_boards, dylint, board_plan, pool, fbuild_bin, pr_boards, test, full, selected-coverage]
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
@@ -337,7 +366,7 @@ jobs:
         run: python3 -P ci/gate_jobs.py
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, verify, py_static, linux, glibc_floor, validate_boards, dylint, board_plan, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
+    needs: [cancel-superseded, verify, py_static, linux, glibc_floor, validate_boards, dylint, board_plan, pool, fbuild_bin, pr_boards, reuse_decision, test, full, selected-coverage, ci-summary]
     if: always() && github.event_name == 'merge_group'
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 5
