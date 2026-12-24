@@ -15,9 +15,9 @@ directory against the consolidated `fbuild_dylints` library.
 - A path-scoped lint's fixture has to live at the path the lint scopes to, so
   such a case points at a nested `crates/<crate>/src/` directory under
   `ui/<lint>/` (`Test::src_base` takes the directory, not the file).
-- `dylint_testing` passes no `--extern`, so a lint that matches a third-party
-  crate's items (`reqwest`, `serialport`, `tokio::fs`, ...) cannot be proven
-  here; those carry an inline `#[test]` on the detection predicate instead.
+- A lint that matches a third-party crate's items is judged against the real
+  crate: `ui.rs` links `EXTERN_CRATES`, because `dylint_testing` passes no
+  `--extern` of its own.
 
 ## A silent case is the failure mode this directory exists to catch
 

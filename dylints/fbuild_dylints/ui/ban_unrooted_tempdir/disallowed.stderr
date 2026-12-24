@@ -1,0 +1,28 @@
+error: `tempfile::tempdir` writes under $TMPDIR; root it under fbuild_paths::get_cache_root() (or a named subdir) and use the `_in` variant so the path lives under fbuild's user-visible cache tree
+  --> $DIR/disallowed.rs:2:15
+   |
+LL |     let _td = tempfile::tempdir().unwrap();
+   |               ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_unrooted_tempdir)]` on by default
+
+error: `tempfile::TempDir::new` writes under $TMPDIR; root it under fbuild_paths::get_cache_root() (or a named subdir) and use the `_in` variant so the path lives under fbuild's user-visible cache tree
+  --> $DIR/disallowed.rs:3:16
+   |
+LL |     let _td2 = tempfile::TempDir::new().unwrap();
+   |                ^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tempfile::NamedTempFile::new` writes under $TMPDIR; root it under fbuild_paths::get_cache_root() (or a named subdir) and use the `_in` variant so the path lives under fbuild's user-visible cache tree
+  --> $DIR/disallowed.rs:4:15
+   |
+LL |     let _nf = tempfile::NamedTempFile::new().unwrap();
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `std::env::temp_dir` writes under $TMPDIR; root it under fbuild_paths::get_cache_root() (or a named subdir) and use the `_in` variant so the path lives under fbuild's user-visible cache tree
+  --> $DIR/disallowed.rs:5:14
+   |
+LL |     let _t = std::env::temp_dir();
+   |              ^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
+

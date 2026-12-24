@@ -10,6 +10,8 @@
 use rustc_ast::token::{LitKind, Token, TokenKind};
 use rustc_ast::tokenstream::{TokenStream, TokenTree};
 use rustc_attr_ir::{AttrArgs, Attribute, AttributeKind};
+use rustc_hir::{HirId, ItemKind, Node};
+use rustc_lint::LateContext;
 use rustc_span::symbol::{Symbol, sym};
 
 /// True when the attribute carries `cfg(test)` (directly or inside an
@@ -22,6 +24,25 @@ pub fn is_cfg_test(attr: &Attribute) -> bool {
         }
         _ => false,
     }
+}
+
+/// Is this node test code: under a `#[cfg(test)]` item, or in a module named
+/// like one (`tests`, `*_test`, `*_tests`)?
+pub fn owned_by_cfg_test_module(cx: &LateContext<'_>, hir_id: HirId) -> bool {
+    std::iter::once(hir_id)
+        .chain(cx.tcx.hir_parent_id_iter(hir_id))
+        .any(|id| cx.tcx.hir_attrs(id).iter().any(is_cfg_test) || is_test_module_node(cx, id))
+}
+
+fn is_test_module_node(cx: &LateContext<'_>, hir_id: HirId) -> bool {
+    let Node::Item(item) = cx.tcx.hir_node(hir_id) else {
+        return false;
+    };
+    let ItemKind::Mod(ident, _) = item.kind else {
+        return false;
+    };
+    let name = ident.name.as_str();
+    name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
 }
 
 fn cfg_entry_names_test(entry: &rustc_ast::attr::data_structures::CfgEntry) -> bool {

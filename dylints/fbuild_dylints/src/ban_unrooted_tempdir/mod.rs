@@ -1,7 +1,10 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -44,16 +47,14 @@ dylint_linting::declare_late_lint! {
 }
 
 /// Each entry is a fully-qualified path that resolves to a banned function
-/// or associated function. Matching is exact — sub-paths are not banned.
+/// or associated function, matched through [`def_path_names`].
 /// The `*_in(...)` variants (`tempdir_in`, `TempDir::new_in`,
 /// `NamedTempFile::new_in`) are intentionally absent: they accept an
 /// explicit base directory and are the recommended replacement.
 const BANNED_FN_PATHS: &[&[&str]] = &[
     &["std", "env", "temp_dir"],
     &["tempfile", "tempdir"],
-    &["tempfile", "dir", "TempDir", "new"],
     &["tempfile", "TempDir", "new"],
-    &["tempfile", "file", "NamedTempFile", "new"],
     &["tempfile", "NamedTempFile", "new"],
 ];
 
@@ -64,7 +65,7 @@ impl<'tcx> LateLintPass<'tcx> for BanUnrootedTempdir {
         if is_allowlisted(cx, expr.span) {
             return;
         }
-        if is_unit_test_module_scope(cx, expr.hir_id) {
+        if owned_by_cfg_test_module(cx, expr.hir_id) {
             return;
         }
 
@@ -72,7 +73,7 @@ impl<'tcx> LateLintPass<'tcx> for BanUnrootedTempdir {
             let res = cx.qpath_res(&qpath, expr.hir_id);
             if let Res::Def(_, def_id) = res {
                 for banned in BANNED_FN_PATHS {
-                    if def_path_equals(cx, def_id, banned) {
+                    if def_path_names(cx, def_id, banned) {
                         emit_lint(cx, expr.span, banned);
                         return;
                     }
@@ -80,23 +81,6 @@ impl<'tcx> LateLintPass<'tcx> for BanUnrootedTempdir {
             }
         }
     }
-}
-
-fn is_unit_test_module_scope(cx: &LateContext<'_>, hir_id: rustc_hir::HirId) -> bool {
-    std::iter::once(hir_id)
-        .chain(cx.tcx.hir_parent_id_iter(hir_id))
-        .any(|id| is_test_module_node(cx, id))
-}
-
-fn is_test_module_node(cx: &LateContext<'_>, hir_id: rustc_hir::HirId) -> bool {
-    let rustc_hir::Node::Item(item) = cx.tcx.hir_node(hir_id) else {
-        return false;
-    };
-    let rustc_hir::ItemKind::Mod(ident, _) = item.kind else {
-        return false;
-    };
-    let name = ident.name.as_str();
-    name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
 }
 
 fn emit_lint(cx: &LateContext<'_>, span: rustc_span::Span, banned: &[&str]) {
@@ -154,21 +138,6 @@ fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,9 +147,7 @@ mod tests {
         let expected: Vec<&[&str]> = vec![
             &["std", "env", "temp_dir"],
             &["tempfile", "tempdir"],
-            &["tempfile", "dir", "TempDir", "new"],
             &["tempfile", "TempDir", "new"],
-            &["tempfile", "file", "NamedTempFile", "new"],
             &["tempfile", "NamedTempFile", "new"],
         ];
         for banned in expected {

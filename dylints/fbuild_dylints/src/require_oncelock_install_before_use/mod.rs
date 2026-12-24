@@ -1,7 +1,10 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::{Expr, ExprKind, HirId, def::Res};
+use rustc_hir::{Expr, ExprKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -112,7 +115,7 @@ impl<'tcx> LateLintPass<'tcx> for RequireOncelockInstallBeforeUse {
 
 fn check_def_id(cx: &LateContext<'_>, span: rustc_span::Span, def_id: rustc_hir::def_id::DefId) {
     for banned in BANNED_PATHS {
-        if def_path_ends_with(cx, def_id, banned) {
+        if def_path_names(cx, def_id, banned) {
             emit_lint(cx, span, banned);
             return;
         }
@@ -138,27 +141,6 @@ fn emit_lint(cx: &LateContext<'_>, span: rustc_span::Span, banned: &[&str]) {
             ));
         }),
     );
-}
-
-fn owned_by_cfg_test_module(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    std::iter::once(hir_id)
-        .chain(cx.tcx.hir_parent_id_iter(hir_id))
-        .any(|id| cx.tcx.hir_attrs(id).iter().any(attr_is_cfg_test) || is_test_module_node(cx, id))
-}
-
-fn is_test_module_node(cx: &LateContext<'_>, hir_id: HirId) -> bool {
-    let rustc_hir::Node::Item(item) = cx.tcx.hir_node(hir_id) else {
-        return false;
-    };
-    let rustc_hir::ItemKind::Mod(ident, _) = item.kind else {
-        return false;
-    };
-    let name = ident.name.as_str();
-    name == "tests" || name.ends_with("_tests") || name.ends_with("_test")
-}
-
-fn attr_is_cfg_test(attr: &rustc_attr_ir::Attribute) -> bool {
-    crate::attrs::is_cfg_test(attr)
 }
 
 fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
@@ -205,53 +187,6 @@ fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-/// Does the resolved `DefId` path name the banned API in `expected`?
-///
-/// A `DefId` path is not the path an author writes: rustc nests public items
-/// behind internal grouping modules, so `std`'s `sync`-scoped `OnceLock::set`
-/// reports a five-segment path with an `once_lock` grouping module inserted.
-/// An exact-length comparison (and a plain suffix too -- the module lands in
-/// the middle) therefore silently disarms the lint: registration present,
-/// pattern never matching, every test still green, because `soldr lint rust
-/// --check` only proves the library compiles and loads (FastLED/fbuild#2539).
-///
-/// So match `expected` as an **ordered subsequence** of the real path, with
-/// the last segments equal: the grouping module may sit anywhere, while the
-/// API identity (crate, type, method) is still pinned.
-fn def_path_ends_with(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let actual: Vec<String> = cx
-        .get_def_path(def_id)
-        .iter()
-        .map(|segment| segment.as_str().to_string())
-        .collect();
-    path_ends_with(&actual, expected)
-}
-
-/// Pure half of `def_path_ends_with`, so the nesting shapes are unit-testable
-/// without a `LateContext`.
-fn path_ends_with(actual: &[String], expected: &[&str]) -> bool {
-    let (Some(actual_last), Some(expected_last)) = (actual.last(), expected.last()) else {
-        return false;
-    };
-    if actual_last != *expected_last {
-        return false;
-    }
-    let mut wanted = expected.iter();
-    let mut next = wanted.next();
-    for segment in actual {
-        match next {
-            None => break,
-            Some(want) if segment == *want => next = wanted.next(),
-            _ => {}
-        }
-    }
-    next.is_none()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,37 +199,6 @@ mod tests {
         ));
         assert!(!is_entry_point(
             "crates/fbuild-packages/src/library/library_manager.rs"
-        ));
-    }
-
-    fn segments(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| item.to_string()).collect()
-    }
-
-    #[test]
-    fn nested_grouping_modules_still_match() {
-        let banned = ["std", "sync", "OnceLock", "set"];
-        assert!(path_ends_with(&segments(&banned), &banned));
-        // The shape `std` actually emits on this toolchain: an internal
-        // grouping module sits between `sync` and `OnceLock` (FastLED/fbuild#2539).
-        let nested = ["std", "sync", "once_lock", "OnceLock", "set"];
-        assert!(path_ends_with(&segments(&nested), &banned));
-    }
-
-    #[test]
-    fn matcher_rejects_other_apis() {
-        let banned = ["std", "sync", "OnceLock", "set"];
-        assert!(!path_ends_with(
-            &segments(&["std", "sync", "OnceLock", "new"]),
-            &banned
-        ));
-        assert!(!path_ends_with(
-            &segments(&["core", "sync", "OnceLock", "set"]),
-            &banned
-        ));
-        assert!(!path_ends_with(
-            &segments(&["std", "sync", "OnceLock"]),
-            &banned
         ));
     }
 

@@ -2,7 +2,9 @@ use rustc_ast::ast::LitKind;
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -105,7 +107,7 @@ impl<'tcx> LateLintPass<'tcx> for BanDeployToolDirectInvocation {
             if let ExprKind::Path(ref qpath) = callee.kind {
                 if let rustc_hir::def::Res::Def(_, def_id) = cx.qpath_res(qpath, callee.hir_id) {
                     for command_new in COMMAND_NEW_PATHS {
-                        if def_path_equals(cx, def_id, command_new) {
+                        if def_path_names(cx, def_id, command_new) {
                             emit_lint(cx, expr.span, &literal);
                             return;
                         }
@@ -176,21 +178,6 @@ fn is_allowlisted(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]

@@ -1,0 +1,16 @@
+error: direct `use tokio::sync::mpsc` bypasses the fbuild channel bridge. Import from `fbuild_core::channel` instead so the workspace has one source of truth for the async channel surface. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:2:5
+   |
+LL | use tokio::sync::mpsc;
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tokio_mpsc_direct_import)]` on by default
+
+error: direct `use tokio::sync::mpsc` bypasses the fbuild channel bridge. Import from `fbuild_core::channel` instead so the workspace has one source of truth for the async channel surface. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:3:19
+   |
+LL | use tokio::sync::{mpsc::Sender, oneshot};
+   |                   ^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

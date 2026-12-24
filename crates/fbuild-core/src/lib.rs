@@ -37,6 +37,7 @@ pub mod path;
 pub mod platform;
 pub mod platformio_package;
 pub mod response_file;
+pub mod runtime;
 pub mod shell_split;
 pub mod subprocess;
 pub mod symbol_analysis;

@@ -146,10 +146,7 @@ fn daemon_cache_identity_error(info: &serde_json::Value) -> Option<String> {
 /// stringly-typed error so callers can plumb it through `Result<_, String>`
 /// without taking on a tokio import. FastLED/fbuild#817.
 fn one_shot_runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("failed to build tokio runtime: {e}"))
+    fbuild_core::runtime::one_shot().map_err(|e| format!("failed to build tokio runtime: {e}"))
 }
 
 async fn verify_broker_daemon_cache_identity_async() -> Result<(), String> {

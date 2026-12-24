@@ -326,14 +326,11 @@ impl SerialMonitor {
                 )
             })??,
             None => {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| {
-                        pyo3::exceptions::PyRuntimeError::new_err(format!(
-                            "failed to build tokio runtime: {e}"
-                        ))
-                    })?;
+                let rt = fbuild_core::runtime::one_shot().map_err(|e| {
+                    pyo3::exceptions::PyRuntimeError::new_err(format!(
+                        "failed to build tokio runtime: {e}"
+                    ))
+                })?;
                 py.detach(|| {
                     block_on_guarded(
                         &rt,

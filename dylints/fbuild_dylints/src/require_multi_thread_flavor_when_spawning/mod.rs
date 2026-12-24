@@ -10,6 +10,8 @@ use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_middle::hir::nested_filter;
 use rustc_span::{FileName, RemapPathScopeComponents, Span, symbol::Symbol};
 
+use crate::paths::def_path_names;
+
 dylint_linting::declare_late_lint! {
     /// ### What it does
     ///
@@ -162,9 +164,7 @@ impl<'tcx> Visitor<'tcx> for SpawnFinder<'_, 'tcx> {
         if let ExprKind::Call(callee, _) = expr.kind {
             if let ExprKind::Path(ref qpath) = callee.kind {
                 if let Res::Def(_, def_id) = self.cx.qpath_res(qpath, callee.hir_id) {
-                    if def_path_equals(self.cx, def_id, &["tokio", "task", "spawn"])
-                        || def_path_equals(self.cx, def_id, &["tokio", "spawn"])
-                    {
+                    if def_path_names(self.cx, def_id, &["tokio", "spawn"]) {
                         self.found_at = Some(expr.span);
                         return;
                     }
@@ -222,21 +222,6 @@ fn is_allowlisted(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]
