@@ -329,6 +329,29 @@ fn test_pico_enriched_fields() {
     assert_eq!(config.upload_protocol, Some("picotool".to_string()));
 }
 
+/// Regression for FastLED/fbuild#2597: the Pico 2 carries 4 MB of flash, but the
+/// bundled record said 2 MB, which halved the reported free space and doubled
+/// every size percentage (`SizeInfo::flash_percent`). Two sources in the pinned
+/// core (rp2040-core 4.5.3; 5.7.0 agrees) say 4 MB: `tools/json/rpipico2.json`
+/// (`maximum_size: 4194304`) and the Pico SDK
+/// `pico-sdk/src/boards/include/boards/pico2.h`
+/// (`PICO_FLASH_SIZE_BYTES (4 * 1024 * 1024)`). `rpipico2w` already said 4 MB.
+#[test]
+fn test_pico_2_enriched_fields() {
+    let config = BoardConfig::from_board_id("rpipico2", &HashMap::new()).unwrap();
+    assert_eq!(config.mcu, "rp2350");
+    assert_eq!(config.core, "earlephilhower");
+    assert_eq!(config.variant, "rpipico2");
+    assert_eq!(config.upload_protocol, Some("picotool".to_string()));
+    assert_eq!(config.max_flash, Some(4 * 1024 * 1024));
+    assert_eq!(config.max_ram, Some(524_288));
+
+    // Both Pico 2 records describe the same RP2350A flash; a divergence would
+    // make the wired and wireless board report different size percentages.
+    let wireless = BoardConfig::from_board_id("rpipico2w", &HashMap::new()).unwrap();
+    assert_eq!(config.max_flash, wireless.max_flash);
+}
+
 #[test]
 fn test_pico_2_w_enriched_fields() {
     let config = BoardConfig::from_board_id("rpipico2w", &HashMap::new()).unwrap();
