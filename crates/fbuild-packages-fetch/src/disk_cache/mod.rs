@@ -15,6 +15,7 @@
 //! ```
 
 pub mod budget;
+mod evict;
 pub mod gc;
 pub mod index;
 pub mod lease;
@@ -22,7 +23,7 @@ pub mod paths;
 pub mod reclaim;
 
 pub use budget::CacheBudget;
-pub use gc::GcReport;
+pub use gc::{BACKGROUND_GC_IDLE_FLOOR, GcPolicy, GcReport};
 pub use index::{CacheEntry, CacheIndex};
 pub use lease::Lease;
 pub use paths::Kind;
@@ -125,7 +126,20 @@ impl DiskCache {
     /// don't enforce stale watermarks.
     pub fn run_gc(&self) -> rusqlite::Result<GcReport> {
         let budget = CacheBudget::compute(&self.cache_root);
-        gc::run_gc(&self.index, &budget)
+        gc::run_gc(&self.index, &budget, &GcPolicy::EXPLICIT)
+    }
+
+    /// Run the daemon's unattended budget pass (FastLED/fbuild#2556).
+    ///
+    /// It never evicts an entry used inside [`BACKGROUND_GC_IDLE_FLOOR`], and
+    /// stops before the next eviction once `keep_going` returns `false`.
+    pub fn run_background_gc(&self, keep_going: &dyn Fn() -> bool) -> rusqlite::Result<GcReport> {
+        let budget = CacheBudget::compute(&self.cache_root);
+        let policy = GcPolicy {
+            idle_floor: BACKGROUND_GC_IDLE_FLOOR,
+            keep_going,
+        };
+        gc::run_gc(&self.index, &budget, &policy)
     }
 
     /// Evict disposable caches in the fixed [`RECLAIM_ORDER`] until

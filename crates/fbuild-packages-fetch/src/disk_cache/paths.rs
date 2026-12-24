@@ -128,6 +128,13 @@ pub fn installed_root(cache_root: &Path) -> PathBuf {
     cache_root.join("installed")
 }
 
+/// Where an evicted install is renamed before it is deleted:
+/// `{cache_root}/installed/.evicting/`. It sits under the installed root so
+/// reconciliation collects whatever an interrupted eviction left behind.
+pub fn evicting_root(cache_root: &Path) -> PathBuf {
+    installed_root(cache_root).join(".evicting")
+}
+
 /// Path to the SQLite index: `{cache_root}/index.sqlite`
 pub fn index_path(cache_root: &Path) -> PathBuf {
     cache_root.join("index.sqlite")

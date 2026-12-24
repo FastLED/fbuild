@@ -290,6 +290,23 @@ impl CacheIndex {
         Ok(rows)
     }
 
+    /// Whether an entry is still unpinned and has been idle for `idle_floor`.
+    pub fn is_evictable(
+        &self,
+        entry_id: i64,
+        idle_floor: std::time::Duration,
+    ) -> rusqlite::Result<bool> {
+        let floor = i64::try_from(idle_floor.as_secs()).unwrap_or(i64::MAX);
+        let newest = Self::now_epoch().saturating_sub(floor);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries
+                           WHERE id = ?1 AND pinned = 0 AND last_used_at <= ?2)",
+            params![entry_id, newest],
+            |row| row.get(0),
+        )
+    }
+
     /// Null out the installed_path for an entry (after evicting its directory).
     pub fn clear_installed(&self, entry_id: i64) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());

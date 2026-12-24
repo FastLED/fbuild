@@ -49,13 +49,6 @@ pub const RECLAIM_ORDER: [Kind; 6] = [
 /// entries of a single kind is already far outside the sizes #1750 measured.
 pub const RECLAIM_BATCH: usize = 10_000;
 
-/// Which half of an entry is being removed.
-#[derive(Debug, Clone, Copy)]
-enum Phase {
-    Installed,
-    Archive,
-}
-
 /// Bytes evicted for one cache kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReclaimStep {
@@ -225,7 +218,11 @@ pub fn reclaim(
 /// entry is still on disk (nothing was counted).
 fn evict_installed(index: &CacheIndex, entry: &CacheEntry) -> bool {
     if let Some(path) = entry.installed_path.as_ref() {
-        if !remove_path(&index.cache_root().join(path), Phase::Installed) {
+        let full = index.cache_root().join(path);
+        if !removed(
+            &full,
+            super::evict::remove_installed_tree(index.cache_root(), &full),
+        ) {
             return false;
         }
     }
@@ -244,7 +241,8 @@ fn evict_installed(index: &CacheIndex, entry: &CacheEntry) -> bool {
 /// [`evict_installed`].
 fn evict_archive(index: &CacheIndex, entry: &CacheEntry) -> bool {
     if let Some(path) = entry.archive_path.as_ref() {
-        if !remove_path(&index.cache_root().join(path), Phase::Archive) {
+        let full = index.cache_root().join(path);
+        if !removed(&full, std::fs::remove_file(&full)) {
             return false;
         }
     }
@@ -256,12 +254,8 @@ fn evict_archive(index: &CacheIndex, entry: &CacheEntry) -> bool {
     true
 }
 
-/// Delete a path; `NotFound` counts as success (someone already removed it).
-fn remove_path(path: &std::path::Path, phase: Phase) -> bool {
-    let result = match phase {
-        Phase::Installed => std::fs::remove_dir_all(path),
-        Phase::Archive => std::fs::remove_file(path),
-    };
+/// Whether `path` is gone; `NotFound` counts (someone already removed it).
+fn removed(path: &std::path::Path, result: std::io::Result<()>) -> bool {
     match result {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,

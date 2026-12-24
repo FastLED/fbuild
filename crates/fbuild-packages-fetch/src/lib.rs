@@ -37,7 +37,6 @@ use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 use touch::clear_package_touch_cache_for_tests;
-use touch::{mark_package_touch_needed, package_touch_key};
 
 /// Type-erased validation closure for [`PackageBase::staged_install`].
 type BoxedValidate<'a> = Box<dyn FnOnce(&Path) -> fbuild_core::Result<()> + Send + 'a>;
@@ -422,21 +421,6 @@ impl PackageBase {
         }
         self.touch_disk_cache();
         true
-    }
-
-    /// Best-effort LRU touch in the DiskCache index.
-    fn touch_disk_cache(&self) {
-        if let Some(ref dc) = self.disk_cache {
-            let kind = self.cache_subdir.into();
-            let touch_key =
-                package_touch_key(kind, &self.cache_key, &self.version, &self.install_path());
-            if !mark_package_touch_needed(touch_key) {
-                return;
-            }
-            if let Ok(Some(entry)) = dc.lookup(kind, &self.cache_key, &self.version) {
-                let _ = dc.touch(&entry);
-            }
-        }
     }
 
     /// Best-effort: record a completed install in the DiskCache index.
