@@ -332,7 +332,7 @@ fn builds_after_the_directory_that_started_the_daemon_is_deleted() {
     starter.close().expect("delete the starting directory");
 
     let project = tempfile::tempdir().expect("temp project");
-    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
     std::fs::write(
         project.path().join("platformio.ini"),
         "[env:esp32c5]\nplatform = espressif32\nboard = esp32-c5-devkitc-1\nframework = arduino\n",
