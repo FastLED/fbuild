@@ -167,7 +167,7 @@ impl CacheIndex {
                         BUSY_RETRY_ATTEMPTS,
                         BUSY_RETRY_BACKOFF
                     );
-                    std::thread::sleep(BUSY_RETRY_BACKOFF);
+                    fbuild_core::time::sleep_blocking(BUSY_RETRY_BACKOFF);
                 }
                 other => return other,
             }
