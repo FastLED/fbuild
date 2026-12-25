@@ -58,17 +58,14 @@ pub(super) fn parse_after_reset(s: &str) -> Result<ResetAfterOperation> {
     }
 }
 
-/// Compute MD5 of a local buffer and pack it into a `u128` in the same
-/// byte order espflash's `checksum_md5` returns. espflash parses the
-/// 16-byte on-chip digest as little-endian `u128`, so we do the same
-/// here; equality over the packed ints is equivalent to equality over
-/// the 16 digest bytes.
+/// MD5 of a local buffer as the big-endian `u128` that espflash's
+/// `checksum_md5` returns, so the two compare with `==`.
 pub(super) fn local_md5(bytes: &[u8]) -> u128 {
     let mut hasher = Md5::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
     let arr: [u8; 16] = digest.into();
-    u128::from_le_bytes(arr)
+    u128::from_be_bytes(arr)
 }
 
 /// Best-effort USB VID/PID lookup for the opened port, mirroring

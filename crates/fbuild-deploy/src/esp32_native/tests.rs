@@ -74,23 +74,19 @@ fn parse_after_reset_covers_esptool_spellings() {
     assert!(parse_after_reset("bogus").is_err());
 }
 
+/// RFC 1321 vectors, read the way espflash reads the chip's answer: the hex
+/// digest is one big-endian number.
 #[test]
-fn local_md5_matches_known_vector() {
-    // RFC 1321 test vector: MD5("") = d41d8cd98f00b204e9800998ecf8427e
-    let empty = local_md5(b"");
-    let expected_bytes: [u8; 16] = [
-        0xd4, 0x1d, 0x8c, 0xd9, 0x8f, 0x00, 0xb2, 0x04, 0xe9, 0x80, 0x09, 0x98, 0xec, 0xf8, 0x42,
-        0x7e,
-    ];
-    assert_eq!(empty, u128::from_le_bytes(expected_bytes));
-
-    // MD5("abc") = 900150983cd24fb0d6963f7d28e17f72
-    let abc = local_md5(b"abc");
-    let expected_bytes: [u8; 16] = [
-        0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f,
-        0x72,
-    ];
-    assert_eq!(abc, u128::from_le_bytes(expected_bytes));
+fn local_md5_compares_equal_to_the_digest_espflash_returns() {
+    let from_chip = |hex: &str| u128::from_str_radix(hex, 16).unwrap();
+    assert_eq!(
+        local_md5(b""),
+        from_chip("d41d8cd98f00b204e9800998ecf8427e")
+    );
+    assert_eq!(
+        local_md5(b"abc"),
+        from_chip("900150983cd24fb0d6963f7d28e17f72")
+    );
 }
 
 #[test]
