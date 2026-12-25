@@ -39,6 +39,9 @@ libraries = [{ path = "dylints/fbuild_dylints" }]
 # no longer carries cargo-zigbuild or cargo-xwin for any of them.
 # See agents/docs/cross-compilation.md.
 [workspace.metadata.soldr]
+# The root builds on a nightly; rejecting `#![feature(...)]` in workspace crates
+# keeps a return to stable possible.
+allow_features = []
 targets = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",

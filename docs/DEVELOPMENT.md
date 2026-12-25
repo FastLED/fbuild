@@ -154,7 +154,7 @@ This environment requires you to use `git-bash`.
 ### Toolchain
 
 - MSRV: 1.98.1 | Edition: 2021
-- Toolchain: 1.98.1 pinned in `rust-toolchain.toml` (clippy + rustfmt)
+- Toolchain: nightly-2026-11-13 pinned in `rust-toolchain.toml` (clippy + rustfmt)
 - CI: Linux, macOS, Windows. All warnings denied (`RUSTFLAGS="-D warnings"`)
 
 ### Linting

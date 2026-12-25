@@ -2,9 +2,9 @@
 
 Custom [dylint](https://github.com/trailofbits/dylint) lints for fbuild
 production code. All lints are modules of one library crate,
-[`fbuild_dylints/`](fbuild_dylints/README.md), which pins its own nightly
-toolchain (the rustc internal API moves fast; the workspace itself stays on
-stable 1.98.1). One crate means one `rustc_private` dependency closure to
+[`fbuild_dylints/`](fbuild_dylints/README.md), which pins a dated nightly
+(the rustc internal API moves fast). The workspace builds on
+`nightly-2026-11-13` too, so Clippy and Dylint share compiled dependencies. One crate means one `rustc_private` dependency closure to
 build and link instead of 27 (FastLED/fbuild#2414). Each lint below is a
 module directory under `fbuild_dylints/src/`, with its own README, and any
 `allowlist.txt` or `baseline.txt` it loads.

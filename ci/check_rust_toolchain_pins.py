@@ -7,7 +7,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = "1.98.1"
+# What the crates promise to compile on (`rust-version`, Clippy's `msrv`).
+MSRV = "1.98.1"
+# The one compiler for builds, Clippy, Dylint and tests. Clippy and Dylint share
+# compiled dependencies only while the root equals the lint library's nightly
+# (forge-ci/soldr#5277). A new date needs a catalogued Dylint driver.
+PIN = "nightly-2026-11-13"
 OLD_PIN = "1.94" + ".1"
 OWNED_FILES = (
     ".clippy.toml",
@@ -37,10 +42,12 @@ SELECTOR = r"(?P<selector>[A-Za-z0-9][A-Za-z0-9._-]*)"
 PATH_SELECTOR = (
     r"(?P<selector>\d+(?:\.\d+){0,2}|stable|beta|nightly(?:-\d{4}-\d{2}-\d{2})?)"
 )
+MSRV_FIELD = re.compile(
+    rf"^\s*(?:rust-version|msrv)\s*=\s*[\"']?{SELECTOR}", re.IGNORECASE
+)
 PIN_FIELD_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        rf"^\s*(?:rust-version|msrv)\s*=\s*[\"']?{SELECTOR}",
         rf"^\s*toolchain\s*:\s*[\"']?{SELECTOR}",
         rf"\brustup\s+toolchain\s+install\s+{SELECTOR}",
         rf"--default-toolchain(?:=|\s+){SELECTOR}",
@@ -48,7 +55,6 @@ PIN_FIELD_PATTERNS = tuple(
     )
 )
 PIN_FILE_CHANNEL = re.compile(rf"^\s*channel\s*=\s*[\"']?{SELECTOR}", re.IGNORECASE)
-NIGHTLY_PIN = "nightly-2026-11-13"
 # Soldr derives the Dylint release from the installed binary; the lint
 # library must track it, or `dylint prepare` installs `rustc-dev` and
 # builds the driver from source (FastLED/fbuild#2530 follow-up).
@@ -60,8 +66,8 @@ DYLINT_DEP_VERSION = re.compile(
 )
 
 PIN_PATTERNS = {
-    ".clippy.toml": (r'^msrv\s*=\s*"{pin}"$',),
-    "Cargo.toml": (r'^rust-version\s*=\s*"{pin}"$',),
+    ".clippy.toml": (r'^msrv\s*=\s*"{msrv}"$',),
+    "Cargo.toml": (r'^rust-version\s*=\s*"{msrv}"$',),
     "rust-toolchain.toml": (r'^channel\s*=\s*"{pin}"$',),
     ".github/workflows/dylint.yml": (r"^\s+toolchain: {pin}$",),
     ".github/workflows/platform-boundary-research.yml": (r"^\s+toolchain: {pin}$",),
@@ -70,15 +76,15 @@ PIN_PATTERNS = {
         r'TOOLCHAIN_DIR="\$RUSTUP_HOME/toolchains/{pin}-',
     ),
     ".github/workflows/fmt.yml": (r"pinned {pin}",),
-    ".github/workflows/README.md": (r"MSRV {pin} is the pinned toolchain",),
-    "CLAUDE.md": (r"MSRV: {pin} .* Toolchain: {pin} pinned",),
+    ".github/workflows/README.md": (r"MSRV is {msrv}; every lane compiles on {pin}",),
+    "CLAUDE.md": (r"MSRV: {msrv} .* Toolchain: {pin} pinned",),
     "docs/DEVELOPMENT.md": (
-        r"MSRV: {pin}",
+        r"MSRV: {msrv}",
         r"Toolchain: {pin} pinned",
     ),
     "ci/docker-test-serial/run-test.sh": (r"--default-toolchain {pin}",),
     "ci/docker-mac-cross/README.md": (r"pinned {pin} channel",),
-    "dylints/README.md": (r"stable {pin}",),
+    "dylints/README.md": (r"workspace builds on\s+`{pin}`",),
 }
 
 
@@ -87,7 +93,7 @@ def validate_owned_text(relative: str, text: str) -> list[str]:
     if OLD_PIN in text:
         failures.append(f"stale fbuild-owned {OLD_PIN} pin in {relative}")
     for template in PIN_PATTERNS.get(relative, ()):
-        pattern = template.format(pin=re.escape(PIN))
+        pattern = template.format(pin=re.escape(PIN), msrv=re.escape(MSRV))
         if not re.search(pattern, text, re.MULTILINE):
             failures.append(f"canonical pin field drifted in {relative}: {template}")
     failures.extend(validate_discovered_pins(relative, text))
@@ -105,7 +111,7 @@ def validate_discovered_pins(relative: str, text: str) -> list[str]:
     for line_number, line in enumerate(text.splitlines(), 1):
         versions: set[str] = set()
         for pattern in patterns:
-            if pattern is PIN_FIELD_PATTERNS[1] and Path(relative).suffix not in {
+            if pattern is PIN_FIELD_PATTERNS[0] and Path(relative).suffix not in {
                 ".yml",
                 ".yaml",
             }:
@@ -116,17 +122,22 @@ def validate_discovered_pins(relative: str, text: str) -> list[str]:
             if match is not None:
                 versions.add(match.group("selector"))
         for version in versions:
-            if version != PIN and not is_intentional_exception(relative, version):
+            if version != PIN:
                 failures.append(
                     f"noncanonical Rust pin {version} in {relative}:{line_number}"
                 )
+        msrv = MSRV_FIELD.search(line)
+        if msrv is not None and msrv.group("selector") != MSRV:
+            failures.append(
+                f"noncanonical MSRV {msrv.group('selector')} in {relative}:{line_number}"
+            )
     failures.extend(validate_nightly_dates(relative, text))
     failures.extend(validate_lint_library_release(relative, text))
     return failures
 
 
 def validate_nightly_dates(relative: str, text: str) -> list[str]:
-    """Reject any Dylint nightly that is not the catalogued driver channel.
+    """Reject any nightly that is not the catalogued driver channel.
 
     A nightly date anywhere is a driver channel: one stale date in a README or
     a workflow `short=` silently re-opens the from-source driver build.
@@ -134,7 +145,7 @@ def validate_nightly_dates(relative: str, text: str) -> list[str]:
     failures: list[str] = []
     for line_number, line in enumerate(text.splitlines(), 1):
         for match in NIGHTLY_ANY.finditer(line):
-            if match.group(0) != NIGHTLY_PIN:
+            if match.group(0) != PIN:
                 failures.append(
                     f"stale Dylint nightly {match.group(0)} in {relative}:{line_number}"
                 )
@@ -156,17 +167,6 @@ def validate_lint_library_release(relative: str, text: str) -> list[str]:
     return failures
 
 
-def is_intentional_exception(relative: str, selector: str) -> bool:
-    """Allow the separately pinned nightly used only by Dylint."""
-    if selector != NIGHTLY_PIN:
-        return False
-    return relative in {
-        ".github/workflows/dylint.yml",
-        "dylints/README.md",
-        "dylints/fbuild_dylints/src/ban_raw_subprocess/README.md",
-    } or (relative.startswith("dylints/") and relative.endswith("/rust-toolchain.toml"))
-
-
 def validate(root: Path = ROOT) -> list[str]:
     failures: list[str] = []
     for relative in OWNED_FILES:
@@ -175,13 +175,13 @@ def validate(root: Path = ROOT) -> list[str]:
 
     cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
     toolchain = (root / "rust-toolchain.toml").read_text(encoding="utf-8")
-    if not re.search(rf'^rust-version\s*=\s*"{re.escape(PIN)}"$', cargo, re.MULTILINE):
-        failures.append("workspace rust-version does not equal the selected pin")
+    if not re.search(rf'^rust-version\s*=\s*"{re.escape(MSRV)}"$', cargo, re.MULTILINE):
+        failures.append("workspace rust-version does not equal the selected MSRV")
     if not re.search(rf'^channel\s*=\s*"{re.escape(PIN)}"$', toolchain, re.MULTILINE):
         failures.append("rust-toolchain channel does not equal the selected pin")
     clippy = (root / ".clippy.toml").read_text(encoding="utf-8")
-    if not re.search(rf'^msrv\s*=\s*"{re.escape(PIN)}"$', clippy, re.MULTILINE):
-        failures.append("Clippy MSRV does not equal the selected pin")
+    if not re.search(rf'^msrv\s*=\s*"{re.escape(MSRV)}"$', clippy, re.MULTILINE):
+        failures.append("Clippy MSRV does not equal the selected MSRV")
 
     for path in root.rglob("*"):
         if not path.is_file() or {
