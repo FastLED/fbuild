@@ -91,7 +91,7 @@ Linker script and memory map
         assert_eq!(objects, ["fast.o"]);
     }
 
-    /// ld puts the address on its own line after a name of 16 or more
+    /// ld puts the address on its own line after a name of 15 or more
     /// characters.
     #[test]
     fn wrapped_output_section_header_starts_a_new_section() {
@@ -102,5 +102,26 @@ Linker script and memory map
             .expect("the .riscv.attributes row");
         assert_eq!(read.output_section, ".riscv.attributes");
         assert_eq!(read.archive.as_deref(), Some("libnosys.a"));
+    }
+
+    /// From an ESP32-S3 map: `.rtc_noinit` is empty and not allocated, so a
+    /// row left under that name would lose its attribution in the filter.
+    #[test]
+    fn row_under_a_wrapped_header_survives_the_filter() {
+        let map = "\
+Linker script and memory map
+.rtc_noinit     0x50000200        0x0
+                0x50000200                        . = ALIGN (0x4)
+
+.rtc.force_slow
+                0x50000200       0x20
+                0x50000200                        . = ALIGN (0x4)
+ .rtc.force_slow.0
+                0x50000200       0x20 /sdk/libesp_hw_support.a(sleep_modes.c.obj)
+";
+        let kept = retain_allocated_ranges(parse_linker_map(map), &allocated(&[".rtc.force_slow"]));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].output_section, ".rtc.force_slow");
+        assert_eq!(kept[0].object, "sleep_modes.c.obj");
     }
 }
