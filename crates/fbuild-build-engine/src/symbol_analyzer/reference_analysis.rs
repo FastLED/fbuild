@@ -200,18 +200,7 @@ pub(super) fn probe_elf(map: &mut FineGrainedSymbolMap, path: &Path) -> Result<b
         symbol.output_section = Some(section.clone());
         true
     });
-    map.total_flash = map
-        .symbols
-        .iter()
-        .filter(|s| s.region == MemoryRegion::Flash)
-        .map(|s| s.size)
-        .sum();
-    map.total_ram = map
-        .symbols
-        .iter()
-        .filter(|s| s.region == MemoryRegion::Ram)
-        .map(|s| s.size)
-        .sum();
+    map.recompute_totals();
     let entry = normalized(file.entry(), arm);
     for symbol in file.symbols() {
         if symbol.is_definition()

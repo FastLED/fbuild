@@ -18,6 +18,7 @@ Intentionally has no ELF-parsing dep; ELF I/O lives in `fbuild_build::symbol_ana
 
 - `mod.rs` — types and pure functions.
 - `cref.rs` — `Cross Reference Table` parser.
+- `totals.rs` — `total_flash` / `total_ram` as the union of row address ranges, so aliases and nested symbols are counted once ([#2615](https://github.com/FastLED/fbuild/issues/2615)).
 - `graph.rs` — back-reference graph walker + `.dot` renderer.
 - `tests.rs` — unit tests.
 

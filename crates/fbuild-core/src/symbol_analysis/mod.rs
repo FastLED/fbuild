@@ -24,6 +24,7 @@ pub mod cref;
 pub mod graph;
 pub mod markers;
 pub mod references;
+mod totals;
 pub use references::*;
 
 use std::collections::BTreeMap;
@@ -146,8 +147,10 @@ pub struct FineGrainedSymbolMap {
     /// programmed into flash, including initialised RAM data loaded from
     /// flash. Read from section headers, so it does not depend on `nm`,
     /// the map, or symbol attribution. Prefer it over `total_flash` for
-    /// cross-machine size gates: `total_flash` is the sum of attributed
-    /// symbol rows and is a diagnostic breakdown, not the image size.
+    /// cross-machine size gates: `total_flash` is the number of flash
+    /// addresses covered by at least one symbol row. It is a diagnostic
+    /// breakdown, not the image size, and it is not the sum of the rows:
+    /// aliases and nested symbols share bytes (FastLED/fbuild#2615).
     /// `None` when the ELF section headers could not be read.
     #[serde(default)]
     pub image_flash: Option<u64>,
@@ -303,16 +306,7 @@ impl FineGrainedSymbolMap {
         }
         self.symbols
             .retain(|s| regions.iter().any(|r| r.contains_range(s.address, s.size)));
-        let mut total_flash = 0u64;
-        let mut total_ram = 0u64;
-        for s in &self.symbols {
-            match s.region {
-                MemoryRegion::Flash => total_flash = total_flash.saturating_add(s.size),
-                MemoryRegion::Ram => total_ram = total_ram.saturating_add(s.size),
-            }
-        }
-        self.total_flash = total_flash;
-        self.total_ram = total_ram;
+        self.recompute_totals();
     }
 }
 
@@ -783,8 +777,6 @@ pub fn build_fine_grained_map_with_synth(
 
     let index = InputSectionIndex::build(ranges.clone());
     let mut symbols = Vec::with_capacity(nm_rows.len());
-    let mut total_flash = 0u64;
-    let mut total_ram = 0u64;
     for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
         let attribution = index.lookup(addr);
         // A `.flash*` output section is physical ground truth: those bytes
@@ -805,10 +797,6 @@ pub fn build_fine_grained_map_with_synth(
         let Some(region) = region else {
             continue;
         };
-        match region {
-            MemoryRegion::Flash => total_flash += size,
-            MemoryRegion::Ram => total_ram += size,
-        }
         let referenced_by = cref.get(&mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
             mangled,
@@ -844,10 +832,6 @@ pub fn build_fine_grained_map_with_synth(
         let Some(region) = region_from_output_section(&r.output_section) else {
             continue;
         };
-        match region {
-            MemoryRegion::Flash => total_flash += *owner_size,
-            MemoryRegion::Ram => total_ram += *owner_size,
-        }
         // Pick a sym_type letter that matches the output section's
         // nature so existing aggregators that classify by letter still
         // make sense. Text → 'W' (weak text, since the owner has its
@@ -871,6 +855,7 @@ pub fn build_fine_grained_map_with_synth(
             called_by: Vec::new(),
         });
     }
+    let (total_flash, total_ram) = totals::region_totals(&symbols);
     FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
         elf_path,
