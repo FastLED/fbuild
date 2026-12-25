@@ -155,10 +155,7 @@ This environment requires you to use `git-bash`.
 
 - MSRV: 1.98.1 | Edition: 2021
 - Toolchain: 1.98.1 pinned in `rust-toolchain.toml` (clippy + rustfmt)
-- CI: Linux, macOS, Windows. All warnings denied. Linux lanes use
-  `CARGO_BUILD_WARNINGS=deny`, not `RUSTFLAGS="-D warnings"`: `RUSTFLAGS` reaches
-  dependencies too and changes their zccache keys, so a lane would share no
-  third-party crates with repositories that build without it
+- CI: Linux, macOS, Windows. All warnings denied (`RUSTFLAGS="-D warnings"`)
 
 ### Linting
 
