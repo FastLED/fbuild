@@ -609,24 +609,24 @@ pub async fn deploy(
                         after_reset: mcu_config.after_reset().to_string(),
                     };
                     let deployer = fbuild_deploy::esp32::Esp32Deployer::from_board_config(
-                    &board_config,
-                    mcu_config.bootloader_offset(),
-                    mcu_config.partitions_offset(),
-                    mcu_config.firmware_offset(),
-                    &esptool_params,
-                    false,
-                )
-                // Spawn the esptool the build resolved (FBUILD_ESPTOOL_PATH,
-                // then the provisioned package), not whatever `esptool` is on
-                // PATH (#1616).
-                .with_esptool_path(resolve_deploy_esptool(&deploy_project, env_config).await)
-                // Without a resolved esptool it is spawned as a bare name;
-                // resolve that against the requesting CLI's PATH, not the
-                // daemon's (#1234).
-                .with_caller_path(deploy_caller_path.clone())
-                // The documented env hatch is inert here: a live daemon does
-                // not inherit the calling shell's environment (#2279).
-                .with_skip_flash_size_preflight(skip_flash_size_preflight);
+                        &board_config,
+                        mcu_config.bootloader_offset(),
+                        mcu_config.partitions_offset(),
+                        mcu_config.firmware_offset(),
+                        &esptool_params,
+                        false,
+                    )
+                    // Spawn the esptool the build resolved (FBUILD_ESPTOOL_PATH,
+                    // then the provisioned package), not whatever `esptool` is on
+                    // PATH (#1616).
+                    .with_esptool_path(resolve_deploy_esptool(&deploy_project, env_config).await)
+                    // Without a resolved esptool it is spawned as a bare name;
+                    // resolve that against the requesting CLI's PATH, not the
+                    // daemon's (#1234).
+                    .with_caller_path(deploy_caller_path.clone())
+                    // The documented env hatch is inert here: a live daemon does
+                    // not inherit the calling shell's environment (#2279).
+                    .with_skip_flash_size_preflight(skip_flash_size_preflight);
                     let deployer = if let Some(baud) = baud_override {
                         deployer.with_baud_rate(&baud.to_string())
                     } else {
@@ -945,14 +945,14 @@ pub async fn deploy(
                     };
                     let upload_flags = avr_upload_flags(&req.pio_env, &config, &env_name)?;
                     let deployer = fbuild_deploy::avr::AvrDeployer::from_board_config(
-                    &board_config,
-                    &avrdude_params,
-                    false,
-                )
-                // avrdude falls back to a bare name; resolve it against
-                // the requesting CLI's PATH, not the daemon's (#1234).
-                .with_caller_path(deploy_caller_path.clone())
-                .with_upload_flags(upload_flags);
+                        &board_config,
+                        &avrdude_params,
+                        false,
+                    )
+                    // avrdude falls back to a bare name; resolve it against
+                    // the requesting CLI's PATH, not the daemon's (#1234).
+                    .with_caller_path(deploy_caller_path.clone())
+                    .with_upload_flags(upload_flags);
                     let deployer = if let Some(baud) = baud_override {
                         deployer.with_baud_rate(&baud.to_string())
                     } else {
@@ -985,14 +985,14 @@ pub async fn deploy(
                     let loader_path = find_teensy_loader_cli(deploy_caller_path.as_deref())
                         .map(fbuild_core::path::NormalizedPath::into_path_buf);
                     let deployer = fbuild_deploy::teensy::TeensyDeployer::new(
-                    &board_config.board.to_uppercase(),
-                    &loader_params,
-                    loader_path,
-                    false,
-                )
-                // teensy_loader_cli falls back to a bare name; resolve it
-                // against the requesting CLI's PATH, not the daemon's (#1234).
-                .with_caller_path(deploy_caller_path.clone());
+                        &board_config.board.to_uppercase(),
+                        &loader_params,
+                        loader_path,
+                        false,
+                    )
+                    // teensy_loader_cli falls back to a bare name; resolve it
+                    // against the requesting CLI's PATH, not the daemon's (#1234).
+                    .with_caller_path(deploy_caller_path.clone());
                     Box::new(deployer)
                 }
                 fbuild_core::Platform::RaspberryPi => {
