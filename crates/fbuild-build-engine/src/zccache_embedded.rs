@@ -45,8 +45,9 @@ use std::sync::Arc;
 
 use zccache::audit::{AuditContext, AuditId, AuditMode};
 use zccache::embedded::{
-    AuditConfig, CompileRequest as ZccacheCompileRequest, DetailedFlushReport, FlushStepOutcome,
-    HostIdentity, RuntimeHooks, ServiceLimits, ShutdownMode, ZccacheConfig, ZccacheService,
+    AuditConfig, CompileRequest as ZccacheCompileRequest, CompileResponse, DetailedFlushReport,
+    EmbeddedError, FlushStepOutcome, HostIdentity, RuntimeHooks, ServiceLimits, ShutdownMode,
+    ZccacheConfig, ZccacheService,
 };
 use zccache::fingerprint::{TwoLayerCache, decision::CacheDecision, scan::walk_files};
 
@@ -286,6 +287,21 @@ fn apply_checkpoint_durability_override(svc: &ZccacheService) {
     svc.set_checkpoint_sync(checkpoint_sync);
 }
 
+/// zccache's compile future, boxed and type-erased.
+///
+/// Proving this deeply nested future `Send` passes rustc's default recursion
+/// limit, which becomes a hard error (rust-lang/rust#159228). Only this crate
+/// raises the limit, so only this crate may do the proof. Optimized builds
+/// instantiate the async callers in other crates; `inline(never)` keeps the
+/// conversion itself here. Only optimized builds show the difference.
+#[inline(never)]
+fn erased_compile(
+    service: &ZccacheService,
+    request: ZccacheCompileRequest,
+) -> Pin<Box<dyn Future<Output = Result<CompileResponse, EmbeddedError>> + Send + '_>> {
+    Box::pin(service.compile(request))
+}
+
 impl FbuildZccacheService {
     /// Start the embedded service on the caller's tokio runtime.
     ///
@@ -443,12 +459,7 @@ impl FbuildZccacheService {
             env,
             stdin: Vec::new(),
         };
-        // Type-erased so callers need not prove zccache's deeply nested future
-        // `Send` again: that passes rustc's default recursion limit, which
-        // becomes a hard error (rust-lang/rust#159228).
-        let compile: Pin<Box<dyn Future<Output = _> + Send + '_>> =
-            Box::pin(self.inner.compile(req));
-        let resp = compile
+        let resp = erased_compile(&self.inner, req)
             .await
             .map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?;
         Ok(EmbeddedCompileOutcome {
