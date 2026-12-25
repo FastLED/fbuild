@@ -2729,7 +2729,7 @@ mod tests {
     fn finds_marker_volume_without_requiring_a_drive_letter() {
         let root = tempdir().unwrap();
         let volume = root.path().join("RPI-RP2");
-        fs::create_dir(&volume).unwrap();
+        fs::create_dir_all(&volume).unwrap();
         fs::write(volume.join("INFO_UF2.TXT"), "Model: Raspberry Pi RP2").unwrap();
         assert_eq!(find_uf2_volume(&[root.path().to_path_buf()]), Some(volume));
     }

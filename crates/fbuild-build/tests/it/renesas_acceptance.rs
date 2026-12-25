@@ -23,7 +23,7 @@ async fn uno_r4_default_core_builds_string_and_ipaddress() {
         "[env:uno_r4]\nplatform = renesas-ra\nboard = uno_r4_wifi\nframework = arduino\n",
     )
     .unwrap();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(
         project.join("src/main.cpp"),
         r#"
@@ -124,7 +124,7 @@ async fn uno_r4_wifi_sketch_with_bundled_wifis3_library_builds() {
         "[env:uno_r4_wifi]\nplatform = renesas-ra\nboard = uno_r4_wifi\nframework = arduino\n",
     )
     .unwrap();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(
         project.join("src/main.cpp"),
         r#"
@@ -284,7 +284,7 @@ async fn portenta_c33_blink_builds_against_the_renesas_portenta_core() {
         "[env:portenta_c33]\nplatform = renesas-ra\nboard = portenta_c33\nframework = arduino\n",
     )
     .unwrap();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(
         project.join("src/main.cpp"),
         r#"

@@ -159,7 +159,7 @@ impl SeedEntry<'_> {
         if staging.exists() {
             std::fs::remove_dir_all(&staging)?;
         }
-        std::fs::create_dir(&staging)?;
+        std::fs::create_dir_all(&staging)?;
         package
             .extract_and_validate(staging.as_path(), validate)
             .await?;

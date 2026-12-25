@@ -40,7 +40,10 @@ cross-process trim API. A short run says so instead of pretending.
 CI runners expose one `/opt/forge-cache` mount to several concurrent board jobs,
 so more than one process can point `FBUILD_CACHE_DIR` at the same root. The
 index serializes writers (`busy_timeout` 30 s, WAL) instead of reporting
-`SQLITE_BUSY`, and `reconcile()` leaves alone anything that could be a sibling
+`SQLITE_BUSY`. The busy handler does not cover the `journal_mode = WAL` upgrade
+itself, which needs an exclusive lock and answers `Busy` without invoking it, so
+the open retries a bounded number of times (`BUSY_RETRY_ATTEMPTS`); see
+`test_open_serializes_behind_a_concurrent_writer`. `reconcile()` leaves alone anything that could be a sibling
 slot's work in progress: a path whose `.install.lock` is held by a live owner,
 or one whose modification time is inside the grace window
 (`FBUILD_CACHE_ORPHAN_GRACE_SECS`, default 600; `0` judges lock state only).

@@ -34,7 +34,7 @@ async fn sam3x_due_sketch_reaches_the_linked_image() {
         "[env:due]\nplatform = atmelsam\nboard = due\nframework = arduino\n",
     )
     .unwrap();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(
         project.join("src/main.cpp"),
         r#"

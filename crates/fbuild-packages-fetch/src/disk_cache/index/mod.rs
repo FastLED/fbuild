@@ -60,6 +60,15 @@ const LEGACY_SCHEMA_VERSION: i64 = 1;
 /// comfortably covers a peer's single upsert while still bounding a wedged one.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The busy handler does NOT cover the `journal_mode = WAL` upgrade: the pragma
+/// needs an exclusive lock and answers `SQLITE_BUSY` without invoking the
+/// handler while a sibling holds a transaction (measured, see
+/// `test_open_serializes_behind_a_concurrent_writer`). Retry the whole init a
+/// bounded number of times instead; 20 x 100 ms outlasts a peer's single upsert
+/// long enough for the upgrade to land and never blocks a caller indefinitely.
+const BUSY_RETRY_ATTEMPTS: u32 = 20;
+const BUSY_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// A row in the `entries` table.
 #[derive(Debug, Clone)]
 pub struct CacheEntry {
@@ -107,7 +116,7 @@ impl CacheIndex {
             )))
         })?;
 
-        match Self::open_and_init(cache_root) {
+        match Self::open_and_init_retrying_busy(cache_root) {
             Ok(idx) => Ok(idx),
             Err(err) if Self::is_corruption_error(&err) => {
                 match Self::quarantine_corrupt_index(cache_root) {
@@ -133,12 +142,53 @@ impl CacheIndex {
                         return Err(err);
                     }
                 }
-                Self::open_and_init(cache_root)
+                Self::open_and_init_retrying_busy(cache_root)
             }
             Err(err) => Err(err),
         }
     }
 
+    /// Open and initialize, retrying while a sibling connection holds the lock.
+    ///
+    /// `busy_timeout` serializes individual statements, but the `journal_mode`
+    /// upgrade bypasses the busy handler and reports `SQLITE_BUSY` straight to
+    /// the caller, which a shared cache root hits routinely
+    /// (FastLED/fbuild#2410). A retry keeps the loser of that race out of the
+    /// "cache is broken" path.
+    fn open_and_init_retrying_busy(cache_root: &Path) -> rusqlite::Result<Self> {
+        let mut attempt: u32 = 0;
+        loop {
+            match Self::open_and_init(cache_root) {
+                Err(error) if Self::is_busy_error(&error) && attempt < BUSY_RETRY_ATTEMPTS => {
+                    attempt += 1;
+                    tracing::debug!(
+                        "disk_cache: index open lost a lock race ({error}); retry {}/{} after {:?}",
+                        attempt,
+                        BUSY_RETRY_ATTEMPTS,
+                        BUSY_RETRY_BACKOFF
+                    );
+                    std::thread::sleep(BUSY_RETRY_BACKOFF);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn is_busy_error(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(sqlite_err, _)
+                if matches!(
+                    sqlite_err.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        )
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one guarded open: busy_timeout is set before the WAL switch and the migrations run"
+    )]
     fn open_and_init(cache_root: &Path) -> rusqlite::Result<Self> {
         let db_path = paths::index_path(cache_root);
         let conn = Connection::open(&db_path)?;

@@ -1124,7 +1124,7 @@ mod tests {
         let legacy_hash = stable_hash_json(&legacy).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let source_dir = tmp.path().join("src");
-        std::fs::create_dir(&source_dir).unwrap();
+        std::fs::create_dir_all(&source_dir).unwrap();
         std::fs::write(source_dir.join("main.cpp"), "void setup() {}\n").unwrap();
         let firmware = tmp.path().join("firmware.elf");
         std::fs::write(&firmware, "previous successful firmware").unwrap();

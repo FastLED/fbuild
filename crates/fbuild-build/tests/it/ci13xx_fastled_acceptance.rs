@@ -278,7 +278,7 @@ async fn ci1306_real_fastled_software_spi_no_lto() {
     let identity = input_identity(&source).await;
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(NormalizedPath::new(project).join("platformio.ini"), format!(
         "[env:ci1306]\nplatform = ci13xx\nboard = ci1306\nframework = arduino\nbuild_unflags = -flto\nbuild_flags = -fno-lto\nlib_deps = FastLED=symlink://{}\n", source.display())).unwrap();
     std::fs::write(NormalizedPath::new(project).join("src/main.cpp"), PROBE).unwrap();
@@ -397,7 +397,7 @@ async fn ci1306_real_fastled_software_spi_default_lto() {
     let identity = input_identity(&source).await;
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     // Intentionally no build_flags/build_unflags: exercise vendor defaults.
     std::fs::write(NormalizedPath::new(project).join("platformio.ini"), format!(
         "[env:ci1306]\nplatform = ci13xx\nboard = ci1306\nframework = arduino\nlib_deps = FastLED=symlink://{}\n", source.display())).unwrap();
@@ -557,7 +557,7 @@ async fn ci1306_real_fastled_project_library_no_lto() {
     identity["library_json_sha256"] = format!("{:x}", Sha256::digest(&manifest)).into();
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     stage_project_library(project, &source, &identity);
     // No lib_deps: ordinary project-local library discovery is the contract.
     std::fs::write(NormalizedPath::new(project).join("platformio.ini"),

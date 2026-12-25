@@ -10,7 +10,7 @@ use object::Object;
 async fn ci1306_arduino_ino_preprocessing_build() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("platformio.ini"),
         "[env:ci1306]\nplatform = ci13xx\nboard = ci1306\nframework = arduino\nbuild_unflags = -flto\nbuild_flags = -fno-lto\n").unwrap();
     // Ordinary Arduino preprocessing must supply Arduino.h, the byte type,
@@ -107,8 +107,8 @@ async fn ci1306_native_sdk_no_lto_build() {
 fn native_sdk_fixture() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
-    std::fs::create_dir(project.join("src")).unwrap();
-    std::fs::create_dir(project.join("boards")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("boards")).unwrap();
     // Project-local board support is an existing production resolution path.
     // No USB identity or unrelated platform is needed for a native build.
     std::fs::write(

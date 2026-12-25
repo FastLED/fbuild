@@ -261,7 +261,7 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let target = temp.path().join("target");
-        std::fs::create_dir(&target).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("sentinel"), b"untouched").unwrap();
         let link = temp.path().join("link");
         symlink_dir(&target, &link).unwrap();

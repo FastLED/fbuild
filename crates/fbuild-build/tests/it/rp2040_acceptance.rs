@@ -24,7 +24,7 @@ async fn pico_core_families_link_with_their_own_sdk_and_boot_layout() {
         "[env:pico]\nplatform = raspberrypi\nboard = rpipico\nframework = arduino\nboard_build.core = earlephilhower\n",
     )
     .unwrap();
-    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(
         project.join("src/main.cpp"),
         r#"
@@ -85,7 +85,7 @@ void loop() { digitalWrite(LED_BUILTIN, HIGH); }
 fn mbed_fixture() -> (tempfile::TempDir, tempfile::TempDir) {
     let project = tempfile::tempdir().unwrap();
     let dependency = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dependency.path().join("src")).unwrap();
+    std::fs::create_dir_all(dependency.path().join("src")).unwrap();
     std::fs::write(
         dependency.path().join("library.json"),
         r#"{"name":"MbedFeatureGuard","version":"1.0.0"}"#,
@@ -112,7 +112,7 @@ int mbed_library_value() { return MBED_LIBRARY_FLAG; }
     .unwrap();
     std::fs::write(project.path().join("platformio.ini"), format!(
         "[env:mbed]\nplatform = raspberrypi\nboard = pico\nframework = arduino\nlib_deps = {}\nbuild_src_flags = -DPROJECT_ONLY=1\n", dependency.path().display())).unwrap();
-    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
     std::fs::write(
         project.path().join("src/main.cpp"),
         r#"
@@ -185,7 +185,7 @@ async fn assert_mbed_build(template: BuildParams) {
 // even after the original source and configuration bytes have been restored.
 async fn assert_same_environment_core_switch(mut params: BuildParams) {
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
     std::fs::write(
         project.path().join("src/main.cpp"),
         r#"
