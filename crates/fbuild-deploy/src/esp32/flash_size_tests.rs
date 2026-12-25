@@ -445,3 +445,91 @@ async fn failed_handover_write_is_retried_with_the_configured_reset() {
     assert!(argv[1].contains("--before no-reset"), "{argv:?}");
     assert!(argv[2].contains("--before default-reset"), "{argv:?}");
 }
+
+/// Run a deploy against `esptool` and return the ports that were reset into
+/// the application afterwards.
+async fn ports_reset_by_deploy(dir: &Path, esptool: &NormalizedPath, skip: bool) -> Vec<String> {
+    let firmware = NormalizedPath::new(dir.join("firmware.bin"));
+    std::fs::write(firmware.as_path(), [0u8; 32]).unwrap();
+    let ports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&ports);
+    let mut deployer = deployer(esptool, "4MB").with_skip_flash_size_preflight(skip);
+    deployer.app_reset = std::sync::Arc::new(move |port| {
+        seen.lock().unwrap().push(port.to_string());
+        Ok(())
+    });
+    let result = deployer
+        .deploy(dir, "default", firmware.as_path(), Some("COM13"))
+        .await
+        .expect("the fake esptool flashes");
+    assert!(result.success, "{}", result.message);
+    let ports = ports.lock().unwrap().clone();
+    ports
+}
+
+/// esptool's `--after hard-reset` only pulses RTS. After `--before no-reset`
+/// DTR is still asserted from opening the port, and then the pulse resets
+/// nothing: the chip stays in the flasher stub and the application never runs
+/// (FastLED/fbuild#2628). fbuild has to boot it.
+#[tokio::test]
+async fn a_handover_write_is_followed_by_a_reset_into_the_application() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let esptool = fake_esptool_recording(tmp.path(), "4MB", false);
+    assert_eq!(
+        ports_reset_by_deploy(tmp.path(), &esptool, false).await,
+        ["COM13"]
+    );
+}
+
+/// The image is verified by then, so a port that cannot be reset must not turn
+/// the deploy into a failure, but the user has to hear about it.
+#[tokio::test]
+async fn a_failed_reset_after_a_handover_write_is_reported_and_not_fatal() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let esptool = fake_esptool_recording(tmp.path(), "4MB", false);
+    let firmware = NormalizedPath::new(tmp.path().join("firmware.bin"));
+    std::fs::write(firmware.as_path(), [0u8; 32]).unwrap();
+    let mut deployer = deployer(&esptool, "4MB");
+    deployer.app_reset =
+        std::sync::Arc::new(|_| Err(fbuild_core::FbuildError::SerialError("port busy".into())));
+    let result = deployer
+        .deploy(tmp.path(), "default", firmware.as_path(), Some("COM13"))
+        .await
+        .unwrap();
+    assert!(result.success, "{}", result.message);
+    assert!(
+        result.stderr.contains("port busy") && result.stderr.contains("fbuild reset -p COM13"),
+        "{}",
+        result.stderr
+    );
+}
+
+/// With `--before default-reset` esptool releases DTR itself, so its final
+/// reset works and a second one would only restart the application.
+#[tokio::test]
+async fn a_write_that_reset_the_chip_itself_is_not_reset_again() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let probed = fake_esptool_recording(tmp.path(), "4MB", false);
+    assert!(
+        ports_reset_by_deploy(tmp.path(), &probed, true)
+            .await
+            .is_empty(),
+        "preflight skipped"
+    );
+    let retried = fake_esptool_recording(tmp.path(), "4MB", true);
+    assert!(
+        ports_reset_by_deploy(tmp.path(), &retried, false)
+            .await
+            .is_empty(),
+        "handover failed and the write was retried with the configured reset"
+    );
+}

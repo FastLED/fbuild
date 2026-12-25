@@ -119,14 +119,21 @@ pub const HARD_RESET_PULSE_MS: u64 = 100;
 /// logged at `tracing::info!` so a routine log scan can see the recovery
 /// happened):
 ///
-/// 1. `DTR = low` — BOOT pin high → chip will boot from flash, not ROM.
-/// 2. `RTS = high` — EN pin low → reset hold.
-/// 3. Sleep [`HARD_RESET_PULSE_MS`] ms.
-/// 4. `RTS = low` — EN pin high → release reset → chip boots from flash.
+/// 1. `RTS = low`, then `DTR = low` — both lines idle, BOOT pin high. The
+///    USB-Serial/JTAG block latches "boot into download mode" at
+///    `(DTR=1, RTS=0)` and only forgets it at `(0, 0)`. An earlier program can
+///    leave it latched (esptool's `--after hard-reset` does when it attached
+///    with `--before no-reset`), and going straight from the opened port's
+///    `(1, 1)` to the reset then boots ROM download mode instead of flash
+///    (FastLED/fbuild#2628). RTS goes first so this step cannot reset the chip.
+/// 2. Sleep [`HARD_RESET_PULSE_MS`] ms, the idle time esptool uses.
+/// 3. `RTS = high` — EN pin low → reset hold.
+/// 4. Sleep [`HARD_RESET_PULSE_MS`] ms.
+/// 5. `RTS = low` — EN pin high → release reset → chip boots from flash.
 ///
 /// Errors from the underlying DTR/RTS writes propagate; the most common
 /// cause is the port being closed mid-call. A `serialport::Error` from
-/// step 1 short-circuits before any pin is pulsed.
+/// step 1 short-circuits before the reset is asserted.
 ///
 /// # Naming
 ///
@@ -137,8 +144,10 @@ pub const HARD_RESET_PULSE_MS: u64 = 100;
 /// flow does not accidentally call it.
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 pub fn esp_hard_reset_blocking<P: DtrRtsControl + ?Sized>(port: &mut P) -> serialport::Result<()> {
-    tracing::debug!("esp_reset: DTR=low (BOOT high → boot from flash)");
+    tracing::debug!("esp_reset: RTS=low, DTR=low (idle, BOOT high → boot from flash)");
+    port.write_request_to_send(false)?;
     port.write_data_terminal_ready(false)?;
+    fbuild_core::time::sleep_blocking(Duration::from_millis(HARD_RESET_PULSE_MS));
     tracing::debug!("esp_reset: RTS=high (EN low → reset hold)");
     port.write_request_to_send(true)?;
     fbuild_core::time::sleep_blocking(Duration::from_millis(HARD_RESET_PULSE_MS));
@@ -293,7 +302,8 @@ mod tests {
         assert_eq!(
             port.events,
             vec![
-                ("DTR", false), // BOOT high — boot from flash
+                ("RTS", false), // release both lines first, which clears a
+                ("DTR", false), // download strap latched by an earlier user
                 ("RTS", true),  // EN low — reset hold
                 ("RTS", false), // EN high — release reset
             ]
@@ -324,8 +334,8 @@ mod tests {
         // Sequence step 1 failed; we must NOT have pulsed EN, otherwise we
         // would have left the chip in reset.
         assert!(
-            port.events.is_empty(),
-            "no RTS transitions should fire after a DTR error, got {:?}",
+            !port.events.contains(&("RTS", true)),
+            "the reset must not be asserted after a DTR error, got {:?}",
             port.events
         );
     }
@@ -392,7 +402,12 @@ mod tests {
             assert_eq!(outcome, ResetDispatchOutcome::Done);
             assert_eq!(
                 port.events,
-                vec![("DTR", false), ("RTS", true), ("RTS", false)],
+                vec![
+                    ("RTS", false),
+                    ("DTR", false),
+                    ("RTS", true),
+                    ("RTS", false)
+                ],
                 "ESP family {family:?} must emit the canonical reset sequence"
             );
         }
