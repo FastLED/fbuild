@@ -413,6 +413,18 @@ class SetupSoldrDylintCacheTests(unittest.TestCase):
         self.assertFalse(declares_true({}, "dylint"))
 
 
+class WarningsDeniedTests(unittest.TestCase):
+    def test_json_message_lanes_deny_warnings_through_rustflags(self):
+        # ci/test_cache_status.py asks Cargo for JSON messages, and Cargo 1.98.1
+        # does not apply `build.warnings` (CARGO_BUILD_WARNINGS) to those: an
+        # unused variable passed the whole test lane (FastLED/fbuild#2417).
+        for name in ("check-ubuntu.yml", "ci-minimal.yml", "ci-full.yml"):
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            with self.subTest(workflow=name):
+                self.assertRegex(text, r'(?m)^\s*RUSTFLAGS: "-D warnings"$')
+                self.assertNotIn("CARGO_BUILD_WARNINGS", text)
+
+
 if __name__ == "__main__":
     unittest.main()
 

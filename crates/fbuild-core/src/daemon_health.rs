@@ -205,6 +205,28 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
+    /// Wall-clock hang detector for the waiter tests.
+    ///
+    /// Every round trip is bounded by [`SHORT_HTTP_TIMEOUT`], so on a
+    /// load-spiked runner a single probe can take seconds. A flat 5 s ceiling is
+    /// not derived from anything the loop is held to, and one extra round trip
+    /// trips it: the 2026-12-24 merge group spent 5.582641262s on the 800 ms
+    /// budget (runner load 49.39/64, `avg_cpus=0.50`, 298 throttled periods)
+    /// and failed `linux / Check`. Bound the walk from the probe timeout the
+    /// loop obeys and leave "ended at its budget" to the lower bound on the
+    /// same measurement.
+    fn hang_ceiling(budget: Duration) -> Duration {
+        budget + 4 * crate::time::SHORT_HTTP_TIMEOUT
+    }
+
+    /// The ceiling has to admit the measured merge-group round trip, or this
+    /// module flakes on the shared runners exactly as it did on 2026-12-24.
+    #[test]
+    fn the_hang_ceiling_admits_the_measured_merge_group_round_trip() {
+        let measured = Duration::from_secs(5) + Duration::from_nanos(582_641_262);
+        assert!(hang_ceiling(Duration::from_millis(800)) > measured);
+    }
+
     fn starting() -> DaemonHealth {
         DaemonHealth::Starting {
             phase: Some("compile_backend".to_string()),
@@ -384,7 +406,10 @@ mod tests {
         );
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(800), "{waited:?}");
-        assert!(waited < 5 * SECOND, "{waited:?}");
+        assert!(
+            waited < hang_ceiling(Duration::from_millis(800)),
+            "{waited:?}"
+        );
     }
 
     /// Endpoint that completes no HTTP exchange: every accepted connection is
@@ -426,6 +451,9 @@ mod tests {
         );
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(300), "{waited:?}");
-        assert!(waited < 5 * SECOND, "{waited:?}");
+        assert!(
+            waited < hang_ceiling(Duration::from_millis(300)),
+            "{waited:?}"
+        );
     }
 }

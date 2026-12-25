@@ -1296,6 +1296,17 @@ pub async fn deploy(
         }
     };
     append_warning_to_stderr(&mut deploy_stderr, deploy_port_warning);
+    if let Some(mut response) = super::recovery_request::flashed_not_operational_response(
+        usb_recovery_request.as_ref(),
+        &request_id,
+        &deploy_message,
+    ) {
+        response.output_file = Some(reported_output_file);
+        response.output_dir = reported_output_dir;
+        response.stdout = deploy_stdout;
+        response.stderr = deploy_stderr;
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(response));
+    }
     // Build the "deploy succeeded (...)" prefix used by every
     // monitor-attached and non-monitor-attached response below. Stable
     // wording — see GitHub issue #76 and the DeployOutcome::describe

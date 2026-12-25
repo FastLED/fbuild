@@ -872,6 +872,14 @@ fn rpipico2_defines_arduino_arch_rp2040_like_upstream() {
     );
 }
 
+/// The Pico 2 carries 4 MB of flash: `PICO_FLASH_SIZE_BYTES` in the Pico SDK's
+/// `src/boards/include/boards/pico2.h` (FastLED/fbuild#2597).
+#[test]
+fn rpipico2_reports_its_four_megabytes_of_flash() {
+    let config = BoardConfig::from_board_id("rpipico2", &HashMap::new()).unwrap();
+    assert_eq!(config.max_flash, Some(4_194_304));
+}
+
 /// FastLED/fbuild#2038: upstream PlatformIO writes some defines as
 /// `-D NAME` (e.g. `pico`, `nanorp2040connect`). The resolver accepts both
 /// forms, but the bundle keeps the joined `-DNAME` form so token-level

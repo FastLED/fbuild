@@ -22,7 +22,7 @@
   "name": "Raspberry Pi Pico 2",
   "platform": "raspberrypi",
   "ram": 524288,
-  "rom": 2097152,
+  "rom": 4194304,
   "upload": {
     "protocol": "picotool",
     "require_upload_port": true
