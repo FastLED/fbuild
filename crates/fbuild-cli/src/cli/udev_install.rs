@@ -108,8 +108,12 @@ pub fn choose_elevation(env: &HostEnv) -> Option<Elevation> {
 }
 
 /// Whether deploy/monitor/debug may raise the prompt on their own.
+///
+/// Only a terminal shows that someone is there to answer. A display does not:
+/// every script, test and IDE task started from a desktop session inherits
+/// `DISPLAY` (FastLED/fbuild#2617). Root is not asked anything.
 pub fn may_prompt_automatically(env: &HostEnv) -> bool {
-    !env.ci && !env.no_elevate && (env.is_root || env.has_display || env.stdin_is_tty)
+    !env.ci && !env.no_elevate && (env.is_root || env.stdin_is_tty)
 }
 
 /// Directory the rules go into on this host.
@@ -228,11 +232,12 @@ fn confirm(env: &HostEnv, text: &str) -> bool {
         };
         if let Some(argv) = dialog {
             let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-            if let Ok(out) = fbuild_core::subprocess::run_command_blocking(
+            // Owned: killing fbuild must close the dialog too. The root prompt
+            // that follows needs no such care: pkexec ends itself when its
+            // parent dies, and sudo must stay on the terminal.
+            if let Ok(out) = fbuild_core::subprocess::run_command_blocking_owned(
                 &argv_ref,
-                None,
-                None,
-                Some(std::time::Duration::from_secs(600)),
+                std::time::Duration::from_secs(600),
             ) {
                 return out.success();
             }
