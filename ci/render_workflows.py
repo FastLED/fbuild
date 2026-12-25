@@ -599,13 +599,13 @@ def render_pr_boards() -> str:
         # A scheduled ci-minimal is the GEN-021 clause 6 cache writer, not a
         # second board sweep: nightly-platforms.yml already builds every
         # board daily (GEN-026 clause 2), so the matrix stays push/PR/dispatch.
-        # No `!cancelled()` here on purpose: the matrix is
-        # `fromJSON(needs.board_plan.outputs.matrix)`, and overriding the
-        # needs-skip rule would run the job with `fromJSON('')` on every
-        # merge_group run (board_plan is skipped there) -- a failure, not a
-        # skip. Without a status function the job still skips when its plan
-        # skips, which is the pre-existing merge-queue behaviour.
-        "    if: github.event_name != 'schedule'\n"
+        # `!cancelled()` because `pool`, above fbuild_bin, is skipped on every
+        # pull request, and a skipped ancestor skips this job too. The two
+        # results are named so that a merge_group run, where board_plan is
+        # skipped, never reaches `fromJSON('')`.
+        "    if: ${{ !cancelled() && github.event_name != 'schedule'"
+        " && needs.board_plan.result == 'success'"
+        " && needs.fbuild_bin.result == 'success' }}\n"
         "    needs: [board_plan, fbuild_bin]\n"
         "    strategy:\n"
         "      fail-fast: false\n"
@@ -1270,7 +1270,12 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
                 )
             )
             + "  boards:\n"
-            + gate
+            # The skipped `pool` above fbuild_bin would skip this job as well.
+            + pool_gate.replace(
+                " }}\n",
+                " && needs.verify.result == 'success'"
+                " && needs.fbuild_bin.result == 'success' }}\n",
+            )
             + "    needs: [verify, fbuild_bin]\n"
             + "    name: ${{ matrix.workflow_name }}\n"
             + "    strategy:\n"
@@ -1371,6 +1376,8 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "          FULL_RESULT: ${{ needs.full.result }}\n"
             "          FULL_COVERAGE: ${{ needs.full.outputs.coverage }}\n"
             "          PR_BOARDS: ${{ needs.pr_boards.result }}\n"
+            "          BOARD_MATRIX: ${{ needs.board_plan.outputs.matrix }}\n"
+            "          EVENT_NAME: ${{ github.event_name }}\n"
             "          DOCS_ONLY: ${{ needs.board_plan.outputs.docs_only }}\n"
             "        run: |\n"
             '          if [ "$FULL_SELECTED" = true ]; then\n'
@@ -1387,8 +1394,18 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             '              skipped) test "$DOCS_ONLY" = true || exit 1 ;;\n'
             "              *) exit 1 ;;\n"
             "            esac\n"
-            "            # Path-selected boards: skipped when the PR touches none.\n"
-            '            case "$PR_BOARDS" in success|skipped) ;; *) exit 1 ;; esac\n'
+            "            # Path-selected boards: skipped is complete only when none were\n"
+            "            # selected (a merge-queue run has no plan). The schedule never\n"
+            "            # builds them.\n"
+            '            case "$PR_BOARDS" in\n'
+            "              success) ;;\n"
+            "              skipped)\n"
+            '                case "$EVENT_NAME:$BOARD_MATRIX" in\n'
+            "                  schedule:*|*:|*:'[]') ;;\n"
+            '                  *) echo "selected boards were not built" >&2; exit 1 ;;\n'
+            "                esac ;;\n"
+            "              *) exit 1 ;;\n"
+            "            esac\n"
             "          fi\n" + render_ci_summary() + render_queue_cache_janitor()
             if minimal
             else ""
@@ -1523,6 +1540,9 @@ def render_nightly(boards: list[dict]) -> str:
         "  dispatch:\n"
         "    name: Dispatch board workflows\n"
         "    needs: [plan, fbuild_bin]\n"
+        # A skipped `pool` above fbuild_bin would skip this job as well.
+        "    if: ${{ !cancelled() && needs.plan.result == 'success'"
+        " && needs.fbuild_bin.result == 'success' }}\n"
         "    runs-on: ubuntu-latest\n"
         "    permissions:\n"
         "      actions: write\n"

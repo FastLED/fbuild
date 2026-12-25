@@ -126,6 +126,7 @@ jobs:
   dispatch:
     name: Dispatch board workflows
     needs: [plan, fbuild_bin]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.fbuild_bin.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

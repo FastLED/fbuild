@@ -97,7 +97,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   boards:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')) && needs.verify.result == 'success' && needs.fbuild_bin.result == 'success' }}
     needs: [verify, fbuild_bin]
     name: ${{ matrix.workflow_name }}
     strategy:

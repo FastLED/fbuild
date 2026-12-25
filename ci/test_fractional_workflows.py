@@ -1637,7 +1637,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         # nightly-platforms.yml is already the daily full board sweep (GEN-026
         # clause 2): the scheduled ci-minimal writes caches, it does not build
         # a second board matrix.
-        self.assertEqual(
+        self.assertIn(
             "github.event_name != 'schedule'", minimal["jobs"]["pr_boards"]["if"]
         )
         # The decision itself stays a push-only shadow: the writer run is what
@@ -1748,6 +1748,26 @@ class FractionalWorkflowTests(unittest.TestCase):
         # the gate must fail closed on an empty DOCS_ONLY.
         self.assertNotIn("DOCS_ONLY != 'false'", coverage["run"])
 
+    def test_board_jobs_survive_a_skipped_pool_selector(self):
+        # `pool` is skipped on every pull request. GitHub then skips each job
+        # below it, also through `fbuild_bin`, unless that job's own `if:` calls
+        # a status function: no PR built its selected boards from 72591c88 on.
+        for name, job_id, sources in (
+            ("ci-minimal.yml", "pr_boards", ("board_plan", "fbuild_bin")),
+            ("ci-full.yml", "boards", ("verify", "fbuild_bin")),
+            ("ci-test.yml", "boards", ("verify", "fbuild_bin")),
+            ("nightly-platforms.yml", "dispatch", ("plan", "fbuild_bin")),
+        ):
+            job = self.load(name)["jobs"][job_id]
+            with self.subTest(workflow=name, job=job_id):
+                self.assertEqual(set(sources), set(job["needs"]))
+                condition = str(job.get("if"))
+                self.assertIn("!cancelled()", condition)
+                # The status function drops the implicit success(), so the
+                # jobs whose outputs this one reads are named instead.
+                for source in sources:
+                    self.assertIn(f"needs.{source}.result == 'success'", condition)
+
     def test_selected_coverage_requires_every_requested_tier(self):
         minimal = self.load("ci-minimal.yml")
         job = minimal["jobs"]["selected-coverage"]
@@ -1765,10 +1785,19 @@ class FractionalWorkflowTests(unittest.TestCase):
             "FULL_RESULT": "skipped",
             "FULL_COVERAGE": "",
             "PR_BOARDS": "skipped",
+            "BOARD_MATRIX": "",
+            "EVENT_NAME": "pull_request",
             "DOCS_ONLY": "",
         }
+        selected = '[{"env_name": "uno"}]'
         cases = [
             ({}, 0),
+            ({"BOARD_MATRIX": "[]"}, 0),
+            ({"BOARD_MATRIX": selected}, 1),
+            ({"BOARD_MATRIX": selected, "PR_BOARDS": "success"}, 0),
+            ({"BOARD_MATRIX": selected, "PR_BOARDS": "failure"}, 1),
+            ({"BOARD_MATRIX": selected, "EVENT_NAME": "schedule"}, 0),
+            ({"BOARD_MATRIX": selected, "EVENT_NAME": "push"}, 1),
             ({"TEST_SELECTED": "true", "TEST_RESULT": "skipped"}, 1),
             (
                 {"TEST_SELECTED": "true", "TEST_RESULT": "success", "LINUX": "skipped"},
