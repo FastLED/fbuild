@@ -518,5 +518,6 @@ fn test_generate_entries_arguments_are_argv_not_shell_text() {
         "{args:?}"
     );
     assert!(args.contains(&r#"-DARDUINO_BOARD="CH32V003F4""#.to_string()));
-    assert!(!args.iter().any(|a| a.contains('\\')), "{args:?}");
+    // Only the escaped quotes go; a Windows output path keeps its backslashes.
+    assert!(!args.iter().any(|a| a.contains(r#"\""#)), "{args:?}");
 }
