@@ -924,6 +924,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
                 flags: overlay_link_flags.clone(),
                 libs: ctx.overlay_link_libs.clone(),
                 bloat_analysis: false,
+                project_dir: params.project_dir.clone(),
             },
             params.symbol_analysis,
             &mut perf,

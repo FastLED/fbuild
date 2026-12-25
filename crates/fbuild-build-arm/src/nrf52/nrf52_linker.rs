@@ -293,6 +293,7 @@ mod tests {
             flags: extra_flags.iter().map(|f| f.to_string()).collect(),
             libs: vec![],
             bloat_analysis: false,
+            ..Default::default()
         };
         test_linker().link_command(&[], &[], Path::new("/tmp/out"), &extra)
     }

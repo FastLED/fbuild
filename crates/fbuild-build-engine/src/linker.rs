@@ -120,6 +120,17 @@ pub struct LinkExtraArgs {
     ///
     /// See FastLED/fbuild#594.
     pub bloat_analysis: bool,
+    /// The project a relative path in `flags` or `libs` belongs to.
+    pub project_dir: PathBuf,
+}
+
+impl LinkExtraArgs {
+    /// Working directory for a linker that resolves the project's own relative
+    /// paths (`-Llib`, `-Tcustom.ld`), as PlatformIO does. `None` when the
+    /// project directory is unknown or relative itself.
+    pub fn project_cwd(&self) -> Option<&Path> {
+        self.project_dir.is_absolute().then_some(&*self.project_dir)
+    }
 }
 
 /// Check whether `elf_path` is newer than every file in `inputs`.

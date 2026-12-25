@@ -454,6 +454,34 @@ async fn link_runs_the_linker_under_the_c_locale() {
     assert_eq!(std::fs::read_to_string(&recorded).unwrap(), "C");
 }
 
+/// The daemon does not run in the project, so a relative path in the project's
+/// link flags only resolves when the linker does (FastLED/fbuild#2638).
+#[tokio::test]
+async fn link_runs_in_the_project_directory() {
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let project = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("custom.ld"), "").unwrap();
+    let fake_gcc = tmp.path().join("fake-gcc");
+    let staging = tmp.path().join("fake-gcc.staging");
+    std::fs::write(&staging, "#!/bin/sh\ntest -f custom.ld\n").unwrap();
+    fbuild_core::platform::fs::set_executable(&staging).unwrap();
+    std::fs::rename(&staging, &fake_gcc).unwrap();
+    let mut linker = test_linker("esp32s3");
+    linker.gcc_path = fake_gcc.into();
+
+    let extra = LinkExtraArgs {
+        flags: vec!["-Tcustom.ld".to_string()],
+        project_dir: project.clone(),
+        ..Default::default()
+    };
+    let linked = linker.link(&[], &[], &project.join("out"), &extra).await;
+    assert!(linked.is_ok(), "{linked:?}");
+}
+
 #[test]
 fn a_full_volume_turns_the_link_failure_into_the_disk_message() {
     let dir = tempfile::tempdir().unwrap();

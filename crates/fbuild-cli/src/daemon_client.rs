@@ -1585,8 +1585,8 @@ async fn warn_if_restart_did_not_take(
     }
 }
 
-/// Spawn a detached daemon; returns the spawned process id.
-async fn spawn_daemon_process() -> fbuild_core::Result<u32> {
+/// The daemon executable and the command that starts it.
+fn daemon_command() -> fbuild_core::Result<(String, std::process::Command)> {
     // FastLED/fbuild#830: prefer a `fbuild-daemon` binary sitting next
     // to the current `fbuild` CLI binary. The previous bare-name spawn
     // delegated entirely to the OS PATH lookup, which on Windows could
@@ -1645,6 +1645,18 @@ async fn spawn_daemon_process() -> fbuild_core::Result<u32> {
             namespace,
         );
     }
+
+    fbuild_paths::prepare_daemon_command(&mut cmd).map_err(|error| {
+        fbuild_core::FbuildError::DaemonError(format!(
+            "failed to prepare the daemon's working directory: {error}"
+        ))
+    })?;
+    Ok((daemon_exe, cmd))
+}
+
+/// Spawn a detached daemon; returns the spawned process id.
+async fn spawn_daemon_process() -> fbuild_core::Result<u32> {
+    let (daemon_exe, mut cmd) = daemon_command()?;
 
     // Redirect stderr to log file so daemon logs are persisted
     let log_file = fbuild_paths::open_daemon_log().map_err(|e| {
