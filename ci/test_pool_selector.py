@@ -23,10 +23,14 @@ unrouted Linux job fails this test instead of silently costing pool capacity.
 from __future__ import annotations
 
 import json
+import re
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 
 import yaml
+
+from ci.render_workflows import execution_boards, load_sot
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
@@ -231,6 +235,50 @@ def needs_of(job: dict) -> list[str]:
     return [str(n) for n in needs]
 
 
+# ci-minimal calls these only for a labelled pull request, in place of its own
+# lanes. Both are checked as workflows in their own right.
+EXCLUSIVE_TIERS = frozenset({("ci-minimal.yml", "test"), ("ci-minimal.yml", "full")})
+INPUT = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}")
+LEADING_INPUT = re.compile(r"\s*(?:\$\{\{\s*)?inputs\.([\w-]+)\s*(?:&&|\}\}|$)")
+
+
+def lease_keys(name: str, bound: dict | None = None) -> Iterator[tuple[str, str]]:
+    """Every (job path, lease key) one run of ``name`` can ask for.
+
+    Follows reusable-workflow calls and substitutes the caller's inputs. A key
+    that differs per matrix leg keeps its ``matrix.`` expression; one that does
+    not is yielded once per leg, so the duplicate shows.
+    """
+    workflow = load(name)
+    triggers = workflow.get(True) or {}
+    call = triggers.get("workflow_call") if isinstance(triggers, dict) else None
+    declared = (call or {}).get("inputs") or {}
+    inputs = {key: spec.get("default") for key, spec in declared.items()}
+    inputs.update(bound or {})
+    for job_id, job in workflow["jobs"].items():
+        gate = LEADING_INPUT.match(str(job.get("if", "")))
+        if (name, job_id) in EXCLUSIVE_TIERS or (gate and inputs[gate[1]] is False):
+            continue
+
+        def resolve(value: object, inputs: dict = inputs) -> object:
+            if not isinstance(value, str):
+                return value
+            return INPUT.sub(lambda m: str(inputs.get(m[1], "")), value)
+
+        found: list[tuple[str, str]] = []
+        uses = str(job.get("uses", ""))
+        if uses.startswith("./.github/workflows/"):
+            passed = {key: resolve(v) for key, v in (job.get("with") or {}).items()}
+            found = list(lease_keys(uses.rsplit("/", 1)[1], passed))
+        for step in job.get("steps") or []:
+            if "/actions/pool-select@" in str(step.get("uses", "")):
+                found.append(("select", str(resolve(step["with"]["lease-job"]))))
+        for path, key in found:
+            legs = 2 if "matrix" in (job.get("strategy") or {}) else 1
+            for _ in range(1 if "matrix." in key else legs):
+                yield f"{job_id}/{path}", key
+
+
 class RoutedJobTests(unittest.TestCase):
     def test_routed_jobs_consume_the_selector_with_a_hosted_fallback(self) -> None:
         for name, jobs in ROUTED.items():
@@ -297,6 +345,25 @@ class RoutedJobTests(unittest.TestCase):
                     )
                     lease_jobs.append(step["with"]["lease-job"])
             self.assertEqual(len(lease_jobs), len(set(lease_jobs)))
+
+    def test_no_run_asks_for_the_same_lease_twice(self) -> None:
+        # The ledger answers a repeated (run, attempt, lease-job) with the lease
+        # it already granted. template_build.yml used one fixed key, so every
+        # board of a run waited in turn on one lease: Teensy 4.1
+        # waited 57 minutes in run 51698291907 (FastLED/fbuild#2214).
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            owners: dict[str, list[str]] = {}
+            for job, key in lease_keys(path.name):
+                owners.setdefault(key, []).append(job)
+            shared = {key: jobs for key, jobs in owners.items() if len(jobs) > 1}
+            with self.subTest(workflow=path.name):
+                self.assertEqual({}, shared)
+
+    def test_board_env_names_identify_one_build(self) -> None:
+        # The board lease key is `env-name`, so two different builds must never
+        # share one. Alias workflows of one build are merged before the matrix.
+        names = [b["env_name"] for b in execution_boards(load_sot()["boards"])]
+        self.assertEqual(sorted(set(names)), sorted(names))
 
     def test_matrix_jobs_reserve_one_runner_per_leg(self) -> None:
         # A lease names one runner. Sharing it between legs would serialize them

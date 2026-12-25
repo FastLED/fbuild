@@ -80,28 +80,17 @@ Dell pool through a Signal lease (fleet rule RUN-007, forge-ci/ci.yml#633).
 Each heavy job `needs:` its own selector job that runs
 `forge-ci/ci.yml/actions/pool-select` with `source: lease`,
 `lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}`, a distinct `lease-job` and
-a hosted `fallback:`; the selector has `id-token: write` and
-`timeout-minutes: 2`. Never give a heavy job a bare `[self-hosted, forge-pool]`
-/ `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
+`fallback: ${{ vars.FORGE_POOL_LABELS }}`; the selector has `id-token: write`
+and `timeout-minutes: 2`. A `lease-job` must be unique within a run: the ledger
+answers a repeated key with the same lease, so matrix legs and repeated calls
+would wait for each other. A declined lease falls back to the Dell pool, not to
+a hosted runner (#2276); a job runs hosted only when its selector is skipped
+(forks, or no pool configured) or fails. Never give a heavy job a bare
+`[self-hosted, forge-pool]` / `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
 path (no lease, `internal` trust, read-only tenant caches, no repo-cache
 snapshot). A reusable workflow's caller must grant `id-token: write`. Cook and
-dependency caches are on when `runner.environment == 'self-hosted'`; the hosted
-fallback keeps the conservative settings. `ci/test_pool_selector.py` guards this.
-
-## CI runs forge-ci first (RUN-007)
-
-Heavy CI jobs (build, test, clippy, dylint, compiling lint) run on the forge-ci
-Dell pool through a Signal lease (fleet rule RUN-007, forge-ci/ci.yml#633).
-Each heavy job `needs:` its own selector job that runs
-`forge-ci/ci.yml/actions/pool-select` with `source: lease`,
-`lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}`, a distinct `lease-job` and
-a hosted `fallback:`; the selector has `id-token: write` and
-`timeout-minutes: 2`. Never give a heavy job a bare `[self-hosted, forge-pool]`
-/ `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
-path (no lease, `internal` trust, read-only tenant caches, no repo-cache
-snapshot). A reusable workflow's caller must grant `id-token: write`. Cook and
-dependency caches are on when `runner.environment == 'self-hosted'`; the hosted
-fallback keeps the conservative settings. `ci/test_pool_selector.py` guards this.
+dependency caches are on when `runner.environment == 'self-hosted'`; hosted runs
+keep the conservative settings. `ci/test_pool_selector.py` guards this.
 
 ## Commands
 
