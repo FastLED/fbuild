@@ -99,7 +99,7 @@ class CargoProfileDriftTest(unittest.TestCase):
         cargo["profile"]["ci-release"]["lto"] = True
         self.assert_named(gate.cargo_toml_problems(cargo), "[profile.ci-release] lto")
         cargo = cargo_table()
-        cargo["profile"]["ci-release"]["opt-level"] = 3
+        cargo["profile"]["ci-release"]["opt-level"] = 1
         self.assert_named(
             gate.cargo_toml_problems(cargo), "[profile.ci-release] opt-level"
         )
