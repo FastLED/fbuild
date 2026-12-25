@@ -45,6 +45,7 @@ pub mod preemption;
 pub mod rpc_validate;
 pub mod session;
 pub mod sysfs_usb;
+pub mod usb_reacquire;
 pub mod usb_recovery;
 
 pub use manager::{

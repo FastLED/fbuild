@@ -9,6 +9,7 @@
 //! single allowlisted PnP operation.
 
 use crate::device_manager::DeviceState;
+use crate::models::OperationResponse;
 use fbuild_core::usb::{
     UNCLASSED_DEVICE_CLASS, UsbRecoveryRequest, is_windows_descriptor_failure_identity,
     normalize_physical_location,
@@ -175,6 +176,40 @@ pub(super) fn compose_rp2040_recovery_request(
     None
 }
 
+/// Exit code of a deploy whose firmware was flashed but whose target is not
+/// operational, distinct from `1` (nothing was flashed) (FastLED/fbuild#1331).
+const FLASHED_NOT_OPERATIONAL_EXIT_CODE: i32 = 3;
+
+/// Turn a confirmed flash into a typed non-success when its target is proven
+/// to have failed USB enumeration (FastLED/fbuild#1331).
+///
+/// The proof is a live code-43 node uniquely correlated with the board's own
+/// physical port. A merely quiet or phantom runtime CDC stays a success:
+/// first-plug driver installation outlasts the wait, and firmware without USB
+/// serial never returns a port (FastLED/fbuild#1082).
+///
+/// `usb_recovery.flash_completed` stays `true`, so clients can tell this from
+/// a failed transfer and must not reflash because of it.
+pub(super) fn flashed_not_operational_response(
+    request: Option<&UsbRecoveryRequest>,
+    request_id: &str,
+    detail: &str,
+) -> Option<OperationResponse> {
+    let request = request
+        .filter(|request| request.flash_completed && request.descriptor_failure_at_location)?;
+    let mut response = OperationResponse::fail(
+        request_id.to_string(),
+        format!(
+            "firmware flashed, but the device is not operational: it failed USB enumeration at its own port ({}, problem code {}); FBUILD_DEPLOY_PORT=; {detail}",
+            request.instance_id,
+            request.problem_code.unwrap_or_default(),
+        ),
+    );
+    response.exit_code = FLASHED_NOT_OPERATIONAL_EXIT_CODE;
+    response.usb_recovery = Some(request.clone());
+    Some(response)
+}
+
 fn exactly_one<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
     let first = values.next()?;
     values.next().is_none().then_some(first)
@@ -297,6 +332,55 @@ mod tests {
             request.expected_location_path.as_deref(),
             Some(RP_PHYSICAL_LOCATION)
         );
+    }
+
+    /// The #1331 state: flash accepted, no runtime CDC, the prior node is a
+    /// phantom and a code-43 node sits at the same physical port.
+    #[test]
+    fn flashed_target_with_a_correlated_code43_is_not_a_success() {
+        let request = compose_rp2040_recovery_request(
+            &[phantom_cdc_device()],
+            &[unidentified_code43(RP_PHYSICAL_LOCATION)],
+            "deploy-1331",
+            true,
+            |_, _| false,
+            |vid, pid| (vid, pid) == (0x2e8a, 0x000a),
+        );
+
+        let response =
+            flashed_not_operational_response(request.as_ref(), "deploy-1331", "no runtime CDC")
+                .expect("a proven enumeration failure must not report success");
+
+        assert!(!response.success);
+        assert_eq!(response.exit_code, 3);
+        assert!(response.message.contains("firmware flashed"));
+        assert!(response.message.contains("no runtime CDC"));
+        assert!(
+            response.usb_recovery.is_some_and(|r| r.flash_completed),
+            "the completed transfer stays visible to clients"
+        );
+    }
+
+    #[test]
+    fn quiet_or_unflashed_targets_keep_their_existing_outcome() {
+        let compose = |problems: &[UsbProblemDevice], flash_completed| {
+            compose_rp2040_recovery_request(
+                &[phantom_cdc_device()],
+                problems,
+                "deploy-1331",
+                flash_completed,
+                |_, _| false,
+                |vid, pid| (vid, pid) == (0x2e8a, 0x000a),
+            )
+        };
+        let phantom_only = compose(&[], true);
+        assert!(phantom_only.is_some());
+        let transfer_failed = compose(&[unidentified_code43(RP_PHYSICAL_LOCATION)], false);
+        assert!(transfer_failed.is_some());
+
+        for request in [None, phantom_only.as_ref(), transfer_failed.as_ref()] {
+            assert!(flashed_not_operational_response(request, "deploy-1331", "").is_none());
+        }
     }
 
     #[test]

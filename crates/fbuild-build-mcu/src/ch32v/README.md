@@ -5,9 +5,13 @@ Build orchestrator for WCH CH32V RISC-V MCUs. Uses xPack riscv-none-elf-gcc tool
 The V303/V307 board definitions use the vendor hard-float profile
 (`rv32imafcxw`/`ilp32f`, normalized to `rv32imafc_zicsr`). This intentionally
 differs from Community-PIO-CH32V's soft-float defaults. The vendor builder also
-uses `-msave-restore -msmall-data-limit=8 -fno-use-cxa-atexit`; fbuild keeps
-`-msmall-data-limit=0` and omits those flags, so reference-build flash-size
-comparisons should record that code-generation difference.
+uses `-msave-restore -msmall-data-limit=8`; fbuild keeps
+`-msmall-data-limit=0` and omits `-msave-restore`, so reference-build
+flash-size comparisons should record that code-generation difference.
+
+`-fno-use-cxa-atexit` is required, as in the OpenWCH core's `platform.txt`:
+`-nostartfiles` drops the `crtbegin.o` that defines `__dso_handle`, so without
+the flag any static object with a destructor fails to link (FastLED/fbuild#2603).
 
 Some board packages reuse the nearest upstream pin-map variant because the
 pinned OpenWCH core does not ship a dedicated map: V208 uses the V203 map,

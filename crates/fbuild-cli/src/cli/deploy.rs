@@ -397,69 +397,31 @@ async fn maybe_recover_and_retry(
             }
             // Flash already confirmed: never reflash for recovery. Rescan for
             // the freshly enumerated, health-eligible, openable endpoint.
-            match reacquire_recovered_port(&request).await {
+            match fbuild_serial::usb_reacquire::reacquire_recovered_port(&request).await {
                 Some(port) => {
                     output::result(format!(
                         "recovered runtime CDC endpoint {port} after PnP recovery"
                     ));
+                    Ok(operational_after_recovery(resp))
                 }
                 None => {
                     output::diagnostic(
                         "no healthy runtime CDC endpoint appeared after recovery; physical BOOTSEL replug remains the fallback",
                     );
+                    Ok(resp)
                 }
             }
-            Ok(resp)
         }
     }
 }
 
-/// Bounded post-recovery rescan (FastLED/fbuild#1152): fresh enumerations
-/// only, health-eligible records only, and a bounded open probe before any
-/// name is reported. Stale COM names and prior scan facts are never reused.
-async fn reacquire_recovered_port(
-    request: &fbuild_core::usb::UsbRecoveryRequest,
-) -> Option<String> {
-    const REACQUIRE_WINDOW: Duration = Duration::from_secs(10);
-    const REACQUIRE_POLL: Duration = Duration::from_millis(500);
-    let expected_serial = request.expected_serial.clone();
-    let expected_vid = request.expected_vid;
-    let expected_pid = request.expected_pid;
-    let started = Instant::now();
-    while started.elapsed() < REACQUIRE_WINDOW {
-        let expected_serial = expected_serial.clone();
-        let found = tokio::task::spawn_blocking(move || {
-            let ports = fbuild_serial::ports::available_ports().ok()?;
-            ports
-                .into_iter()
-                .filter(|port| !port.health.is_known_unhealthy())
-                .find_map(|port| {
-                    let serialport::SerialPortType::UsbPort(usb) = &port.info.port_type else {
-                        return None;
-                    };
-                    let identity_matches = match expected_serial.as_deref() {
-                        Some(serial) => usb.serial_number.as_deref() == Some(serial),
-                        None => (usb.vid, usb.pid) == (expected_vid, expected_pid),
-                    };
-                    if !identity_matches {
-                        return None;
-                    }
-                    serialport::new(&port.info.port_name, 115_200)
-                        .timeout(Duration::from_millis(250))
-                        .open()
-                        .ok()
-                        .map(|_| port.info.port_name)
-                })
-        })
-        .await
-        .ok()
-        .flatten();
-        if found.is_some() {
-            return found;
-        }
-        tokio::time::sleep(REACQUIRE_POLL).await;
-    }
-    None
+/// The daemon reports a flashed target that failed USB enumeration as a
+/// non-success (FastLED/fbuild#1331). Once its runtime endpoint is back, the
+/// already-confirmed flash is a successful deployment.
+fn operational_after_recovery(mut resp: OperationResponse) -> OperationResponse {
+    resp.success = true;
+    resp.exit_code = 0;
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -907,6 +869,19 @@ mod tests {
             stdout: stdout.map(str::to_string),
             stderr: stderr.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn a_recovered_endpoint_makes_the_flashed_deploy_succeed() {
+        let mut flashed = response(
+            "firmware flashed, but the device is not operational",
+            None,
+            None,
+        );
+        flashed.exit_code = 3;
+        let recovered = operational_after_recovery(flashed);
+        assert!(recovered.success);
+        assert_eq!(recovered.exit_code, 0);
     }
 
     #[test]

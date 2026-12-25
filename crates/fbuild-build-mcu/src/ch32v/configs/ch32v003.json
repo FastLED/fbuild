@@ -5,7 +5,7 @@
   "compiler_flags": {
     "common": ["-march=rv32ec_zicsr", "-mabi=ilp32e", "-msmall-data-limit=0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections", "-fno-strict-aliasing", "-fmessage-length=0", "-fsigned-char", "-MMD", "-nostdlib"],
     "c": ["-std=gnu11"],
-    "cxx": ["-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
+    "cxx": ["-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit"]
   },
   "linker_flags": ["-march=rv32ec_zicsr", "-mabi=ilp32e", "-specs=nano.specs", "-specs=nosys.specs", "-Wl,--gc-sections", "-Wl,--print-memory-usage", "-nostartfiles"],
   "linker_libs": ["-lgcc", "-lstdc++_nano", "-lm", "-lc_nano", "-lnosys"],
