@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import tomllib
 import unittest
+
+import tomllib
 
 from ci import check_rust_toolchain_pins
 
