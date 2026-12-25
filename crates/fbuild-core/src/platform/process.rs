@@ -245,6 +245,16 @@ pub fn spawn_tokio_contained(
     spawn_tokio_contained_here(command)
 }
 
+/// Have the host kill the child `command` starts if this process dies first.
+/// For one spawn in a process without containment; a contained process
+/// already does this for every child.
+pub(crate) fn tie_to_owner(command: &mut tokio::process::Command) -> std::io::Result<()> {
+    if CONTAINMENT.get().is_some() {
+        return Ok(());
+    }
+    super::selected::process::configure_tokio_owner_death(command)
+}
+
 /// Tag `command` with the containment originator, as every contained child is.
 pub(crate) fn apply_originator(command: &mut tokio::process::Command) {
     if let Some(value) = CONTAINMENT.get().and_then(|group| group.originator_value()) {

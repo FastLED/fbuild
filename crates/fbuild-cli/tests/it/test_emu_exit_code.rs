@@ -195,6 +195,39 @@ fn make_test_cache() -> tempfile::TempDir {
     }
 }
 
+/// Stand-ins for every program fbuild could ask for root or consent with.
+/// Each records its name and declines, so nothing on the host is changed.
+struct FakePrompts(tempfile::TempDir);
+
+impl FakePrompts {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("opened");
+        for name in ["kdialog", "zenity", "pkexec", "sudo"] {
+            let fake = dir.path().join(name);
+            std::fs::write(
+                &fake,
+                format!("#!/bin/sh\necho {name} >> \"{}\"\nexit 1\n", log.display()),
+            )
+            .expect("write fake prompt");
+            fbuild_core::platform::fs::set_executable(&fake).expect("chmod fake prompt");
+        }
+        Self(dir)
+    }
+
+    fn path_env(&self) -> std::ffi::OsString {
+        let mut dirs = vec![self.0.path().to_path_buf()];
+        dirs.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        std::env::join_paths(dirs).expect("PATH joins")
+    }
+
+    fn opened(&self) -> String {
+        std::fs::read_to_string(self.0.path().join("opened")).unwrap_or_default()
+    }
+}
+
 #[test]
 fn deploy_output_survives_nonzero_exit() {
     let stop = Arc::new(AtomicBool::new(false));
@@ -202,6 +235,7 @@ fn deploy_output_survives_nonzero_exit() {
     let port = spawn_mock_daemon(Arc::clone(&stop), cache.path());
 
     let project = make_test_project();
+    let fake_prompts = FakePrompts::new();
     let bin = std::env::var("CARGO_BIN_EXE_fbuild").expect("fbuild binary path");
 
     // allow-direct-spawn: integration test driver that invokes the compiled fbuild binary.
@@ -213,9 +247,13 @@ fn deploy_output_survives_nonzero_exit() {
         "uno",
         "--skip-build",
     ])
-    // Never raise the USB-rules dialog: on a desktop with a board attached and
-    // no udev rules, deploy would wait for someone to click it.
-    .env("FBUILD_NO_ELEVATE", "1")
+    // A desktop session without a terminal: deploy must not raise the
+    // USB-rules dialog, even with a board attached that needs the rules
+    // (FastLED/fbuild#2617). The fakes keep a regression off the real prompts.
+    .env_remove("CI")
+    .env_remove("FBUILD_NO_ELEVATE")
+    .env("DISPLAY", ":0")
+    .env("PATH", fake_prompts.path_env())
     .env("FBUILD_DAEMON_PORT", port.to_string())
     .env("FBUILD_DEV_MODE", "0")
     .env("FBUILD_CACHE_DIR", cache.path())
@@ -227,6 +265,11 @@ fn deploy_output_survives_nonzero_exit() {
     let output = run_cli_with_timeout(cmd, Duration::from_secs(30)).expect("CLI wedged");
 
     stop.store(true, Ordering::Relaxed);
+    assert_eq!(
+        fake_prompts.opened(),
+        "",
+        "deploy prompted without a terminal"
+    );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

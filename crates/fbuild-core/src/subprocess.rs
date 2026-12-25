@@ -43,6 +43,10 @@ pub use report::{
     CommandReport, STREAM_CAPTURE_LIMIT, run_command_reporting, run_command_reporting_with_limit,
 };
 
+#[path = "subprocess_owned.rs"]
+mod owned;
+pub use owned::run_command_blocking_owned;
+
 /// Default cap applied to every `run_command*` call that passes
 /// `timeout: None`. Picked at 15 minutes so even the slowest real
 /// production invocation (a cold ESP32 toolchain link + lto) finishes
