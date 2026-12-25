@@ -107,8 +107,38 @@ async fn timeout_stops_the_child_and_keeps_what_it_printed() {
     assert!(report.stderr.contains("partial error"), "{report:?}");
     assert!(
         elapsed < Duration::from_secs(20),
-        "timeout was not bounded: {elapsed:?}"
+        "timeout was not bounded: {elapsed:?}, spawn took {:?}",
+        report.spawn_elapsed
     );
+}
+
+/// The deadline covers the spawn too: one stuck in the host must not hold the
+/// caller past its budget (FastLED/fbuild#2609). The spawn here ends only when
+/// the test lets it, so no wall-clock margin is involved.
+#[tokio::test]
+async fn a_stuck_spawn_times_out_instead_of_holding_the_caller() {
+    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let released = std::sync::Arc::clone(&release);
+    let report = report_child(
+        move || {
+            let give_up = std::time::Instant::now() + Duration::from_secs(10);
+            while !released.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < give_up
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::io::Error::other("the spawn was waited for"))
+        },
+        &["stuck"],
+        Duration::from_millis(50),
+        STREAM_CAPTURE_LIMIT,
+    )
+    .await
+    .expect("a stuck spawn is a timeout, not a spawn error");
+    release.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(report.timed_out, "{report:?}");
+    assert_eq!(report.exit_code, None);
+    assert_eq!(report.spawn_elapsed, None);
 }
 
 /// Each stream is bounded to its tail, and the report still states how much
