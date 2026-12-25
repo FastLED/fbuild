@@ -386,7 +386,7 @@ QUICK_RUNS_ON = (
 # same pool: one selector job, one lease per consuming job (a lease names
 # exactly one runner).
 POOL_SELECTOR_SHA = (
-    "forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0"
+    "forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8"
 )
 POOL_SELECTOR_JOB = "pool"
 
@@ -438,6 +438,7 @@ def render_pool_selector_job(lease_job: str) -> str:
         f"        uses: {POOL_SELECTOR_SHA}\n"
         "        with:\n"
         "          labels: ${{ vars.FORGE_POOL_LABELS }}\n"
+        "          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}\n"
         "          source: lease\n"
         "          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}\n"
         f"          lease-job: {lease_job}\n"

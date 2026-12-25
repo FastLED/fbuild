@@ -14,7 +14,7 @@
 # (shadow mode), and declaring both is a GATE-001 violation.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "forge-ci/ci.yml@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7"   # the pin ci-minimal.yml's verify job checks out
+linter  = "forge-ci/ci.yml@5cc9e0a2ccbb526c5b3683e496551fcb5910e84f"   # the pin ci-minimal.yml's verify job checks out
 
 # -- Platforms -----------------------------------------------------------------
 # Exactly Cargo.toml's [workspace.metadata.soldr].targets (CT-006). The

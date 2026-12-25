@@ -36,7 +36,7 @@ WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
 # The pinned action check-ubuntu.yml already proves; one SHA for the repo.
 SELECTOR_SHA = (
-    "forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0"
+    "forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8"
 )
 
 # workflow -> jobs that must consume the selector.
