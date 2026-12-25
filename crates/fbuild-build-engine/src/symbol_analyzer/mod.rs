@@ -16,7 +16,7 @@ use fbuild_core::subprocess::run_command_with_stdin;
 use fbuild_core::symbol_analysis::{
     FineGrainedSymbolMap, LoadedRegion, SymbolReference, build_fine_grained_map_with_synth,
     collect_map_derived_owners, parse_cref_table, parse_linker_map, parse_linker_script_symbols,
-    parse_nm_output, strip_linker_markers, strip_unsized_symbols,
+    parse_nm_output, retain_allocated_ranges, strip_linker_markers, strip_unsized_symbols,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -387,6 +387,27 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         }
     } else {
         (Vec::new(), BTreeMap::<String, Vec<SymbolReference>>::new())
+    };
+
+    // #2613: the map also lists debug and metadata sections, at offsets from
+    // 0 that overlap real code when flash starts at 0.
+    let ranges = match crate::elf_size::read_elf_section_sizes(cfg.elf_path) {
+        Ok(sections) => {
+            let allocated = sections
+                .into_iter()
+                .filter(|section| section.alloc)
+                .map(|section| section.name)
+                .collect();
+            retain_allocated_ranges(ranges, &allocated)
+        }
+        Err(e) => {
+            tracing::warn!(
+                "section probe failed for {} ({e}); archive attribution may name \
+                 the wrong object",
+                cfg.elf_path.display()
+            );
+            ranges
+        }
     };
 
     // Pre-walk the ranges to collect mangled owners for map-derived

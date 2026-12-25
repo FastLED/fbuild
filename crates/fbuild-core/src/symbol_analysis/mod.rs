@@ -19,6 +19,7 @@
 //! no fs I/O for tool invocation) so it can be unit-tested without a
 //! cross toolchain. Subprocess drivers live in `fbuild_build`.
 
+mod allocated;
 pub mod callgraph;
 pub mod cref;
 pub mod graph;
@@ -30,6 +31,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use allocated::retain_allocated_ranges;
 pub use cref::{SymbolReference, parse_cref_table};
 pub use graph::{
     BackrefGraph, GraphConfig, GraphDepth, GraphEdge, GraphNode, NodeKind, TuIndex,
@@ -410,11 +412,15 @@ pub fn extract_archive_and_object(src: &str) -> (Option<String>, String) {
 ///
 /// This parser walks every output section whose header looks like
 /// `.<name>  0x<addr>  0x<size>` at column 0 and harvests the input section
-/// rows nested under it.
+/// rows nested under it. A long name has its address on the next line.
+///
+/// Sections that never load (`.debug_*`, `.comment`) are included; see
+/// [`retain_allocated_ranges`].
 pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
     let mut out = Vec::new();
     let mut in_link_view = false;
     let mut current_output: Option<String> = None;
+    let mut pending_output: Option<String> = None;
     let mut pending_input_section: Option<String> = None;
 
     for raw in map_text.lines() {
@@ -424,6 +430,8 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
             }
             continue;
         }
+
+        let wrapped_output = pending_output.take();
 
         // Output section header: starts at column 0 with a dot, has addr+size.
         if raw.starts_with('.') {
@@ -436,6 +444,8 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
                     pending_input_section = None;
                     continue;
                 }
+            } else if sect.len() > 1 {
+                pending_output = Some(sect.to_string());
             }
             // Some lines starting with '.' are linker keywords ('.' at col 0
             // with no addr+size). Ignore.
@@ -447,6 +457,11 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
         //   B:  " .input.section"  (name on its own line)
         //       "                0x<addr> 0x<size> <source>"
         let stripped = raw.trim_start();
+        if wrapped_output.is_some() && stripped.starts_with("0x") {
+            current_output = wrapped_output;
+            pending_input_section = None;
+            continue;
+        }
         if !stripped.starts_with('.') && !stripped.starts_with("0x") {
             // Filler — symbol pinning, fill bytes, etc. Skip.
             pending_input_section = None;
