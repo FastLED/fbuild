@@ -367,6 +367,7 @@ mod tests {
             flags: Vec::new(),
             libs: Vec::new(),
             bloat_analysis: true,
+            ..Default::default()
         };
         let args_on = linker.build_link_args(&[], &[], &elf, &map, &with_bloat);
         assert!(

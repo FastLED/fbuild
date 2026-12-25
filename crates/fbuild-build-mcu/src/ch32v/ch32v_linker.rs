@@ -168,7 +168,7 @@ impl Linker for Ch32vLinker {
         // FastLED/fbuild#809: bound the link step at 3 min.
         let result = run_command(
             &args_ref,
-            None,
+            extra.project_cwd(),
             None,
             Some(std::time::Duration::from_secs(180)),
         )

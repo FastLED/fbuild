@@ -332,7 +332,7 @@ impl Linker for Esp8266Linker {
         // FastLED/fbuild#809: bound the link step at 3 min.
         let result = run_command(
             &args_ref,
-            None,
+            extra.project_cwd(),
             None,
             Some(std::time::Duration::from_secs(180)),
         )

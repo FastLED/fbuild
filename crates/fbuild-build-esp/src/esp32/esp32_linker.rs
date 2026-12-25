@@ -683,10 +683,10 @@ impl Linker for Esp32Linker {
             )
             .await?;
             let rsp_args = [link_args[0].as_str(), &format!("@{}", rsp_path.display())];
-            run_command(&rsp_args, None, Some(LINK_ENV), link_timeout).await?
+            run_command(&rsp_args, extra.project_cwd(), Some(LINK_ENV), link_timeout).await?
         } else {
             let args_ref: Vec<&str> = link_args.iter().map(|s| s.as_str()).collect();
-            run_command(&args_ref, None, Some(LINK_ENV), link_timeout).await?
+            run_command(&args_ref, extra.project_cwd(), Some(LINK_ENV), link_timeout).await?
         };
 
         if !result.success() {
