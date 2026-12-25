@@ -2,7 +2,6 @@
 //! chip / reset-string parsing, local MD5, USB port discovery, and the
 //! per-region stdout renderer.
 
-use std::path::Path;
 use std::str::FromStr;
 
 use espflash::connection::{ResetAfterOperation, ResetBeforeOperation};
@@ -10,7 +9,6 @@ use espflash::target::Chip;
 use md5::{Digest, Md5};
 use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
 
-use fbuild_core::path::normalize;
 use fbuild_core::{FbuildError, Result};
 
 use crate::esp32::{FlashRegion, RegionVerifyResult};
@@ -94,14 +92,8 @@ pub(super) fn discover_usb_port_info(port: &str) -> UsbPortInfo {
 /// for a UART bridge, which can drop the port off the bus just before the
 /// esptool fallback opens it (FastLED/fbuild#2642).
 pub(super) fn find_usb_port_info(ports: Vec<SerialPortInfo>, port: &str) -> Option<UsbPortInfo> {
-    // udev aliases are one relative link, e.g. `../../ttyACM0`.
-    let device = std::fs::read_link(port).ok().map(|target| {
-        let dir = Path::new(port).parent().unwrap_or(Path::new(""));
-        normalize(&dir.join(target))
-    });
     ports.into_iter().find_map(|candidate| {
-        let named = candidate.port_name == port
-            || device.as_deref() == Some(Path::new(&candidate.port_name));
+        let named = fbuild_serial::ports::port_name_matches(&candidate.port_name, port);
         match candidate.port_type {
             SerialPortType::UsbPort(info) if named => Some(info),
             _ => None,
