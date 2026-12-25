@@ -681,6 +681,7 @@ pub(super) const FAST_RETRY_TIMING: RetryTiming = RetryTiming {
     max_bytes: None,
     transfer_limit: Some(Duration::from_secs(300)),
     min_window_bytes: 0,
+    report_interval: Duration::from_secs(15),
 };
 
 #[tokio::test]

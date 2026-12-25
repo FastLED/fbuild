@@ -1379,6 +1379,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "walkdir",
  "xz2",
  "zip",

@@ -214,6 +214,7 @@ mod tests {
             "fbuild_library::library::library_compiler"
         ));
         assert!(counts_as_progress("fbuild_deploy::esp32::deployer"));
+        assert!(counts_as_progress("fbuild_packages_fetch::downloader"));
         assert!(counts_as_progress(
             "zccache::daemon_core::daemon::server::handle_compile::pipeline::compile_exec"
         ));

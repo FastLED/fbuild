@@ -766,6 +766,7 @@ async fn stream_response_to_file(
             on_progress,
             &mut last_report,
             &mut last_pct,
+            timing.report_interval,
         );
     }
 }
@@ -777,16 +778,22 @@ fn maybe_report_progress(
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
     last_report: &mut Instant,
     last_pct: &mut u32,
+    report_interval: Duration,
 ) {
     let current_pct = total_bytes
         .filter(|&total| total > 0)
         .map_or(0, |total| (downloaded as f64 / total as f64 * 100.0) as u32);
-    if last_report.elapsed().as_secs() >= 15 || current_pct >= *last_pct + 10 {
-        on_progress(&DownloadProgress {
+    if last_report.elapsed() >= report_interval || current_pct >= *last_pct + 10 {
+        let progress = DownloadProgress {
             downloaded,
             total_bytes,
             filename: filename.to_string(),
-        });
+        };
+        // The CLI's stall watchdog sees daemon log events only, not install
+        // statuses. This runs after new bytes were written, never on a timer,
+        // so a transfer that stands still stays silent (FastLED/fbuild#2646).
+        tracing::info!("{} ({} bytes)", progress.format_message(), downloaded);
+        on_progress(&progress);
         *last_report = Instant::now();
         *last_pct = current_pct;
     }
