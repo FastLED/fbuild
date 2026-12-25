@@ -10,8 +10,8 @@
 //! per-platform crates compile in parallel on top of it. The `fbuild-build`
 //! facade re-exports everything here at its original paths.
 
-// Proving the embedded zccache compile future `Send` nests deeper than the
-// default 128; rustc will make that a hard error (rust-lang/rust#159228).
+// Proving zccache's compile future `Send` nests deeper than the default 128.
+// `zccache_embedded` erases its type, so only this crate needs the limit.
 #![recursion_limit = "256"]
 
 pub mod arduino_props;
