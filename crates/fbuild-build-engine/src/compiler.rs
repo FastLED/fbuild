@@ -17,7 +17,7 @@ use std::time::SystemTime;
 // module's own write side — are unchanged.
 pub use crate::rebuild_signature::{
     build_rebuild_signature, build_rebuild_signature_for_project,
-    build_rebuild_signature_for_workspace,
+    build_rebuild_signature_for_workspace, require_compiler_versions,
 };
 
 // ── Shared config types (used by all platform MCU configs) ──────────────
