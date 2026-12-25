@@ -154,9 +154,7 @@ class SharedConstants(unittest.TestCase):
         )
 
     def test_bundle_version_matches_the_runtime_consumer(self) -> None:
-        self.assertEqual(
-            bq.BUNDLE_VERSION, _rust_const(RUNTIME_RS, "RUNTIME_VERSION")
-        )
+        self.assertEqual(bq.BUNDLE_VERSION, _rust_const(RUNTIME_RS, "RUNTIME_VERSION"))
         self.assertIn(bq.BUNDLE_VERSION, bq.out_name("x86_64"))
 
     def test_archive_version_is_the_tag_with_underscores(self) -> None:
