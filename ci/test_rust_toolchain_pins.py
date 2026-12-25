@@ -39,6 +39,14 @@ class RustToolchainPinTests(unittest.TestCase):
             manifest["workspace"]["metadata"]["soldr"].get("allow_features"), []
         )
 
+    def test_lint_library_is_its_own_workspace(self) -> None:
+        # soldr applies `allow_features` to every crate whose nearest
+        # `[workspace]` declares it; Dylint libraries need `rustc_private`.
+        root = check_rust_toolchain_pins.ROOT
+        for path in sorted(root.glob("dylints/*/Cargo.toml")):
+            manifest = tomllib.loads(path.read_text(encoding="utf-8"))
+            self.assertIn("workspace", manifest, str(path))
+
     def test_msrv_field_must_match_the_msrv_not_the_toolchain(self) -> None:
         failures = check_rust_toolchain_pins.validate_discovered_pins(
             "crates/example/Cargo.toml", 'rust-version = "1.99.0"\n'
