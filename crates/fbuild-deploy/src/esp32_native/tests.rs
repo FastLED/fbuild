@@ -330,7 +330,6 @@ fn region_name_is_stable() {
 /// `/dev/serial/by-id/...` is a symlink to the device node the OS lists. Its USB
 /// identity picks espflash's reset sequence (FastLED/fbuild#2642).
 #[test]
-#[cfg(unix)]
 fn a_port_alias_has_the_usb_identity_of_its_device() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -353,7 +352,10 @@ fn a_port_alias_has_the_usb_identity_of_its_device() {
     };
     let ports = vec![usb_port("ttyACM0", 0x1001), usb_port("ttyACM1", 0x4001)];
     let alias = by_id.join("usb-Espressif_USB_JTAG-if00");
-    std::os::unix::fs::symlink("../../ttyACM0", &alias).unwrap();
+    if fbuild_core::platform::host::is_windows() {
+        return; // no such aliases, and creating a symlink needs extra rights
+    }
+    fbuild_core::platform::fs::symlink_file(std::path::Path::new("../../ttyACM0"), &alias).unwrap();
 
     let pid = |port: &std::path::Path| {
         find_usb_port_info(ports.clone(), &port.to_string_lossy()).map(|info| info.pid)
