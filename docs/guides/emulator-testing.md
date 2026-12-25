@@ -105,5 +105,8 @@ managed install.
    and hash after patching. RISC-V variants do not require this patch.
 3. QEMU is slower than real hardware. Use it for functional validation, not
    timing-sensitive behavior.
-4. Peripheral coverage is incomplete. Real hardware is still required for
+4. On the ESP32-S3, the PIE instructions `ee.vadds.*` and `ee.vsubs.*` clamp
+   negative results to -127, -32767 or -2147483647 instead of the type's minimum
+   ([espressif/qemu#161](https://github.com/espressif/qemu/issues/161)).
+5. Peripheral coverage is incomplete. Real hardware is still required for
    production validation.
