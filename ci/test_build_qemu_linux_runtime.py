@@ -148,15 +148,16 @@ class PayloadRendering(unittest.TestCase):
 class SharedConstants(unittest.TestCase):
     """Constants duplicated with Rust must be equal, not "kept in sync"."""
 
-    def test_bundle_tag_matches_the_qemu_release(self) -> None:
+    def test_script_tag_matches_the_qemu_release(self) -> None:
         self.assertEqual(
             bq.QEMU_RELEASE_TAG, _rust_const(ESP_QEMU_RS, "QEMU_RELEASE_TAG")
         )
 
-    def test_bundle_tag_matches_the_runtime_consumer(self) -> None:
+    def test_bundle_version_matches_the_runtime_consumer(self) -> None:
         self.assertEqual(
-            bq.QEMU_RELEASE_TAG, _rust_const(RUNTIME_RS, "RUNTIME_VERSION")
+            bq.BUNDLE_VERSION, _rust_const(RUNTIME_RS, "RUNTIME_VERSION")
         )
+        self.assertIn(bq.BUNDLE_VERSION, bq.out_name("x86_64"))
 
     def test_archive_version_is_the_tag_with_underscores(self) -> None:
         self.assertEqual(bq.QEMU_ARCHIVE_VERSION, bq.QEMU_RELEASE_TAG.replace("-", "_"))
