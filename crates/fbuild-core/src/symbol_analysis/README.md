@@ -21,7 +21,8 @@ Intentionally has no ELF-parsing dep; ELF I/O lives in `fbuild_build::symbol_ana
 - `allocated.rs` — the allocated-section filter.
 - `cref.rs` — `Cross Reference Table` parser.
 - `totals.rs` — `total_flash` / `total_ram` as the union of row address ranges, so aliases and nested symbols are counted once ([#2615](https://github.com/FastLED/fbuild/issues/2615)).
-- `map_rows.rs` — row helpers for `parse_linker_map`.
+- `map_rows.rs` — row helpers for `parse_linker_map`, including the address-0 rule: a row at 0 is a tombstone unless its output section starts at 0 ([#2620](https://github.com/FastLED/fbuild/issues/2620)).
+- `zero_base_tests.rs` — tests for that rule.
 - `graph.rs` — back-reference graph walker + `.dot` renderer.
 - `tests.rs` — unit tests.
 
