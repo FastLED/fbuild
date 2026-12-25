@@ -60,7 +60,7 @@ targets = [
 steps = ["fmt", "clippy", "dylint"]
 
 [workspace.package]
-version = "2.5.60"
+version = "2.5.61"
 edition = "2021"
 rust-version = "1.98.1"
 license = "AGPL-3.0-only"

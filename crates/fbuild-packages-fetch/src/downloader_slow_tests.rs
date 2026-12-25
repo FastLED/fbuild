@@ -188,3 +188,97 @@ fn a_mirror_with_a_fallback_keeps_the_client_limit() {
     assert!(production.transfer_limit > Some(http::DEFAULT_TIMEOUT));
     assert_eq!(production.fast_failover().transfer_limit, None);
 }
+
+/// Collects what the downloader logs. The daemon's liveness counter moves on
+/// these events and on nothing else, so they decide whether the CLI calls a
+/// download hung (FastLED/fbuild#2646).
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logged {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logged = Self::default();
+        let writer = logged.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (logged, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn progress_lines(&self) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains("downloading file:"))
+            .map(String::from)
+            .collect()
+    }
+}
+
+/// A slow download without a known length, like a GitHub source archive, keeps
+/// logging, so the CLI's stall window starts anew while bytes arrive.
+#[tokio::test]
+async fn a_slow_download_logs_its_progress() {
+    let _guard = network_test_guard().await;
+    let (logged, _subscriber) = Logged::capture();
+    let (url, _) = serve(First::Steady {
+        pieces: 10,
+        pause: Duration::from_millis(100),
+    })
+    .await;
+    let timing = RetryTiming {
+        chunk_read_timeout: Duration::from_secs(30),
+        report_interval: Duration::from_millis(150),
+        ..FAST_RETRY_TIMING
+    };
+
+    download(&test_client(), &url, timing).await.unwrap();
+
+    let lines = logged.progress_lines();
+    assert!(lines.len() >= 2, "progress must be logged, got {lines:?}");
+}
+
+/// Time passing is not progress: a connection that stands still logs nothing,
+/// so a real hang still runs into the stall window.
+#[tokio::test]
+async fn a_download_that_stands_still_logs_nothing() {
+    let _guard = network_test_guard().await;
+    let (logged, _subscriber) = Logged::capture();
+    let (url, _) = serve(First::Silent).await;
+    let timing = RetryTiming {
+        chunk_read_timeout: Duration::from_secs(120),
+        report_interval: Duration::ZERO,
+        ..FAST_RETRY_TIMING
+    };
+    let client = test_client();
+    let standstill = async {
+        let half = format!("({HALF} bytes)");
+        while !logged
+            .progress_lines()
+            .iter()
+            .any(|line| line.contains(&half))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let before = logged.progress_lines().len();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(logged.progress_lines().len(), before);
+    };
+
+    tokio::select! {
+        done = download(&client, &url, timing) => panic!("must stand still, got {done:?}"),
+        outcome = tokio::time::timeout(Duration::from_secs(30), standstill) => {
+            outcome.expect("the first half must be logged");
+        }
+    }
+}

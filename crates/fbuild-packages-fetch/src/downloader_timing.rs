@@ -38,6 +38,10 @@ pub(super) const MAX_TRANSFER: Duration = Duration::from_secs(6 * 60 * 60);
 /// Low on purpose, so a slow but working link is never cut off.
 pub(super) const MIN_WINDOW_BYTES: u64 = 64 * 1024;
 
+/// Longest time between two progress reports while bytes arrive. It must stay
+/// well below the CLI's 600 s stall window, which only sees these reports.
+pub(super) const REPORT_INTERVAL: Duration = Duration::from_secs(15);
+
 /// The wall-clock durations the retry loop waits on.
 ///
 /// Extracted so tests can drive the *same* retry logic on millisecond
@@ -69,6 +73,9 @@ pub(super) struct RetryTiming {
     /// the network. Fewer means the connection is trickling: drop it and
     /// resume on a new one.
     pub(super) min_window_bytes: u64,
+    /// Time between two progress reports. A report needs new bytes as well, so
+    /// a transfer that stands still stays silent.
+    pub(super) report_interval: Duration,
 }
 
 impl RetryTiming {
@@ -80,6 +87,7 @@ impl RetryTiming {
         max_bytes: None,
         transfer_limit: Some(MAX_TRANSFER),
         min_window_bytes: MIN_WINDOW_BYTES,
+        report_interval: REPORT_INTERVAL,
     };
 
     /// Fast failover budget for a non-final mirror candidate (Decision 5: 1
