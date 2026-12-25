@@ -141,7 +141,10 @@ jobs:
           labels: ${{ vars.FORGE_POOL_LABELS }}
           source: lease
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          lease-job: board-build
+          # A lease serves one job at a time, and the ledger answers a repeated
+          # key with the lease it already granted. A fixed key therefore made
+          # the boards of a run wait for each other (FastLED/fbuild#2214).
+          lease-job: board-build-${{ inputs.env-name }}
           # Forge-ci first: a declined lease falls back to the Dell pool
           # (legacy JIT, still a Dell), not hosted. Forks and an unset pool
           # skip this step; the job output default keeps them hosted.
