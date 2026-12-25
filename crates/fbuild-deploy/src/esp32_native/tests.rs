@@ -9,8 +9,8 @@ use crate::esp32::{FlashRegion, RegionVerifyResult};
 
 use super::progress::LoggingProgressBridge;
 use super::transport::{
-    find_usb_port_info, local_md5, parse_after_reset, parse_before_reset, parse_chip, region_name,
-    render_native_stdout,
+    find_usb_port_info, listed_usb_port, local_md5, parse_after_reset, parse_before_reset,
+    parse_chip, region_name, render_native_stdout,
 };
 use super::types::NativeWriteRegion;
 use super::verify::collect_standard_regions;
@@ -338,17 +338,7 @@ fn a_port_alias_has_the_usb_identity_of_its_device() {
     let usb_port = |name: &str, pid: u16| {
         let node = root.join(name);
         std::fs::write(&node, "").unwrap();
-        serialport::SerialPortInfo {
-            port_name: node.to_string_lossy().into_owned(),
-            port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
-                vid: 0x303a,
-                pid,
-                serial_number: None,
-                manufacturer: None,
-                product: None,
-                interface: None,
-            }),
-        }
+        listed_usb_port(&node.to_string_lossy(), pid)
     };
     let ports = vec![usb_port("ttyACM0", 0x1001), usb_port("ttyACM1", 0x4001)];
     let alias = by_id.join("usb-Espressif_USB_JTAG-if00");

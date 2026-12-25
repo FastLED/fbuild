@@ -109,6 +109,22 @@ pub(super) fn find_usb_port_info(ports: Vec<SerialPortInfo>, port: &str) -> Opti
     })
 }
 
+/// An Espressif USB port as the OS lists it.
+#[cfg(test)]
+pub(super) fn listed_usb_port(name: &str, pid: u16) -> SerialPortInfo {
+    SerialPortInfo {
+        port_name: name.to_string(),
+        port_type: SerialPortType::UsbPort(UsbPortInfo {
+            vid: 0x303a,
+            pid,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+            interface: None,
+        }),
+    }
+}
+
 /// Render a compact text description of the per-region results that
 /// callers can log or return in `VerifyOutcome::Match::stdout`. Keeps
 /// the outcome surface identical between the esptool and native paths
