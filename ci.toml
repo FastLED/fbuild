@@ -179,4 +179,5 @@ cache-actions     = { only-in = ".github/actions/setup" }
 "id-token: write"     = ["deploy-pages", "build", "publish", "publish-pypi"]
 
 [publish]
+release = { channels = ["github-release", "pypi"] }
 pypi = { auth = "oidc", environment = "pypi", mode = "rehearsal" }

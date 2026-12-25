@@ -1,6 +1,7 @@
 """Contract tests for the local Rust lint entry point."""
 
 import runpy
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -80,6 +81,25 @@ class LintEntrypointTests(unittest.TestCase):
         self.assertEqual(1, rc)
         self.assertEqual(1, len(self.commands), self.commands)
         self.assertIn("check_rust_toolchain_pins.py", self.commands[0][-1])
+
+    def test_shellcheck_covers_every_tracked_shell_script(self) -> None:
+        self.assertEqual(0, self.main_with(self.run_command, ["lint"]))
+        (command,) = [c for c in self.commands if "shellcheck" in c]
+        self.assertIn("shellcheck-py==0.11.0.1", command)
+        tracked = subprocess.run(
+            ["git", "ls-files", "*.sh"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertGreater(len(tracked), 5)
+        self.assertEqual(tracked, command[command.index("info") + 1 :])
+
+    def test_shellcheck_failure_stops_before_rust(self) -> None:
+        rc = self.main_with(self.failing_command("shellcheck", 1), ["lint"])
+        self.assertEqual(1, rc)
+        self.assertNotIn("soldr", [c[0] for c in self.commands])
 
     def test_soldr_lint_failure_is_propagated(self) -> None:
         rc = self.main_with(self.failing_command("lint", 2), ["lint"])

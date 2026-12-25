@@ -21,7 +21,6 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WSL_DISTRO="${WSL_DISTRO:-Ubuntu}"
 PORT_IN_WSL="${PORT_IN_WSL:-/dev/ttyACM0}"
 

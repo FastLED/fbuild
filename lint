@@ -38,6 +38,21 @@ def run(args: list[str]) -> int:
     return result.returncode
 
 
+def run_shellcheck() -> int:
+    """Run the pinned shellcheck over every tracked shell script."""
+    scripts = subprocess.run(
+        ["git", "ls-files", "*.sh"],
+        cwd=str(SCRIPT_DIR),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    return run(
+        ["uvx", "--from", "shellcheck-py==0.11.0.1", "shellcheck", "-S", "info"]
+        + scripts
+    )
+
+
 def run_dylint(crate: str = "") -> int:
     """Run all custom lints over the workspace or an edited file's crate."""
     args = [sys.executable, "-m", "ci.run_dylint"]
@@ -83,6 +98,9 @@ def main() -> int:
         rc = run([sys.executable, checker])
         if rc != 0:
             return rc
+    rc = run_shellcheck()
+    if rc != 0:
+        return rc
     return run(["soldr", "lint", "rust", "--host-only", "--check"])
 
 

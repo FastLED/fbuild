@@ -438,7 +438,7 @@ jobs:
             if [[ "$target" == *windows* ]]; then
               (cd pkg && zip -r "../dist/${package_name}.zip" "$package_name")
             else
-              tar -C pkg -czf "dist/${package_name}.tar.gz" "$package_name"
+              tar --format=pax -C pkg -czf "dist/${package_name}.tar.gz" "$package_name"
             fi
           done
 
@@ -455,7 +455,7 @@ jobs:
             if [[ "$target" == *windows* ]]; then
               (cd pkg && zip -r "../dist/${package_name}.zip" "$package_name")
             else
-              tar -C pkg -czf "dist/${package_name}.tar.gz" "$package_name"
+              tar --format=pax -C pkg -czf "dist/${package_name}.tar.gz" "$package_name"
             fi
           done
 

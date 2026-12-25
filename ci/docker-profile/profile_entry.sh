@@ -33,8 +33,9 @@ FG=/opt/FlameGraph
 
 # Ubuntu's /usr/bin/perf wrapper refuses to run under a WSL2 kernel
 # string; call the real binary directly.
-PERF="$(ls -d /usr/lib/linux-tools-*/perf 2>/dev/null | head -1)"
-if [[ -z "$PERF" ]]; then
+PERF_BINS=(/usr/lib/linux-tools-*/perf)
+PERF="${PERF_BINS[0]}"
+if [[ ! -e "$PERF" ]]; then
     echo "FATAL: no perf binary found under /usr/lib/linux-tools-*" >&2
     exit 1
 fi
