@@ -66,11 +66,11 @@ jobs:
         env:
           GATE_EVENT: ${{ github.event_name }}
           GITHUB_TOKEN: ${{ github.token }}
-          CI_LINT_SOURCE: git+https://github.com/forge-ci/ci.yml@f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+          CI_LINT_SOURCE: git+https://github.com/forge-ci/ci.yml@ac7e6e6bf3c631a54578aad287584611188fd0be
         run: |
           if [ "$GATE_EVENT" = "pull_request" ] || [ "$GATE_EVENT" = "merge_group" ]; then
             git init -q "$RUNNER_TEMP/ci-lint"
-            git -C "$RUNNER_TEMP/ci-lint" fetch --depth 1 https://github.com/forge-ci/ci.yml.git f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+            git -C "$RUNNER_TEMP/ci-lint" fetch --depth 1 https://github.com/forge-ci/ci.yml.git ac7e6e6bf3c631a54578aad287584611188fd0be
             git -C "$RUNNER_TEMP/ci-lint" checkout -q FETCH_HEAD
             PYTHONPATH="$RUNNER_TEMP/ci-lint" python3 -m ci_lint local-gate verify --repo . --trust --github-output
           else
@@ -192,9 +192,10 @@ jobs:
         id: select
         if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        uses: forge-ci/ci.yml/actions/pool-select@ac7e6e6bf3c631a54578aad287584611188fd0be
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
           source: lease
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: fbuild-bin
@@ -280,7 +281,7 @@ jobs:
         timeout-minutes: 1
         with:
           repository: forge-ci/ci.yml
-          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+          ref: ac7e6e6bf3c631a54578aad287584611188fd0be
           path: .ci-lint
           persist-credentials: false
       - uses: astral-sh/setup-uv@v3
@@ -401,7 +402,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: forge-ci/ci.yml
-          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+          ref: ac7e6e6bf3c631a54578aad287584611188fd0be
           path: .ci-lint
           persist-credentials: false
           filter: blob:none
