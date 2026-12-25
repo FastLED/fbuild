@@ -439,22 +439,29 @@ async fn read_tool_metadata(path: &Path, elf: &Path) -> Result<SymbolToolMetadat
         if info.prog_path.is_empty() {
             continue;
         }
-        let program = Path::new(&info.prog_path);
-        let candidate = if program.is_absolute() {
-            program.to_path_buf()
-        } else {
-            path.parent().unwrap_or(Path::new(".")).join(program)
-        };
-        let same_lexical_path = fbuild_core::path::NormalizedPath::new(program)
-            == fbuild_core::path::NormalizedPath::new(elf);
-        let same_existing_path = match &canonical_elf {
-            Some(elf_identity) => fbuild_core::path::canonicalize_existing(candidate)
-                .await
-                .ok()
-                .is_some_and(|identity| &identity == elf_identity),
-            None => false,
-        };
-        if same_lexical_path || same_existing_path {
+        // A flashable image (`firmware.hex`, `.bin`) stands for the ELF it
+        // was made from, which the linker leaves beside it (#2614).
+        let image = Path::new(&info.prog_path);
+        let linked_elf = image.with_extension("elf");
+        let mut names_elf = false;
+        for program in [image, linked_elf.as_path()] {
+            let candidate = if program.is_absolute() {
+                program.to_path_buf()
+            } else {
+                path.parent().unwrap_or(Path::new(".")).join(program)
+            };
+            let same_lexical_path = fbuild_core::path::NormalizedPath::new(program)
+                == fbuild_core::path::NormalizedPath::new(elf);
+            let same_existing_path = match &canonical_elf {
+                Some(elf_identity) => fbuild_core::path::canonicalize_existing(candidate)
+                    .await
+                    .ok()
+                    .is_some_and(|identity| &identity == elf_identity),
+                None => false,
+            };
+            names_elf |= same_lexical_path || same_existing_path;
+        }
+        if names_elf {
             matches.push(name.clone());
         }
     }
@@ -659,6 +666,47 @@ mod tests {
             br#"{"esp":{"aliases":{"nm":"xtensa-nm"}},"uno":{"aliases":{"nm":"avr-nm"}}}"#,
         )
         .unwrap();
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(tools.nm, PathBuf::from("avr-nm"));
+    }
+
+    #[tokio::test]
+    async fn resolve_metadata_matches_image_linked_beside_the_elf() {
+        // FastLED/fbuild#2614: `prog_path` names the flashable image and the
+        // ELF sits in `build/release/`, so `release` is not an environment.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp
+            .path()
+            .join(fbuild_paths::FBUILD_DIR_NAME)
+            .join(fbuild_paths::BUILD_DIR_NAME)
+            .join("release");
+        std::fs::create_dir_all(&dir).unwrap();
+        let elf = dir.join("firmware.elf");
+        std::fs::write(&elf, b"elf").unwrap();
+        let metadata = tmp.path().join("build_info.json");
+        let uno = serde_json::json!({
+            "prog_path": dir.join("firmware.hex"),
+            "aliases": {"nm": "avr-nm"}
+        });
+        let write = |envs: serde_json::Value| {
+            std::fs::write(&metadata, serde_json::to_vec(&envs).unwrap()).unwrap();
+        };
+
+        write(serde_json::json!({"uno": uno}));
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(tools.nm, PathBuf::from("avr-nm"));
+
+        write(serde_json::json!({
+            "uno": uno,
+            "esp": {
+                "prog_path": tmp.path().join("other/firmware.bin"),
+                "aliases": {"nm": "xtensa-nm"}
+            }
+        }));
         let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
             .await
             .unwrap();
