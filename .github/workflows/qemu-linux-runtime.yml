@@ -43,7 +43,7 @@ jobs:
       # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync barriers.
       # The writes still land; only the disk-durability fence is dropped.
       ZCCACHE_DURABILITY: none
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -83,3 +83,11 @@ jobs:
         run: |
           soldr cargo test -p fbuild-packages --test it -- qemu_linux_runtime:: \
             --ignored --nocapture
+
+      - name: ESP32-S3 PIE results match scalar code
+        # FastLED/fbuild#2629. `--expect` makes a silent or rebooting run fail.
+        run: |
+          soldr cargo build -p fbuild-cli -p fbuild-daemon
+          target/debug/fbuild test-emu tests/platform/esp32s3_pie -e esp32s3_pie \
+            --emulator qemu --timeout 60 --expect "PIE_CHECK: PASS" \
+            --halt-on-success "PIE_CHECK: PASS" --halt-on-error "PIE_CHECK: FAIL"
