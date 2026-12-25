@@ -2,13 +2,15 @@
 //! chip / reset-string parsing, local MD5, USB port discovery, and the
 //! per-region stdout renderer.
 
+use std::path::Path;
 use std::str::FromStr;
 
 use espflash::connection::{ResetAfterOperation, ResetBeforeOperation};
 use espflash::target::Chip;
 use md5::{Digest, Md5};
-use serialport::{SerialPortType, UsbPortInfo};
+use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
 
+use fbuild_core::path::normalize;
 use fbuild_core::{FbuildError, Result};
 
 use crate::esp32::{FlashRegion, RegionVerifyResult};
@@ -73,28 +75,41 @@ pub(super) fn local_md5(bytes: &[u8]) -> u128 {
 /// espflash's own CLI fallback. Failure → zeros, which just means
 /// reset-strategy selection uses generic defaults.
 pub(super) fn discover_usb_port_info(port: &str) -> UsbPortInfo {
-    match serialport::available_ports() {
-        Ok(list) => {
-            for p in list {
-                if p.port_name == port {
-                    if let SerialPortType::UsbPort(info) = p.port_type {
-                        return info;
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            tracing::debug!("native verify: available_ports failed: {}", e);
-        }
-    }
-    UsbPortInfo {
+    let ports = serialport::available_ports().unwrap_or_else(|e| {
+        tracing::debug!("native verify: available_ports failed: {}", e);
+        Vec::new()
+    });
+    find_usb_port_info(ports, port).unwrap_or(UsbPortInfo {
         vid: 0,
         pid: 0,
         serial_number: None,
         manufacturer: None,
         product: None,
         interface: None,
-    }
+    })
+}
+
+/// The USB identity of `port` among `ports`.
+///
+/// The OS lists device nodes (`/dev/ttyACM0`), while the user may name the port
+/// by a stable alias such as `/dev/serial/by-id/...`. A missed match is not
+/// harmless: espflash then drives a USB-Serial/JTAG chip with the reset sequence
+/// for a UART bridge, which can drop the port off the bus just before the
+/// esptool fallback opens it (FastLED/fbuild#2642).
+pub(super) fn find_usb_port_info(ports: Vec<SerialPortInfo>, port: &str) -> Option<UsbPortInfo> {
+    // udev aliases are one relative link, e.g. `../../ttyACM0`.
+    let device = std::fs::read_link(port).ok().map(|target| {
+        let dir = Path::new(port).parent().unwrap_or(Path::new(""));
+        normalize(&dir.join(target))
+    });
+    ports.into_iter().find_map(|candidate| {
+        let named = candidate.port_name == port
+            || device.as_deref() == Some(Path::new(&candidate.port_name));
+        match candidate.port_type {
+            SerialPortType::UsbPort(info) if named => Some(info),
+            _ => None,
+        }
+    })
 }
 
 /// Render a compact text description of the per-region results that

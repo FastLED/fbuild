@@ -9,7 +9,8 @@ use crate::esp32::{FlashRegion, RegionVerifyResult};
 
 use super::progress::LoggingProgressBridge;
 use super::transport::{
-    local_md5, parse_after_reset, parse_before_reset, parse_chip, region_name, render_native_stdout,
+    find_usb_port_info, local_md5, parse_after_reset, parse_before_reset, parse_chip, region_name,
+    render_native_stdout,
 };
 use super::types::NativeWriteRegion;
 use super::verify::collect_standard_regions;
@@ -328,4 +329,40 @@ fn region_name_is_stable() {
     assert_eq!(region_name(FlashRegion::Bootloader), "bootloader");
     assert_eq!(region_name(FlashRegion::Partitions), "partitions");
     assert_eq!(region_name(FlashRegion::Firmware), "firmware");
+}
+
+/// `/dev/serial/by-id/...` is a symlink to the device node the OS lists. Its USB
+/// identity picks espflash's reset sequence (FastLED/fbuild#2642).
+#[test]
+#[cfg(unix)]
+fn a_port_alias_has_the_usb_identity_of_its_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let by_id = root.join("serial/by-id");
+    std::fs::create_dir_all(&by_id).unwrap();
+    let usb_port = |name: &str, pid: u16| {
+        let node = root.join(name);
+        std::fs::write(&node, "").unwrap();
+        serialport::SerialPortInfo {
+            port_name: node.to_string_lossy().into_owned(),
+            port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                vid: 0x303a,
+                pid,
+                serial_number: None,
+                manufacturer: None,
+                product: None,
+                interface: None,
+            }),
+        }
+    };
+    let ports = vec![usb_port("ttyACM0", 0x1001), usb_port("ttyACM1", 0x4001)];
+    let alias = by_id.join("usb-Espressif_USB_JTAG-if00");
+    std::os::unix::fs::symlink("../../ttyACM0", &alias).unwrap();
+
+    let pid = |port: &std::path::Path| {
+        find_usb_port_info(ports.clone(), &port.to_string_lossy()).map(|info| info.pid)
+    };
+    assert_eq!(pid(&alias), Some(0x1001));
+    assert_eq!(pid(&root.join("ttyACM1")), Some(0x4001));
+    assert_eq!(pid(&root.join("missing")), None);
 }
