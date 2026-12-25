@@ -12,8 +12,18 @@
 //! cannot attach to the handover (a chip that dropped off the stub, a port
 //! that renumbered) is retried once with the configured `--before` reset —
 //! the exact argv a deploy has always used.
+//!
+//! Skipping that reset has a second effect. Opening a serial port on Linux and
+//! macOS asserts DTR and RTS, and only the `--before` reset releases DTR
+//! again. esptool's `--after hard-reset` then pulses RTS alone, so the lines
+//! go (1,1) -> (1,0) and never through DTR=0/RTS=1, the state that resets the
+//! chip: it stays in the flasher stub, silent. fbuild therefore boots the
+//! application itself after a handover write (FastLED/fbuild#2628). On
+//! Windows esptool releases both lines before opening, so its reset works.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use fbuild_core::Result;
 use fbuild_core::subprocess::{ToolOutput, run_command};
@@ -21,6 +31,17 @@ use fbuild_core::subprocess::{ToolOutput, run_command};
 use super::deployer::Esp32Deployer;
 use super::flash_size::ProbeHandover;
 use super::verify::FlashRegion;
+
+/// Budget for [`AppReset`]: opening the port plus a 100 ms pulse.
+const APP_RESET_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Resets the chip on a port into its application.
+pub(super) type AppReset = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+
+/// The production [`AppReset`]: the sequence `fbuild reset` uses.
+pub(super) fn boot_application(port: &str) -> Result<()> {
+    crate::reset::reset_device("esp32", port, false).map(|_| ())
+}
 
 impl Esp32Deployer {
     /// Run `esptool write-flash` for `regions` (`None` = the default deploy
@@ -37,8 +58,11 @@ impl Esp32Deployer {
         let result = self
             .exec_write_flash(firmware_path, port, regions, &before)
             .await?;
-        if result.success() || before == self.before_reset {
+        if before == self.before_reset {
             return Ok(result);
+        }
+        if result.success() {
+            return Ok(self.boot_after_handover(port, result).await);
         }
         tracing::warn!(
             port,
@@ -49,6 +73,40 @@ impl Esp32Deployer {
         );
         self.exec_write_flash(firmware_path, port, regions, &self.before_reset)
             .await
+    }
+
+    /// Start the application esptool's final reset left waiting. The image is
+    /// already verified, so a failure here is a warning, not a failed deploy.
+    async fn boot_after_handover(&self, port: &str, mut result: ToolOutput) -> ToolOutput {
+        // On native USB-OTG esptool resets through the watchdog instead, which
+        // does not depend on the control lines.
+        if fbuild_core::platform::host::is_windows()
+            || self.after_reset != "hard-reset"
+            || result.stdout.contains("with a watchdog")
+        {
+            return result;
+        }
+        let app_reset = Arc::clone(&self.app_reset);
+        let target = port.to_string();
+        let reset = tokio::time::timeout(
+            APP_RESET_TIMEOUT,
+            tokio::task::spawn_blocking(move || app_reset(&target)),
+        )
+        .await;
+        let error = match reset {
+            Ok(Ok(Ok(()))) => return result,
+            Ok(Ok(Err(error))) => error.to_string(),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => format!("no answer within {}s", APP_RESET_TIMEOUT.as_secs()),
+        };
+        let warning = format!(
+            "warning: the firmware was written, but {port} could not be reset to start it \
+             ({error}); run `fbuild reset -p {port}`"
+        );
+        tracing::warn!("{warning}");
+        result.stderr.push_str(&warning);
+        result.stderr.push('\n');
+        result
     }
 
     /// One `write-flash` invocation. Separate from [`Self::run_write_flash`]

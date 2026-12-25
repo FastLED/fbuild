@@ -95,6 +95,9 @@ pub struct Esp32Deployer {
     /// flag explicitly, exactly like `prebuilt_libs` (#2196). The env var is
     /// still honoured as a fallback for in-process callers (e.g. `uploadfs`).
     pub(super) skip_flash_size_preflight: bool,
+    /// Boots the application after a write that attached with
+    /// `--before no-reset`. A field so tests can observe it without a port.
+    pub(super) app_reset: super::write_step::AppReset,
 }
 
 /// Default external `esptool write-flash` budget: a full 4 MB flash on a
@@ -184,6 +187,7 @@ impl Esp32Deployer {
             esptool_path: None,
             flash_timeout: DEFAULT_FLASH_TIMEOUT,
             skip_flash_size_preflight: false,
+            app_reset: std::sync::Arc::new(super::write_step::boot_application),
         }
     }
 
