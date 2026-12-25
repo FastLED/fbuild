@@ -244,7 +244,7 @@ jobs:
           retention-days: 1
   pr_boards:
     name: ${{ matrix.workflow_name }}
-    if: github.event_name != 'schedule'
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.board_plan.result == 'success' && needs.fbuild_bin.result == 'success' }}
     needs: [board_plan, fbuild_bin]
     strategy:
       fail-fast: false
@@ -325,6 +325,8 @@ jobs:
           FULL_RESULT: ${{ needs.full.result }}
           FULL_COVERAGE: ${{ needs.full.outputs.coverage }}
           PR_BOARDS: ${{ needs.pr_boards.result }}
+          BOARD_MATRIX: ${{ needs.board_plan.outputs.matrix }}
+          EVENT_NAME: ${{ github.event_name }}
           DOCS_ONLY: ${{ needs.board_plan.outputs.docs_only }}
         run: |
           if [ "$FULL_SELECTED" = true ]; then
@@ -341,8 +343,18 @@ jobs:
               skipped) test "$DOCS_ONLY" = true || exit 1 ;;
               *) exit 1 ;;
             esac
-            # Path-selected boards: skipped when the PR touches none.
-            case "$PR_BOARDS" in success|skipped) ;; *) exit 1 ;; esac
+            # Path-selected boards: skipped is complete only when none were
+            # selected (a merge-queue run has no plan). The schedule never
+            # builds them.
+            case "$PR_BOARDS" in
+              success) ;;
+              skipped)
+                case "$EVENT_NAME:$BOARD_MATRIX" in
+                  schedule:*|*:|*:'[]') ;;
+                  *) echo "selected boards were not built" >&2; exit 1 ;;
+                esac ;;
+              *) exit 1 ;;
+            esac
           fi
   ci-summary:
     name: CI summary
