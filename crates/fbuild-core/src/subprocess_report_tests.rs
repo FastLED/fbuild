@@ -95,7 +95,10 @@ async fn timeout_stops_the_child_and_keeps_what_it_printed() {
         &[script.to_str().unwrap()],
         None,
         None,
-        Duration::from_millis(400),
+        // The budget includes the spawn, and this child must start to print.
+        // Tests in one process share a single spawning thread, where a spawn
+        // was seen to queue for 2.1 s (FastLED/fbuild#2609).
+        Duration::from_secs(5),
     )
     .await
     .unwrap();
