@@ -34,9 +34,9 @@ pub struct BuildRunCli<'a> {
 pub fn run(query: &FqbnQuery<'_>, cli: &BuildRunCli<'_>) -> i32 {
     let outcome = run_build(query, cli);
     if query.json {
-        print!("{}", render_json(query, cli, &outcome));
+        crate::output::result_text(render_json(query, cli, &outcome));
     } else {
-        print!("{}", render_text(query, cli, &outcome));
+        crate::output::result_text(render_text(query, cli, &outcome));
     }
     match &outcome {
         Ok(outcome) if outcome.success() => 0,

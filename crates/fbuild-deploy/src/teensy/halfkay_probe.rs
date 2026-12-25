@@ -52,7 +52,7 @@ pub fn wait_for_disappearance(port: &str, timeout: Duration) -> DisappearOutcome
         if Instant::now() >= deadline {
             return DisappearOutcome::Present;
         }
-        std::thread::sleep(poll);
+        fbuild_core::time::sleep_blocking(poll);
     }
 }
 

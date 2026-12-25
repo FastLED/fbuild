@@ -8,7 +8,6 @@
 //! and status failures with short exponential backoff and a strict wall-clock
 //! cap recovers cleanly without stalling offline or unreachable hosts.
 
-use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Bounded retry budget for fetching small FastLED/boards registry files.
@@ -90,7 +89,7 @@ pub(crate) fn fetch_bytes_with_policy(
                     error = %error,
                     "transient USB registry fetch error; retrying"
                 );
-                wait_backoff(delay);
+                crate::time::sleep_blocking(delay);
             }
         }
     }
@@ -145,28 +144,6 @@ fn is_transient_reqwest_error(error: &reqwest::Error) -> bool {
         return is_retryable_status(status);
     }
     true
-}
-
-/// Bounded blocking wait on an OS thread without touching `std::thread::sleep`
-/// (which is banned workspace-wide by `ban_std_thread_sleep`) or the calling
-/// thread's park token.
-fn wait_backoff(duration: Duration) {
-    if duration.is_zero() {
-        return;
-    }
-    let lock = Mutex::new(());
-    let cvar = Condvar::new();
-    let deadline = Instant::now() + duration;
-    let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        let (next_guard, result) = cvar
-            .wait_timeout(guard, remaining)
-            .unwrap_or_else(PoisonError::into_inner);
-        guard = next_guard;
-        if result.timed_out() {
-            break;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -304,7 +281,7 @@ mod tests {
                         extra += 1;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        wait_backoff(Duration::from_millis(10));
+                        crate::time::sleep_blocking(Duration::from_millis(10));
                     }
                     Err(error) => panic!("accept failed: {error}"),
                 }

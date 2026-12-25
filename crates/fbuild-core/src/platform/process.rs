@@ -409,7 +409,7 @@ pub fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
         if remaining.is_zero() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50).min(remaining));
+        crate::time::sleep_blocking(Duration::from_millis(50).min(remaining));
     }
     !pid_is_alive(pid)
 }

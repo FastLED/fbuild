@@ -230,7 +230,10 @@ async fn do_run_sync(args: SyncArgs) -> Result<SyncOutcome, SyncError> {
     // report NoOp so we don't touch mtime for identical inputs.
     if let Ok(existing) = Lockfile::read(&lock_path) {
         if existing.compare_to_classified(&classified) == LockDiff::Fresh {
-            eprintln!("fbuild sync: lock is fresh ({})", lock_path.display());
+            crate::output::diagnostic(format!(
+                "fbuild sync: lock is fresh ({})",
+                lock_path.display()
+            ));
             return Ok(SyncOutcome::NoOp);
         }
     }
@@ -238,7 +241,7 @@ async fn do_run_sync(args: SyncArgs) -> Result<SyncOutcome, SyncError> {
     let now = utc_iso_seconds();
     let lock = Lockfile::from_classified(now, classified);
     lock.write_atomic(&lock_path)?;
-    eprintln!("fbuild sync: wrote {}", lock_path.display());
+    crate::output::diagnostic(format!("fbuild sync: wrote {}", lock_path.display()));
     Ok(SyncOutcome::Wrote(lock_path))
 }
 
@@ -265,14 +268,13 @@ fn select_envs(all: &[String], selection: Option<&str>) -> Result<Vec<String>, S
 /// single line from stdin — writes to stderr so pipelines that consume
 /// stdout aren't corrupted.
 fn prompt_multi_env(envs: &[String]) -> bool {
-    use std::io::{BufRead, Write};
-    eprintln!(
+    use std::io::BufRead;
+    crate::output::diagnostic(format!(
         "fbuild sync will resolve {} environments: {}",
         envs.len(),
         envs.join(", ")
-    );
-    eprint!("Proceed? [y/N] ");
-    let _ = std::io::stderr().flush();
+    ));
+    crate::output::prompt("Proceed? [y/N] ");
     let stdin = std::io::stdin();
     let mut line = String::new();
     if stdin.lock().read_line(&mut line).is_err() {
@@ -308,14 +310,14 @@ fn run_locked(lock_path: &Path, classified: &BTreeMap<String, Vec<ClassifiedDep>
 
 fn print_planned_summary(classified: &BTreeMap<String, Vec<ClassifiedDep>>) {
     for (env, deps) in classified {
-        eprintln!("[dry-run] env {env}: {} dep(s)", deps.len());
+        crate::output::diagnostic(format!("[dry-run] env {env}: {} dep(s)", deps.len()));
         for d in deps {
-            eprintln!(
+            crate::output::diagnostic(format!(
                 "  - {} [{}] status={:?}",
                 d.name,
                 format!("{:?}", d.source_type).to_ascii_lowercase(),
                 d.phase1_lock_status()
-            );
+            ));
         }
     }
 }

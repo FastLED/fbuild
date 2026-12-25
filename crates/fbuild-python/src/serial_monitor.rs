@@ -355,7 +355,7 @@ impl SerialMonitor {
         }
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout);
-        py.detach(|| std::thread::sleep(std::time::Duration::from_millis(300)));
+        py.detach(|| fbuild_core::time::sleep_blocking(std::time::Duration::from_millis(300)));
 
         if self.session.is_some() {
             while std::time::Instant::now() < deadline {
@@ -371,7 +371,7 @@ impl SerialMonitor {
         }
 
         let wait = timeout.min(1.0);
-        py.detach(|| std::thread::sleep(std::time::Duration::from_secs_f64(wait)));
+        py.detach(|| fbuild_core::time::sleep_blocking(std::time::Duration::from_secs_f64(wait)));
         Ok(true)
     }
 }

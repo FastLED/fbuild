@@ -34,11 +34,15 @@ pub async fn run_sync_cmd(
     // surface without needing --verbose.
     match &outcome {
         SyncOutcome::Wrote(_) | SyncOutcome::NoOp | SyncOutcome::DryRun => {}
-        SyncOutcome::CheckPassed => eprintln!("fbuild sync --check: OK"),
-        SyncOutcome::CheckFailed(why) => eprintln!("fbuild sync --check: FAILED — {why}"),
-        SyncOutcome::LockedFailed(why) => eprintln!("fbuild sync --locked: FAILED — {why}"),
-        SyncOutcome::UserCancelled => eprintln!("fbuild sync: cancelled by user"),
-        SyncOutcome::Error(why) => eprintln!("fbuild sync: {why}"),
+        SyncOutcome::CheckPassed => crate::output::diagnostic("fbuild sync --check: OK"),
+        SyncOutcome::CheckFailed(why) => {
+            crate::output::diagnostic(format!("fbuild sync --check: FAILED — {why}"))
+        }
+        SyncOutcome::LockedFailed(why) => {
+            crate::output::diagnostic(format!("fbuild sync --locked: FAILED — {why}"))
+        }
+        SyncOutcome::UserCancelled => crate::output::diagnostic("fbuild sync: cancelled by user"),
+        SyncOutcome::Error(why) => crate::output::diagnostic(format!("fbuild sync: {why}")),
     }
     outcome.exit_code()
 }

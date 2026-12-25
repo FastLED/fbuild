@@ -1,0 +1,34 @@
+error: `println!` bypasses fbuild's verbosity + color discipline. Use `crate::output::{progress, result, warn, error, debug}` (in fbuild-cli) or `tracing::{info, debug, warn, error}` (in fbuild-build) instead. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:8:5
+   |
+LL |     println!("out");
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_print_in_production)]` on by default
+
+error: `eprintln!` bypasses fbuild's verbosity + color discipline. Use `crate::output::{progress, result, warn, error, debug}` (in fbuild-cli) or `tracing::{info, debug, warn, error}` (in fbuild-build) instead. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:9:5
+   |
+LL |     eprintln!("err {}", 1);
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+error: `print!` bypasses fbuild's verbosity + color discipline. Use `crate::output::{progress, result, warn, error, debug}` (in fbuild-cli) or `tracing::{info, debug, warn, error}` (in fbuild-build) instead. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:10:5
+   |
+LL |     print!("out");
+   |     ^^^^^^^^^^^^^
+
+error: `eprint!` bypasses fbuild's verbosity + color discipline. Use `crate::output::{progress, result, warn, error, debug}` (in fbuild-cli) or `tracing::{info, debug, warn, error}` (in fbuild-build) instead. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:11:5
+   |
+LL |     eprint!("err");
+   |     ^^^^^^^^^^^^^^
+
+error: `println!` bypasses fbuild's verbosity + color discipline. Use `crate::output::{progress, result, warn, error, debug}` (in fbuild-cli) or `tracing::{info, debug, warn, error}` (in fbuild-build) instead. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:12:5
+   |
+LL |     report!(1);
+   |     ^^^^^^^^^^
+
+error: aborting due to 5 previous errors
+

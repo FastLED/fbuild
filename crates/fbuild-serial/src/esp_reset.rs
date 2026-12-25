@@ -56,7 +56,6 @@
 //!   per FastLED/fbuild#532 — safe for ESP (the lines are pulsed below
 //!   in [`esp_hard_reset_blocking`] anyway) and required for CDC bridges.
 
-use std::thread;
 use std::time::Duration;
 
 /// DTR/RTS control surface — exactly what [`esp_hard_reset_blocking`]
@@ -142,7 +141,7 @@ pub fn esp_hard_reset_blocking<P: DtrRtsControl + ?Sized>(port: &mut P) -> seria
     port.write_data_terminal_ready(false)?;
     tracing::debug!("esp_reset: RTS=high (EN low → reset hold)");
     port.write_request_to_send(true)?;
-    thread::sleep(Duration::from_millis(HARD_RESET_PULSE_MS));
+    fbuild_core::time::sleep_blocking(Duration::from_millis(HARD_RESET_PULSE_MS));
     tracing::debug!("esp_reset: RTS=low (EN high → release reset)");
     port.write_request_to_send(false)?;
     tracing::info!(

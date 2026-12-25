@@ -54,6 +54,12 @@ const UI_CASES: &[(&str, &[&str])] = &[
         &[],
     ),
     ("./ui/ban_unrooted_tempdir", &["-Aban_unwrap_in_production"]),
+    ("./ui/ban_std_thread_sleep/crates/lint_probe/src", &[]),
+    (
+        "./ui/ban_std_sync_mutex_in_async/crates/fbuild-daemon/src",
+        &[],
+    ),
+    ("./ui/ban_print_in_production/crates/fbuild-cli/src", &[]),
     ("./ui/enforce_platform_boundary", &[]),
     // Lints keyed on an external crate. `extern_flags` links the real one: a
     // stub would only prove the lint matches the path its author guessed.

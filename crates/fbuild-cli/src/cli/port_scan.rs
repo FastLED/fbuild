@@ -130,12 +130,12 @@ fn run_udev(group: Option<&str>) -> Result<()> {
     };
     match render_udev_rules(&vids, group) {
         Some(rules) => {
-            print!("{rules}");
-            eprintln!(
+            crate::output::result_text(rules);
+            crate::output::diagnostic(format!(
                 "# {} vendor rule(s) from the FastLED/boards registry. \
                  Install as /etc/udev/rules.d/{UDEV_RULES_FILENAME}.",
                 vids.len()
-            );
+            ));
             Ok(())
         }
         // Refuse rather than emit an empty file: one that looks configured
