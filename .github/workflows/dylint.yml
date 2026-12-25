@@ -56,7 +56,7 @@ jobs:
           || (github.event_name == 'pull_request'
               && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       id-token: write
     outputs:
@@ -264,7 +264,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: forge-ci/ci.yml
-          ref: f8fc3b6771d6fb9ca5444d86e7a88ef04a3057b7
+          ref: 47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a
           path: .ci-lint
           persist-credentials: false
           filter: blob:none

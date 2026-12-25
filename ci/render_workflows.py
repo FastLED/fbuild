@@ -377,6 +377,11 @@ QUICK_RUNS_ON = (
     "${{ vars.FORGE_QUICK_LABELS != '' "
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
 )
+# The tier stops a job after 300 s (forge-ci/ci.yml RUN-004). Two minutes
+# cancelled jobs that only started slowly (#2622).
+QUICK_TIMEOUT_MINUTES = 5
+# The checkout the runner image carries, so a quick job downloads no action.
+QUICK_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 
 # FastLED/fbuild#2415 proposal 1 / RUN-007 (forge-ci/ci.yml#633): `fbuild_bin`
 # compiles `fbuild-cli` + `fbuild-daemon` -- a real Rust build -- and on hosted
@@ -422,7 +427,7 @@ def render_pool_selector_job(lease_job: str) -> str:
         "          || github.event_name == 'schedule'\n"
         "          || github.event_name == 'workflow_dispatch')\n"
         f"    runs-on: {QUICK_RUNS_ON}\n"
-        "    timeout-minutes: 2\n"
+        f"    timeout-minutes: {QUICK_TIMEOUT_MINUTES}\n"
         "    permissions:\n"
         f"      id-token: {write}\n"
         "    outputs:\n"
@@ -556,12 +561,12 @@ def render_pr_boards() -> str:
         # ("job peaked at 224 MiB"). `python3` replaces `uv run` because the
         # Node `setup-uv` action alone costs ~91 MiB on this tier.
         f"    runs-on: {QUICK_RUNS_ON}\n"
-        "    timeout-minutes: 2\n"
+        f"    timeout-minutes: {QUICK_TIMEOUT_MINUTES}\n"
         "    outputs:\n"
         "      matrix: ${{ steps.select.outputs.matrix }}\n"
         "      docs_only: ${{ steps.select.outputs.docs_only }}\n"
         "    steps:\n"
-        "      - uses: actions/checkout@v6\n"
+        f"      - uses: {QUICK_CHECKOUT}\n"
         "        with:\n"
         f"          ref: {head}\n"
         "          fetch-depth: 0\n"
@@ -870,12 +875,12 @@ def render_ci_summary() -> str:
         "    if: always()\n"
         f"    needs: [{', '.join(CI_SUMMARY_NEEDS)}]\n"
         f"    runs-on: {QUICK_RUNS_ON}\n"
-        "    timeout-minutes: 10\n"
+        f"    timeout-minutes: {QUICK_TIMEOUT_MINUTES}\n"
         "    permissions:\n"
         "      actions: read\n"
         "      contents: read\n"
         "    steps:\n"
-        "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
+        f"      - uses: {QUICK_CHECKOUT}\n"
         "        with:\n"
         "          filter: blob:none\n"
         "          sparse-checkout: ci/gate_jobs.py\n"
@@ -899,16 +904,17 @@ def render_cancel_superseded() -> str:
     it replaced. No `needs:`; only the end-of-queue janitor depends on it, and
     local-gate.toml exempts it from verify.
     """
-    return """  cancel-superseded:
+    return (
+        """  cancel-superseded:
     name: Cancel superseded queue runs
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
     runs-on: __QUICK_RUNS_ON__
-    timeout-minutes: 2
+    timeout-minutes: __QUICK_TIMEOUT__
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: __QUICK_CHECKOUT__
         with:
           filter: blob:none
           sparse-checkout: ci/cancel_superseded.py
@@ -919,6 +925,9 @@ def render_cancel_superseded() -> str:
           GH_TOKEN: ${{ github.token }}
         run: python3 ci/cancel_superseded.py
 """.replace("__QUICK_RUNS_ON__", QUICK_RUNS_ON)
+        .replace("__QUICK_TIMEOUT__", str(QUICK_TIMEOUT_MINUTES))
+        .replace("__QUICK_CHECKOUT__", QUICK_CHECKOUT)
+    )
 
 
 def render_queue_cache_janitor() -> str:
@@ -934,7 +943,7 @@ def render_queue_cache_janitor() -> str:
         f"    needs: [{', '.join(QUEUE_JANITOR_NEEDS)}]\n"
         "    if: always() && github.event_name == 'merge_group'\n"
         f"    runs-on: {QUICK_RUNS_ON}\n"
-        "    timeout-minutes: 5\n"
+        f"    timeout-minutes: {QUICK_TIMEOUT_MINUTES}\n"
         "    concurrency:\n"
         "      group: cache-janitor\n"
         "      cancel-in-progress: false\n"
@@ -942,13 +951,13 @@ def render_queue_cache_janitor() -> str:
         "      contents: read\n"
         "      actions: write\n"
         "    steps:\n"
-        "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
+        f"      - uses: {QUICK_CHECKOUT}\n"
         "        with:\n"
         "          persist-credentials: false\n"
         "          filter: blob:none\n"
         "          sparse-checkout: ci.toml\n"
         "          sparse-checkout-cone-mode: false\n"
-        "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
+        f"      - uses: {QUICK_CHECKOUT}\n"
         "        with:\n"
         "          repository: forge-ci/ci.yml\n"
         f"          ref: {QUEUE_JANITOR_CI_LINT_SHA}\n"
@@ -970,7 +979,7 @@ def render_local_gate_verify() -> str:
         """  verify:
     name: Verify local gate
     runs-on: __QUICK_RUNS_ON__
-    timeout-minutes: 2
+    timeout-minutes: __QUICK_TIMEOUT__
     permissions:
       contents: read
       pull-requests: read
@@ -981,7 +990,7 @@ def render_local_gate_verify() -> str:
       skip_py_static: ${{ steps.verify.outputs.skip_py_static }}
     steps:
       - name: Checkout source
-        uses: actions/checkout@v6
+        uses: __QUICK_CHECKOUT__
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -1014,6 +1023,8 @@ def render_local_gate_verify() -> str:
 """.replace("__CI_LINT_SOURCE__", CI_LINT_SOURCE)
         .replace("__CI_LINT_SHA__", CI_LINT_SHA)
         .replace("__QUICK_RUNS_ON__", QUICK_RUNS_ON)
+        .replace("__QUICK_TIMEOUT__", str(QUICK_TIMEOUT_MINUTES))
+        .replace("__QUICK_CHECKOUT__", QUICK_CHECKOUT)
     )
 
 
@@ -1305,6 +1316,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
                 else "    needs: [verify, boards, linux]\n"
             )
             + f"    runs-on: {QUICK_RUNS_ON}\n"
+            + f"    timeout-minutes: {QUICK_TIMEOUT_MINUTES}\n"
             + "    outputs:\n"
             + "      complete: ${{ steps.complete.outputs.complete }}\n"
             + "    steps:\n"
@@ -1362,6 +1374,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "    if: always()\n"
             "    needs: [board_plan, linux, test, full, pr_boards]\n"
             f"    runs-on: {QUICK_RUNS_ON}\n"
+            f"    timeout-minutes: {QUICK_TIMEOUT_MINUTES}\n"
             "    steps:\n"
             "      - env:\n"
             "          LINUX: ${{ needs.linux.result }}\n"

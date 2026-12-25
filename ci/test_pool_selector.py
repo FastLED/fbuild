@@ -68,6 +68,9 @@ QUICK_RUNS_ON = (
     "${{ vars.FORGE_QUICK_LABELS != '' "
     "&& fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
 )
+QUICK_TIMEOUT_MINUTES = 5
+# From forge-ci/ci.yml ci_lint/data/forge_quick_allowlist.toml.
+QUICK_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 QUICK: dict[str, tuple[str, ...]] = {
     # Only jobs whose checkout is SPARSE fit here: a forge-quick runner
     # enforces a 256 MiB per-job memory budget and its Runner.Worker +
@@ -336,7 +339,7 @@ class RoutedJobTests(unittest.TestCase):
                 pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
                 with self.subTest(workflow=name, job=job_id):
                     self.assertEqual({"id-token": "write"}, pool["permissions"])
-                    self.assertEqual(2, pool["timeout-minutes"])
+                    self.assertEqual(QUICK_TIMEOUT_MINUTES, pool["timeout-minutes"])
                     step = next(s for s in pool["steps"] if s.get("id") == "select")
                     self.assertEqual("lease", step["with"]["source"])
                     self.assertEqual(
@@ -567,7 +570,6 @@ class BoardPlanCheckoutTests(unittest.TestCase):
                 self.assertNotIn("uv run", str(step.get("run", "")))
         select = next(step for step in job["steps"] if step.get("id") == "select")
         self.assertIn("python3 select_boards.py", str(select["run"]))
-        self.assertEqual(job.get("timeout-minutes"), 2)
 
 
 # The surface `ci_lint local-gate verify` reads: the gate declaration from the
@@ -611,14 +613,35 @@ class VerifyCheckoutTests(unittest.TestCase):
         self.assertEqual(with_["fetch-depth"], 0)
         self.assertIn("pull_request.head.sha", str(with_.get("ref")))
 
-    def test_verify_and_the_queue_canceller_keep_a_two_minute_budget(self) -> None:
-        # A gate that cannot finish inside the tier's two-minute timeout is a
-        # hosted lane wearing a quick label: the timeout is the contract.
-        for job_id in ("verify", "cancel-superseded"):
-            with self.subTest(job=job_id):
-                self.assertEqual(
-                    2, load("ci-minimal.yml")["jobs"][job_id]["timeout-minutes"]
-                )
+
+def quick_jobs() -> Iterator[tuple[str, str, dict]]:
+    """Every job that can land on the forge-quick tier, in any workflow."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in (load(path.name).get("jobs") or {}).items():
+            if "FORGE_QUICK_LABELS" in str(job.get("runs-on")):
+                yield path.name, job_id, job
+
+
+class QuickTierLimitTests(unittest.TestCase):
+    """forge-ci/ci.yml RUN-004: a quick job uses the tier's own limits."""
+
+    def test_quick_jobs_use_the_tiers_time_limit(self) -> None:
+        # The runner stops a job after 300 s. A lower limit cancels jobs that
+        # only started slowly (#2622, run 51709223071); a higher one never applies.
+        jobs = list(quick_jobs())
+        self.assertGreater(len(jobs), 20)
+        for name, job_id, job in jobs:
+            with self.subTest(workflow=name, job=job_id):
+                self.assertEqual(QUICK_TIMEOUT_MINUTES, job.get("timeout-minutes"))
+
+    def test_quick_jobs_use_the_checkout_in_the_runner_image(self) -> None:
+        # The image carries this exact commit; any other one is downloaded
+        # first, inside the job's time limit.
+        for name, job_id, job in quick_jobs():
+            for step in job["steps"]:
+                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                    with self.subTest(workflow=name, job=job_id):
+                        self.assertEqual(QUICK_CHECKOUT, step["uses"])
 
 
 SELECTOR = "forge-ci/ci.yml/actions/pool-select@"

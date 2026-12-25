@@ -134,6 +134,7 @@ jobs:
     if: always()
     needs: [verify, boards, linux]
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 5
     outputs:
       complete: ${{ steps.complete.outputs.complete }}
     steps:

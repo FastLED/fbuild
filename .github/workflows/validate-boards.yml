@@ -55,7 +55,7 @@ jobs:
           || github.event_name == 'merge_group'
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       id-token: write
     outputs:

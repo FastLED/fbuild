@@ -13,7 +13,7 @@ lanes:
   py-static:
     run: [uv, run, --no-project, python, ci/check_python_lint.py]
     stage: lint
-    inputs: ["**/*.py", "**/*.pyi", "pyproject.toml", "uv.lock", "ci-attestations.yml"]
+    inputs: ["**/*.py", "**/*.pyi", "pyproject.toml", "ci/dev-tools/pyproject.toml", "uv.lock", "ci-attestations.yml"]
 
 gates:
   rust/all/lint: {lane: rust}

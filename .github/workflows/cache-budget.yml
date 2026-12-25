@@ -41,7 +41,7 @@ jobs:
     # checkout, so it must not queue behind (or inherit the poisoned sandbox of,
     # see #2528) the Dell build pool. Hosted fallback keeps it always runnable.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    timeout-minutes: 5
     # The merge-queue janitor's group: the two sweeps are serialized so a
     # scheduled prune can never delete an entry a merge-group run just warmed.
     concurrency:
@@ -52,7 +52,7 @@ jobs:
       # DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}
       actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           filter: blob:none
           sparse-checkout: ci/prune_actions_caches.py
