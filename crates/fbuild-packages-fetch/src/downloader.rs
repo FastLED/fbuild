@@ -16,107 +16,9 @@ use crate::http;
 mod attempt_error;
 use attempt_error::*;
 
-/// Number of complete GET attempts before giving up on a transient failure.
-/// The retry boundary covers both request setup and response-body transfer.
-const MAX_ATTEMPTS: u32 = 5;
-
-/// Sleeps after failed attempts 1 through 4: about 110 s in total, so a vendor
-/// host or CDN edge that is down for a minute or two no longer outlasts the
-/// whole budget (FastLED/fbuild#1463: a 15 s budget lost a ClearCore fetch).
-const RETRY_BACKOFFS: &[Duration] = &[
-    Duration::from_secs(5),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
-];
-
-/// Upper bound on a server-requested `Retry-After`, so one header cannot park
-/// an install indefinitely.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
-
-/// Default ceiling on a single scheduled wait (the longest schedule entry).
-const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(60);
-
-/// Per-chunk deadline for streaming downloads. A stall fails the current
-/// attempt and is retried under the same budget as other transient failures.
-const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The wall-clock durations the retry loop waits on.
-///
-/// Extracted so tests can drive the *same* retry logic on millisecond
-/// durations instead of reaching for `#[tokio::test(start_paused = true)]`.
-/// Paused time and a real `TcpListener` don't mix: socket readiness is driven
-/// by the OS reactor, not the virtual clock, so when every task parks the
-/// clock can jump past a socket operation that was about to become ready —
-/// which is what made the chunk-stall test flake on loaded macOS runners
-/// (FastLED/fbuild#1222).
-#[derive(Clone, Copy, Debug)]
-struct RetryTiming {
-    chunk_read_timeout: Duration,
-    backoffs: &'static [Duration],
-    /// Attempts before giving up. When streaming this is the budget of
-    /// consecutive attempts that make *no progress*, not of attempts overall:
-    /// a 282 MB download over a link that dies near 90 MB needs several
-    /// attempts to finish, and an attempt that advances the part file resets
-    /// the count (FastLED/fbuild#1370).
-    max_attempts: u32,
-    /// Ceiling on any single scheduled wait.
-    max_wait: Duration,
-    /// Optional streaming byte cap; aborts immediately if a mirror advertises
-    /// or sends more bytes than expected (FastLED/fbuild#2241).
-    max_bytes: Option<u64>,
-}
-
-impl RetryTiming {
-    const PRODUCTION: Self = Self {
-        chunk_read_timeout: CHUNK_READ_TIMEOUT,
-        backoffs: RETRY_BACKOFFS,
-        max_attempts: MAX_ATTEMPTS,
-        max_wait: DEFAULT_MAX_WAIT,
-        max_bytes: None,
-    };
-
-    /// Fast failover budget for a non-final mirror candidate (Decision 5: 1
-    /// attempt before failing over to the next mirror).
-    fn fast_failover(mut self) -> Self {
-        self.max_attempts = 1;
-        self
-    }
-
-    fn with_max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = Some(max_bytes);
-        self
-    }
-
-    /// [`Self::PRODUCTION`] with the operator overrides applied:
-    /// `FBUILD_DOWNLOAD_MAX_ATTEMPTS` (1-20) and `FBUILD_DOWNLOAD_MAX_WAIT`
-    /// (seconds per wait). Unset or unparsable values keep the defaults.
-    fn from_env() -> Self {
-        Self::PRODUCTION.with_overrides(
-            std::env::var("FBUILD_DOWNLOAD_MAX_ATTEMPTS")
-                .ok()
-                .as_deref(),
-            std::env::var("FBUILD_DOWNLOAD_MAX_WAIT").ok().as_deref(),
-        )
-    }
-
-    fn with_overrides(mut self, attempts: Option<&str>, max_wait: Option<&str>) -> Self {
-        if let Some(n) = attempts.and_then(|v| v.trim().parse::<u32>().ok()) {
-            self.max_attempts = n.clamp(1, 20);
-        }
-        if let Some(secs) = max_wait.and_then(|v| v.trim().parse::<u64>().ok()) {
-            self.max_wait = Duration::from_secs(secs);
-        }
-        self
-    }
-
-    /// Wait after failed `attempt` (1-based). Attempts past the end of the
-    /// schedule repeat its last entry; every wait respects `max_wait`.
-    fn backoff(&self, attempt: u32) -> Duration {
-        let idx = (attempt.saturating_sub(1) as usize).min(self.backoffs.len() - 1);
-        self.backoffs[idx].min(self.max_wait)
-    }
-}
+#[path = "downloader_timing.rs"]
+mod timing;
+use timing::*;
 
 /// Equal jitter: a uniformly random delay in `[delay/2, delay]`, so clients
 /// that failed together do not all come back together.
@@ -149,7 +51,7 @@ async fn open_attempt(
     client: &reqwest::Client,
     url: &str,
 ) -> std::result::Result<reqwest::Response, DownloadAttemptError> {
-    open_attempt_from(client, url, 0)
+    open_attempt_from(client, url, 0, None)
         .await
         .map(|opened| opened.response)
 }
@@ -179,18 +81,25 @@ struct OpenedRange {
 /// legal, and the caller has to notice, because appending a full body onto a
 /// partial file would silently corrupt it. `starts_at` reports what the
 /// server actually did rather than what was asked for (FastLED/fbuild#1370).
+///
+/// `transfer_limit` replaces the client's limit on the whole request; the wait
+/// for the response headers then keeps the client's default limit.
 async fn open_attempt_from(
     client: &reqwest::Client,
     url: &str,
     offset: u64,
+    transfer_limit: Option<Duration>,
 ) -> std::result::Result<OpenedRange, DownloadAttemptError> {
     let mut request = client.get(url);
     if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
     }
-    let response = request
-        .send()
+    if let Some(limit) = transfer_limit {
+        request = request.timeout(limit);
+    }
+    let response = tokio::time::timeout(http::DEFAULT_TIMEOUT, request.send())
         .await
+        .map_err(|_| DownloadAttemptError::NoResponse)?
         .map_err(DownloadAttemptError::Request)?;
     let status = response.status();
 
@@ -667,7 +576,7 @@ async fn fetch_into_part(
 ) -> std::result::Result<AttemptOutcome, DownloadAttemptError> {
     use tokio::io::AsyncWriteExt;
 
-    let opened = open_attempt_from(client, url, offset).await?;
+    let opened = open_attempt_from(client, url, offset, timing.transfer_limit).await?;
     let OpenedRange {
         mut response,
         starts_at,
@@ -795,8 +704,13 @@ async fn stream_response_to_file(
 
     let mut last_report = Instant::now();
     let mut last_pct: u32 = 0;
+    // Only time spent waiting on the network counts, so a busy disk is not
+    // mistaken for a slow server.
+    let mut window_waited = Duration::ZERO;
+    let mut window_bytes: u64 = 0;
 
     loop {
+        let wait_started = Instant::now();
         let chunk = match tokio::time::timeout(timing.chunk_read_timeout, response.chunk()).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Ok((downloaded, None)),
@@ -810,6 +724,7 @@ async fn stream_response_to_file(
                 ));
             }
         };
+        let waited = wait_started.elapsed();
         let next_downloaded = downloaded.saturating_add(chunk.len() as u64);
         if let Some(limit) = timing.max_bytes {
             if next_downloaded > limit {
@@ -829,6 +744,21 @@ async fn stream_response_to_file(
                 error: error.to_string(),
             })?;
         downloaded = next_downloaded;
+        window_waited += waited;
+        window_bytes += chunk.len() as u64;
+        if window_waited >= timing.chunk_read_timeout {
+            if window_bytes < timing.min_window_bytes {
+                return Ok((
+                    downloaded,
+                    Some(DownloadAttemptError::BodyTooSlow {
+                        got: window_bytes,
+                        waited: window_waited,
+                    }),
+                ));
+            }
+            window_waited = Duration::ZERO;
+            window_bytes = 0;
+        }
         maybe_report_progress(
             downloaded,
             total_bytes,
@@ -979,6 +909,10 @@ mod disk_tests;
 #[cfg(test)]
 #[path = "downloader_restart_tests.rs"]
 mod restart_tests;
+
+#[cfg(test)]
+#[path = "downloader_slow_tests.rs"]
+mod slow_tests;
 
 #[cfg(test)]
 #[path = "downloader_gate_tests.rs"]
