@@ -32,7 +32,7 @@ use super::deployer::Esp32Deployer;
 use super::flash_size::ProbeHandover;
 use super::verify::FlashRegion;
 
-/// Budget for [`AppReset`]: opening the port plus a 100 ms pulse.
+/// Budget for [`AppReset`]: opening the port plus two 100 ms waits.
 const APP_RESET_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Resets the chip on a port into its application.
