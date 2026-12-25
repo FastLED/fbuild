@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn gitlink_paths_must_stay_inside_extracted_package() {
         let root = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir(root.path().join("safe")).unwrap();
+        std::fs::create_dir_all(root.path().join("safe")).unwrap();
         assert_eq!(
             checked_submodule_dest(root.path(), "safe").unwrap(),
             NormalizedPath::from(root.path().join("safe").canonicalize().unwrap())

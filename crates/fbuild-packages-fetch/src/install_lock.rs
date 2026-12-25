@@ -64,6 +64,10 @@ pub(crate) fn install_in_progress(install_path: &Path) -> bool {
     lock_dir.exists() && !lock_is_stale(&lock_dir, install_lock_stale_after())
 }
 
+#[expect(
+    clippy::create_dir,
+    reason = "the atomic failure IS the lock: an existing lock dir means a sibling slot is reconciling"
+)]
 pub(crate) fn try_acquire_for_reconciliation(install_path: &Path) -> Option<InstallLockGuard> {
     let path = install_lock_dir(install_path).ok()?;
     std::fs::create_dir(&path).ok()?;
@@ -91,6 +95,10 @@ fn install_lock_dir(install_path: &Path) -> Result<PathBuf> {
     Ok(parent.join(format!(".{file_name}.install.lock")))
 }
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
+#[expect(
+    clippy::create_dir,
+    reason = "the atomic failure IS the lock: an existing lock dir means the package is held by another process"
+)]
 async fn acquire_install_lock_at(
     lock_dir: &Path,
     package_name: &str,
@@ -104,7 +112,8 @@ async fn acquire_install_lock_at(
         match std::fs::create_dir(lock_dir) {
             Ok(()) => {
                 if let Err(e) = write_lock_owner(lock_dir, package_name, package_version) {
-                    let _ = std::fs::remove_dir_all(lock_dir);
+                    // Best-effort release of the half-built lock dir.
+                    std::fs::remove_dir_all(lock_dir).ok();
                     return Err(e);
                 }
                 if logged_wait {

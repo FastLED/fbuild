@@ -238,7 +238,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let units = fbuild_core::platform::fs::legacy_path_units(root.path());
         let directory = root.path().join("d".repeat(246 - units));
-        std::fs::create_dir(&directory).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("123456789.h"), b"header").unwrap();
         validate_extraction_tree(root.path(), root.path(), true).unwrap();
 

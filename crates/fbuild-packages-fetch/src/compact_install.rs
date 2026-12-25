@@ -121,7 +121,7 @@ mod tests {
             let fixture = tempfile::tempdir().unwrap();
             let archive = fixture.path().join("core.zip");
             let staging = fixture.path().join("staging");
-            std::fs::create_dir(&staging).unwrap();
+            std::fs::create_dir_all(&staging).unwrap();
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
             for path in paths {
                 let entry = if wrapper.is_empty() {
@@ -151,7 +151,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let archive = fixture.path().join("toolchain.zip");
         let staging = fixture.path().join("staging");
-        std::fs::create_dir(&staging).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
         for entry in ["toolchain/bin/cc.exe", "toolchain/lib/runtime.a"] {
             zip.start_file(entry, zip::write::SimpleFileOptions::default())

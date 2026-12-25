@@ -15,6 +15,49 @@ fn test_index_open_creates_schema() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "raw connection: the test holds a write transaction to prove the guarded open waits"
+)]
+fn test_open_serializes_behind_a_concurrent_writer() {
+    // Two CI slots can share one cache root (FastLED/fbuild#2410). Opening the
+    // index switches the journal to WAL and then migrates the schema, and both
+    // need a file lock: with SQLite's default 0 ms busy handler the loser of
+    // that race reports SQLITE_BUSY and the whole cache reads as broken. The
+    // 30 s busy_timeout set before either step is what covers them, so this
+    // test holds a write transaction across both and expects the open to wait
+    // for it rather than fail.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = paths::index_path(tmp.path());
+    let release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let holding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let writer = std::thread::spawn({
+        let release = release.clone();
+        let holding = holding.clone();
+        move || {
+            let conn = Connection::open(&db_path).expect("raw writer connection");
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS busy_probe (id INTEGER);
+                 BEGIN IMMEDIATE;
+                 INSERT INTO busy_probe VALUES (1);",
+            )
+            .expect("write transaction");
+            release.wait();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            conn.execute_batch("COMMIT;").expect("commit");
+            holding.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    release.wait();
+    // The writer is inside BEGIN IMMEDIATE by now; a 0 ms busy handler would
+    // answer Busy immediately here.
+    let idx = CacheIndex::open(tmp.path()).expect("open must wait, not report SQLITE_BUSY");
+    writer.join().expect("writer thread");
+    assert!(!holding.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(idx.schema_version().unwrap(), 1);
+}
+
+#[test]
 fn test_index_reopen_preserves_data() {
     let tmp = tempfile::TempDir::new().unwrap();
     {
@@ -381,6 +424,10 @@ fn test_dead_pid_lease_reap_clears_pinned_count() {
 /// `CacheIndex::open` must transparently add the column, and
 /// subsequent `pin()` calls must succeed.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "raw connection: hand-crafts the legacy on-disk schema the migration must upgrade"
+)]
 fn test_legacy_schema_missing_refcount_is_migrated() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = paths::index_path(tmp.path());

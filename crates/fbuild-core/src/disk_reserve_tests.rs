@@ -112,7 +112,7 @@ fn an_unallocatable_reserve_degrades_instead_of_failing() {
     // A directory where the reserve file should be makes creation fail the way
     // a full or read-only volume would.
     let blocked = dir.path().join(EMERGENCY_RESERVE_FILE_NAME);
-    std::fs::create_dir(&blocked).expect("blocking directory");
+    std::fs::create_dir_all(&blocked).expect("blocking directory");
     let reserve = EmergencyReserve::initialize_in(dir.path());
     assert_eq!(reserve.state(), ReserveState::Degraded);
     assert_eq!(reserve.state().as_str(), "degraded");

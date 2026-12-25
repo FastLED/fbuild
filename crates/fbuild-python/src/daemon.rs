@@ -512,7 +512,7 @@ mod tests {
         // daemon's name — otherwise we'd hand Command::new a non-
         // executable path and lose the legitimate PATH fallback.
         let tmp = tempfile::tempdir().expect("create tempdir");
-        fs::create_dir(tmp.path().join(DAEMON_BIN_NAME)).expect("mkdir");
+        fs::create_dir_all(tmp.path().join(DAEMON_BIN_NAME)).expect("mkdir");
         assert!(daemon_in_dir(tmp.path()).is_none());
     }
 

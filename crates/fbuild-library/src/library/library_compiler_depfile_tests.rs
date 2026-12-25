@@ -146,7 +146,7 @@ fn object_needs_rebuild_with_an_unreadable_depfile_rebuilds_instead_of_failing()
     std::fs::write(&source, "#include \"cfg.h\"\n").unwrap();
     std::fs::write(&object, b"obj").unwrap();
     std::fs::write(command_hash_path(&object), "sig-2355").unwrap();
-    std::fs::create_dir(object.with_extension("d")).unwrap();
+    std::fs::create_dir_all(object.with_extension("d")).unwrap();
 
     let verdict = object_needs_rebuild(&source, &object, "sig-2355");
     assert!(

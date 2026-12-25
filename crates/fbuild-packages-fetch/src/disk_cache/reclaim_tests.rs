@@ -331,6 +331,10 @@ fn a_vanished_path_evicts_its_row_instead_of_failing() {
 
 /// Force an entry to the LRU head: `last_used_at` is second-granular, so two
 /// entries recorded in the same second would otherwise tie.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "raw connection: nudges last_used_at so the LRU order is not second-granular"
+)]
 fn make_older(fx: &Fixture, entry: &CacheEntry, seconds: i64) {
     let conn = rusqlite::Connection::open(paths::index_path(fx.root())).expect("index db");
     conn.execute(

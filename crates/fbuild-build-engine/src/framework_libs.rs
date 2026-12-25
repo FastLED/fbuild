@@ -899,7 +899,7 @@ mod local_manifest_error_tests {
         let src = temp.path().join("src");
         let library = temp.path().join("lib/Actual/code");
         std::fs::create_dir_all(&library).unwrap();
-        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("main.cpp"), "#include <Actual.h>\n").unwrap();
         std::fs::write(library.join("Actual.h"), "int actual();\n").unwrap();
         std::fs::write(library.join("actual.cpp"), "int actual(){return 1;}\n").unwrap();

@@ -353,3 +353,9 @@ await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 await_holding_invalid_type = "deny"
 large_futures = "warn"
+# RUST-036 (issue #2637): a concurrent caller makes create_dir fail on an
+# existing directory. RUST-037 (let_underscore_must_use) is sized there, not
+# adopted yet: it flags ~81 sites in fbuild-core alone.
+create_dir = "deny"
+# One guarded SQLite open; the allowlist lives in .clippy.toml.
+disallowed_methods = "deny"

@@ -9,7 +9,7 @@ fn project(
 ) -> tempfile::TempDir {
     let project = tempfile::tempdir().unwrap();
     let path = project.path();
-    std::fs::create_dir(path.join("boards")).unwrap();
+    std::fs::create_dir_all(path.join("boards")).unwrap();
     let mut board: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../fbuild-config/assets/boards/json/ci1306.json"
@@ -34,7 +34,7 @@ fn project(
         path.to_path_buf()
     } else {
         let src = path.join("src");
-        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
         src
     };
     std::fs::write(

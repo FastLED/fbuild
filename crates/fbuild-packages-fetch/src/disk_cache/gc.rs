@@ -320,7 +320,7 @@ fn compact_staging_reconciliation_skips_active_installers() {
     let root = cache.path();
     let target = root.join("1234567890abcdef");
     let staging = root.join("s1234567890abcdef");
-    std::fs::create_dir(&staging).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
     let install = crate::install_lock::try_acquire_for_reconciliation(&target).unwrap();
     let mut report = GcReport::default();
     remove_compact_staging(root, &mut report);
