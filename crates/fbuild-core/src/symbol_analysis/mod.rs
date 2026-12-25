@@ -23,6 +23,7 @@ mod allocated;
 pub mod callgraph;
 pub mod cref;
 pub mod graph;
+mod map_rows;
 pub mod markers;
 pub mod references;
 mod totals;
@@ -31,6 +32,8 @@ pub use references::*;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+use map_rows::{OutputSection, parse_addr_size, push_range};
 
 pub use allocated::retain_allocated_ranges;
 pub use cref::{SymbolReference, parse_cref_table};
@@ -413,7 +416,7 @@ pub fn extract_archive_and_object(src: &str) -> (Option<String>, String) {
 pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
     let mut out = Vec::new();
     let mut in_link_view = false;
-    let mut current_output: Option<String> = None;
+    let mut current_output: Option<OutputSection> = None;
     let mut pending_output: Option<String> = None;
     let mut pending_input_section: Option<String> = None;
 
@@ -432,9 +435,9 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
             // Parse "<sect> 0x<addr> 0x<size>" (anything after is ignored).
             let mut it = raw.split_whitespace();
             let sect = it.next().unwrap_or("");
-            if let (Some(addr_s), Some(_size_s)) = (it.next(), it.next()) {
+            if let (Some(addr_s), Some(size_s)) = (it.next(), it.next()) {
                 if addr_s.starts_with("0x") {
-                    current_output = Some(sect.to_string());
+                    current_output = Some(OutputSection::new(sect, addr_s, size_s));
                     pending_input_section = None;
                     continue;
                 }
@@ -451,8 +454,10 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
         //   B:  " .input.section"  (name on its own line)
         //       "                0x<addr> 0x<size> <source>"
         let stripped = raw.trim_start();
-        if wrapped_output.is_some() && stripped.starts_with("0x") {
-            current_output = wrapped_output;
+        if let (Some(sect), true) = (&wrapped_output, stripped.starts_with("0x")) {
+            let mut it = stripped.split_whitespace();
+            let (addr_s, size_s) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+            current_output = Some(OutputSection::new(sect, addr_s, size_s));
             pending_input_section = None;
             continue;
         }
@@ -466,27 +471,10 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
         if stripped.starts_with('.') {
             let mut it = stripped.split_whitespace();
             let sect = it.next().unwrap_or("").to_string();
-            if let (Some(a), Some(s)) = (it.next(), it.next()) {
-                if a.starts_with("0x") && s.starts_with("0x") {
-                    let src = it.collect::<Vec<_>>().join(" ");
-                    let addr = u64::from_str_radix(&a[2..], 16).unwrap_or(0);
-                    let size = u64::from_str_radix(&s[2..], 16).unwrap_or(0);
-                    pending_input_section = None;
-                    if size > 0 && addr != 0 && !src.is_empty() {
-                        if let Some(ref out_sect) = current_output {
-                            let (archive, object) = extract_archive_and_object(&src);
-                            out.push(InputSectionRange {
-                                addr,
-                                size,
-                                output_section: out_sect.clone(),
-                                input_section: sect,
-                                archive,
-                                object,
-                            });
-                        }
-                    }
-                    continue;
-                }
+            if let Some((addr, size)) = parse_addr_size(&mut it) {
+                pending_input_section = None;
+                push_range(&mut out, current_output.as_ref(), sect, addr, size, it);
+                continue;
             }
             // It's just the input section name; stash for the next line.
             pending_input_section = Some(sect);
@@ -496,25 +484,8 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
         // Form B continuation: addr + size + source.
         if let Some(name) = pending_input_section.take() {
             let mut it = stripped.split_whitespace();
-            if let (Some(a), Some(s)) = (it.next(), it.next()) {
-                if a.starts_with("0x") && s.starts_with("0x") {
-                    let src = it.collect::<Vec<_>>().join(" ");
-                    let addr = u64::from_str_radix(&a[2..], 16).unwrap_or(0);
-                    let size = u64::from_str_radix(&s[2..], 16).unwrap_or(0);
-                    if size > 0 && addr != 0 && !src.is_empty() {
-                        if let Some(ref out_sect) = current_output {
-                            let (archive, object) = extract_archive_and_object(&src);
-                            out.push(InputSectionRange {
-                                addr,
-                                size,
-                                output_section: out_sect.clone(),
-                                input_section: name,
-                                archive,
-                                object,
-                            });
-                        }
-                    }
-                }
+            if let Some((addr, size)) = parse_addr_size(&mut it) {
+                push_range(&mut out, current_output.as_ref(), name, addr, size, it);
             }
         }
     }
@@ -959,3 +930,5 @@ fn sym_type_for_synth(output_section: &str) -> char {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod zero_base_tests;

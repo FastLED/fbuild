@@ -211,7 +211,7 @@ impl Linker for AvrLinker {
         // upper bound for the largest AVR sketches.
         let result = run_command(
             &args_ref,
-            None,
+            extra.project_cwd(),
             None,
             Some(std::time::Duration::from_secs(180)),
         )

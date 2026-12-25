@@ -301,6 +301,63 @@ fn client_recovers_after_daemon_is_killed_uncleanly() {
     daemon_guard.disarm();
 }
 
+/// FastLED/fbuild#2638: the daemon outlives the checkout it was started from.
+/// esptool calls `getcwd()`, which fails in a deleted directory, so the build
+/// stopped at `elf2image` after a good compile and link.
+///
+/// Uses the ambient `FBUILD_CACHE_DIR`, or an empty one, which downloads the
+/// ESP32-C5 toolchain.
+#[test]
+#[ignore = "real ESP32 build through real fbuild + fbuild-daemon binaries (#2638)"]
+fn builds_after_the_directory_that_started_the_daemon_is_deleted() {
+    let home = real_home().expect("home directory");
+    let lock_path = dev_root_owner_lock(&home);
+    match RootOwnershipGuard::try_acquire_at(lock_path.as_path()) {
+        Ok(Some(guard)) => drop(guard),
+        other => panic!("a dev daemon holds {lock_path:?}: {}", other.is_err()),
+    }
+
+    let empty_cache = tempfile::tempdir().expect("temp cache dir");
+    let cache = std::env::var_os("FBUILD_CACHE_DIR")
+        .map_or_else(|| empty_cache.path().into(), NormalizedPath::new);
+    let port = free_port();
+    let _daemon = TestDaemonGuard::new(port, &cache);
+
+    let starter = tempfile::tempdir().expect("temp starting directory");
+    let started = cli_command(&["daemon", "restart"], port, &cache)
+        .current_dir(starter.path())
+        .status()
+        .expect("spawn fbuild CLI");
+    assert!(started.success(), "starting the daemon must succeed");
+    starter.close().expect("delete the starting directory");
+
+    let project = tempfile::tempdir().expect("temp project");
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::write(
+        project.path().join("platformio.ini"),
+        "[env:esp32c5]\nplatform = espressif32\nboard = esp32-c5-devkitc-1\nframework = arduino\n",
+    )
+    .unwrap();
+    // Unique on every run: for a known image the cache supplies `firmware.bin`,
+    // and the esptool step that needs a working directory never runs.
+    let marker = project.path().file_name().unwrap().to_string_lossy();
+    std::fs::write(
+        project.path().join("src/main.ino"),
+        format!("void setup() {{ Serial.println(\"{marker}\"); }}\nvoid loop() {{}}\n"),
+    )
+    .unwrap();
+    let output = cli_command(&["build", ".", "-e", "esp32c5"], port, &cache)
+        .current_dir(project.path())
+        .output()
+        .expect("spawn fbuild CLI");
+    assert!(
+        output.status.success(),
+        "build after the starting directory was deleted:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 // ---------------------------------------------------------------
 // #1329 AC5 — the daemon survives a REAL full flash (HIL).
 //

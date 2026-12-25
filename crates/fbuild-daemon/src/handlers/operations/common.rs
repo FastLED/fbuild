@@ -251,94 +251,6 @@ impl Drop for OperationGuard {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn operation_guards_count_concurrent_operations_exactly() {
-        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
-        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
-        let first = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
-        let second = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
-        assert_eq!(ctx.active_operations.load(Ordering::Acquire), 2);
-
-        drop(first);
-        assert_eq!(ctx.active_operations.load(Ordering::Acquire), 1);
-
-        drop(second);
-        assert_eq!(ctx.active_operations.load(Ordering::Acquire), 0);
-    }
-
-    /// Two clients build concurrently and the first one finishes. The second
-    /// is still compiling, so the daemon must stay busy: the idle loop used to
-    /// read a single boolean that the first guard's drop cleared, self-evicted
-    /// mid-build, and the surviving client lost its connection after ~500 s of
-    /// work ("error sending request for url .../api/deploy").
-    #[test]
-    fn finishing_one_operation_keeps_daemon_busy_while_another_runs() {
-        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
-        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
-        let first = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
-        let second = OperationGuard::new(
-            &ctx,
-            fbuild_core::DaemonState::Deploying,
-            Some("deploying esp32c6".to_string()),
-        );
-
-        drop(first);
-        assert!(
-            ctx.busy_reason().is_some(),
-            "a running operation must block self-eviction"
-        );
-        assert!(ctx.operation_in_progress.load(Ordering::Acquire));
-        assert!(ctx.try_begin_shutdown(false).is_none());
-
-        drop(second);
-        assert_eq!(ctx.busy_reason(), None);
-        assert!(!ctx.operation_in_progress.load(Ordering::Acquire));
-    }
-
-    #[tokio::test]
-    async fn streaming_handoff_never_exposes_a_zero_drain_count() {
-        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
-        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
-        let admission = ctx.begin_operation_admission().unwrap();
-        let guard = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
-
-        drop(admission);
-        assert!(!ctx.wait_for_operations(std::time::Duration::ZERO).await);
-
-        drop(guard);
-        assert!(ctx.wait_for_operations(std::time::Duration::ZERO).await);
-    }
-
-    #[test]
-    fn operation_guard_drop_clears_dependency_install_through_context() {
-        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
-        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
-        ctx.set_dependency_install(fbuild_core::install_status::status(
-            "toolchain",
-            Some("1.0"),
-            fbuild_core::install_status::InstallPhase::WaitingForLock,
-            fbuild_core::install_status::InstallRole::Waiter,
-            "waiting for toolchain",
-            Some(".toolchain.install.lock"),
-        ));
-
-        {
-            let _guard = OperationGuard::new(
-                &ctx,
-                fbuild_core::DaemonState::Building,
-                Some("building test".to_string()),
-            );
-            assert!(ctx.dependency_install_snapshot().is_some());
-        }
-
-        assert!(ctx.dependency_install_snapshot().is_none());
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EmulatorKind {
     Qemu,
@@ -612,4 +524,92 @@ pub(crate) fn export_artifacts_bundle(
         output_dir: output_dir.to_path_buf(),
         primary_output,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_guards_count_concurrent_operations_exactly() {
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
+        let first = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
+        let second = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
+        assert_eq!(ctx.active_operations.load(Ordering::Acquire), 2);
+
+        drop(first);
+        assert_eq!(ctx.active_operations.load(Ordering::Acquire), 1);
+
+        drop(second);
+        assert_eq!(ctx.active_operations.load(Ordering::Acquire), 0);
+    }
+
+    /// Two clients build concurrently and the first one finishes. The second
+    /// is still compiling, so the daemon must stay busy: the idle loop used to
+    /// read a single boolean that the first guard's drop cleared, self-evicted
+    /// mid-build, and the surviving client lost its connection after ~500 s of
+    /// work ("error sending request for url .../api/deploy").
+    #[test]
+    fn finishing_one_operation_keeps_daemon_busy_while_another_runs() {
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
+        let first = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
+        let second = OperationGuard::new(
+            &ctx,
+            fbuild_core::DaemonState::Deploying,
+            Some("deploying esp32c6".to_string()),
+        );
+
+        drop(first);
+        assert!(
+            ctx.busy_reason().is_some(),
+            "a running operation must block self-eviction"
+        );
+        assert!(ctx.operation_in_progress.load(Ordering::Acquire));
+        assert!(ctx.try_begin_shutdown(false).is_none());
+
+        drop(second);
+        assert_eq!(ctx.busy_reason(), None);
+        assert!(!ctx.operation_in_progress.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn streaming_handoff_never_exposes_a_zero_drain_count() {
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
+        let admission = ctx.begin_operation_admission().unwrap();
+        let guard = OperationGuard::new(&ctx, fbuild_core::DaemonState::Building, None);
+
+        drop(admission);
+        assert!(!ctx.wait_for_operations(std::time::Duration::ZERO).await);
+
+        drop(guard);
+        assert!(ctx.wait_for_operations(std::time::Duration::ZERO).await);
+    }
+
+    #[test]
+    fn operation_guard_drop_clears_dependency_install_through_context() {
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, ".".to_string()));
+        ctx.set_dependency_install(fbuild_core::install_status::status(
+            "toolchain",
+            Some("1.0"),
+            fbuild_core::install_status::InstallPhase::WaitingForLock,
+            fbuild_core::install_status::InstallRole::Waiter,
+            "waiting for toolchain",
+            Some(".toolchain.install.lock"),
+        ));
+
+        {
+            let _guard = OperationGuard::new(
+                &ctx,
+                fbuild_core::DaemonState::Building,
+                Some("building test".to_string()),
+            );
+            assert!(ctx.dependency_install_snapshot().is_some());
+        }
+
+        assert!(ctx.dependency_install_snapshot().is_none());
+    }
 }

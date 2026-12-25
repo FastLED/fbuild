@@ -206,28 +206,45 @@ mod tests {
         assert_eq!(detect_platform_for_reset("unknown_board"), "generic");
     }
 
-    #[test]
-    fn reset_esp32_lines_holds_dtr_low_across_rts_pulse_and_avoids_rom_download_mode() {
-        let mut port = RecordingPort::new_os_open_default();
-        reset_esp32_lines(&mut port).expect("reset_esp32_lines should succeed");
+    /// How the USB-Serial/JTAG block boots after `states`, starting from a port
+    /// the OS just opened: `(DTR, RTS) = (1, 0)` latches the download strap,
+    /// `(0, 0)` clears it, `(0, 1)` resets the chip and samples it. Matches the
+    /// ROM boot line an ESP32-C6 prints (FastLED/fbuild#2628).
+    fn boots_into_flash(mut strap: bool, states: &[(bool, bool)]) -> Option<bool> {
+        let mut boot = None;
+        let mut last = (true, true);
+        for &state in states {
+            match state {
+                (true, false) => strap = true,
+                (false, false) => strap = false,
+                (false, true) if last != state => boot = Some(!strap),
+                _ => {}
+            }
+            last = state;
+        }
+        boot
+    }
 
-        assert!(
-            !port.states.contains(&(true, false)),
-            "ESP32 reset must never enter (DTR=true, RTS=false) (ROM download mode); \
-             observed states: {:?}, events: {:?}",
-            port.states,
-            port.events
-        );
-        assert_eq!(
-            port.events,
-            vec![("DTR", false), ("RTS", true), ("RTS", false)],
-            "ESP32 reset must keep DTR=false across RTS=true -> RTS=false (boot from flash)"
-        );
-        assert_eq!(
-            (port.dtr, port.rts),
-            (false, false),
-            "ESP32 reset must finish in (DTR=false, RTS=false) flash-boot idle state"
-        );
+    /// esptool's final reset after a `--before no-reset` write leaves the
+    /// strap latched, and it survives into the next open when the port does
+    /// not drop its lines on close. The reset has to boot flash regardless.
+    #[test]
+    fn reset_esp32_lines_boots_flash_even_with_the_download_strap_latched() {
+        for strap in [false, true] {
+            let mut port = RecordingPort::new_os_open_default();
+            reset_esp32_lines(&mut port).expect("reset_esp32_lines should succeed");
+            assert_eq!(
+                boots_into_flash(strap, &port.states),
+                Some(true),
+                "strap latched before the reset: {strap}; states: {:?}",
+                port.states
+            );
+            assert_eq!(
+                (port.dtr, port.rts),
+                (false, false),
+                "ESP32 reset must finish in the flash-boot idle state"
+            );
+        }
     }
 
     #[test]
@@ -242,7 +259,7 @@ mod tests {
             "expected SerialError, got {err:?}"
         );
         assert!(
-            dtr_fail_port.events.is_empty(),
+            !dtr_fail_port.events.contains(&("RTS", true)),
             "DTR failure must short-circuit before pulsing RTS"
         );
 
