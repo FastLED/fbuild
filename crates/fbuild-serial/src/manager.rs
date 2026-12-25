@@ -101,7 +101,7 @@ fn now_unix_millis() -> u64 {
 }
 
 fn millis_to_unix_secs(ms: u64) -> Option<f64> {
-    (ms > 0).then(|| ms as f64 / 1000.0)
+    (ms > 0).then_some(ms as f64 / 1000.0)
 }
 
 /// Per-port output buffer shared with the background reader. Separate from

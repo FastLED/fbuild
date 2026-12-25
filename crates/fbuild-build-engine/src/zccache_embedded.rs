@@ -38,7 +38,9 @@
 //! `<fbuild_root>/zccache/` (i.e. `~/.fbuild/<mode>/zccache/`).
 //! Created if missing during [`FbuildZccacheService::start`].
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use zccache::audit::{AuditContext, AuditId, AuditMode};
@@ -441,9 +443,12 @@ impl FbuildZccacheService {
             env,
             stdin: Vec::new(),
         };
-        let resp = self
-            .inner
-            .compile(req)
+        // Type-erased so callers need not prove zccache's deeply nested future
+        // `Send` again: that passes rustc's default recursion limit, which
+        // becomes a hard error (rust-lang/rust#159228).
+        let compile: Pin<Box<dyn Future<Output = _> + Send + '_>> =
+            Box::pin(self.inner.compile(req));
+        let resp = compile
             .await
             .map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?;
         Ok(EmbeddedCompileOutcome {

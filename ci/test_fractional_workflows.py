@@ -947,7 +947,7 @@ class FractionalWorkflowTests(unittest.TestCase):
             for step in dylint["jobs"]["dylint"]["steps"]
             if is_setup_soldr_step(step)
         )
-        self.assertEqual("dylint-unified-v2", setup["with"]["cache-key-suffix"])
+        self.assertEqual("dylint-unified-nightly", setup["with"]["cache-key-suffix"])
         lint_job = dylint["jobs"]["dylint"]
         self.assertEqual("${{ !cancelled() }}", lint_job["if"])
         self.assertEqual("pool", lint_job["needs"])

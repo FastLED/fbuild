@@ -1,4 +1,6 @@
 [toolchain]
-channel = "1.98.1"
+# The nightly dylints/fbuild_dylints pins, so builds, Clippy and Dylint share
+# compiled dependencies (forge-ci/soldr#5277). Bump them together.
+channel = "nightly-2026-11-13"
 profile = "minimal"
 components = ["rustfmt", "clippy"]

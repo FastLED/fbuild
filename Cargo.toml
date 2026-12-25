@@ -39,6 +39,9 @@ libraries = [{ path = "dylints/fbuild_dylints" }]
 # no longer carries cargo-zigbuild or cargo-xwin for any of them.
 # See agents/docs/cross-compilation.md.
 [workspace.metadata.soldr]
+# The root builds on a nightly; rejecting `#![feature(...)]` in workspace crates
+# keeps a return to stable possible.
+allow_features = []
 targets = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
@@ -61,7 +64,6 @@ version = "2.5.60"
 edition = "2021"
 rust-version = "1.98.1"
 license = "AGPL-3.0-only"
-repository = "https://github.com/fastled/fbuild"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "fs", "signal"] }
@@ -77,10 +79,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-hyper = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "stream", "rustls-tls"] }
 semver = "1"
-tokio-serial = "5"
 # `usbportinfo-interface` exposes `UsbPortInfo.interface` (the composite
 # `MI_xx` index), used by fbuild-serial's Windows enumerator to disambiguate
 # multi-function devices (e.g. Teensy Serial vs Serial+MIDI). FastLED/fbuild#962.

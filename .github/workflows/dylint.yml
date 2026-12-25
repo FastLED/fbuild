@@ -131,8 +131,10 @@ jobs:
           dylint: true
           dylint-foundation-cache: true
           dylint-output-cache: true
-          toolchain: 1.98.1
-          cache-key-suffix: dylint-unified-v2
+          toolchain: nightly-2026-11-13
+          # setup-soldr's Dylint cache key ignores the root toolchain, and a
+          # nightly saved by a stable-root run lacks clippy.
+          cache-key-suffix: dylint-unified-nightly
           # RUN-007 forge-ci first: cook the dependency layer on the Dell
           # (self-hosted, persistent node cache); hosted fallback keeps `none`.
           # setup-soldr defaults prebuild-deps-flags to `--release`, so clear

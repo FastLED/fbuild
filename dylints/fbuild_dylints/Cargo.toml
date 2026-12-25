@@ -11,6 +11,10 @@ description = "fbuild's custom Dylint lints, consolidated into one library (Fast
 edition = "2021"
 publish = false
 
+# Its own workspace, so the root's `allow_features = []` does not apply: a lint
+# library needs `rustc_private`.
+[workspace]
+
 [lib]
 crate-type = ["cdylib"]
 
