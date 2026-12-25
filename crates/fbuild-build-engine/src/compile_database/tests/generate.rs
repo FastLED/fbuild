@@ -495,3 +495,28 @@ fn test_generate_entries_output_in_build_dir() {
         output
     );
 }
+
+#[test]
+fn test_generate_entries_arguments_are_argv_not_shell_text() {
+    // FastLED/fbuild#2616: board defines carry `\"` for response files and
+    // shells. `arguments` is the argv the compiler receives, where the
+    // backslashes are gone.
+    let entries = generate_entries(
+        Path::new("/usr/bin/gcc"),
+        Path::new("/usr/bin/g++"),
+        &[],
+        &[r#"-DVARIANT_H=\"variant_CH32V003F4.h\""#.to_string()],
+        &[],
+        &[r#"-DARDUINO_BOARD=\"CH32V003F4\""#.to_string()],
+        &[PathBuf::from("main.cpp")],
+        Path::new("/build"),
+        Path::new("/project"),
+    );
+    let args = &entries[0].arguments;
+    assert!(
+        args.contains(&r#"-DVARIANT_H="variant_CH32V003F4.h""#.to_string()),
+        "{args:?}"
+    );
+    assert!(args.contains(&r#"-DARDUINO_BOARD="CH32V003F4""#.to_string()));
+    assert!(!args.iter().any(|a| a.contains('\\')), "{args:?}");
+}
