@@ -7,8 +7,10 @@
 use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fbuild_core::path::NormalizedPath;
+use fbuild_core::{FbuildError, Result};
 use sha2::{Digest, Sha256};
 
 /// Memoized `<compiler> -dumpversion` output, keyed by
@@ -23,6 +25,12 @@ use sha2::{Digest, Sha256};
 /// signatures and the build log's toolchain line.
 type VersionSlot = Arc<tokio::sync::OnceCell<String>>;
 static COMPILER_VERSIONS: OnceLock<Mutex<HashMap<String, VersionSlot>>> = OnceLock::new();
+
+/// `-dumpversion` is trivial, but 5 seconds were not enough on a busy host
+/// (FastLED/fbuild#2649).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Covers one probe of another caller plus an own one.
+const PROBE_BRIDGE_TIMEOUT: Duration = Duration::from_secs(65);
 
 /// Stable fingerprint of a compile invocation, used for incremental rebuild
 /// invalidation.
@@ -314,12 +322,43 @@ fn version_slot(path: &Path) -> VersionSlot {
 }
 
 /// `<compiler> -dumpversion`, probed at most once per compiler (see
-/// `COMPILER_VERSIONS`). Empty when the probe fails.
-pub async fn cached_compiler_version(path: &Path) -> String {
+/// `COMPILER_VERSIONS`). A failure is not remembered: the next caller probes
+/// again, because a slow answer usually means a busy computer.
+pub async fn cached_compiler_version(path: &Path) -> Result<String> {
+    compiler_version_within(path, PROBE_TIMEOUT).await
+}
+
+async fn compiler_version_within(path: &Path, limit: Duration) -> Result<String> {
     version_slot(path)
-        .get_or_init(|| probe_compiler_version(path))
+        .get_or_try_init(|| probe_compiler_version(path, limit))
         .await
-        .clone()
+        .cloned()
+}
+
+/// Read both compiler versions before a build computes its first signature.
+///
+/// Only a timeout stops the build. A compiler that cannot run at all is
+/// reported better by the first compile.
+pub async fn require_compiler_versions(compiler: &dyn crate::compiler::Compiler) -> Result<()> {
+    for path in [compiler.gcc_path(), compiler.gxx_path()] {
+        if let Err(error @ FbuildError::Timeout(_)) = cached_compiler_version(path).await {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Stands in for a version that could not be read. It differs in every
+/// process, so such a signature never matches one from another daemon, and two
+/// versions of a compiler can never share a cache entry through it.
+fn unknown_version() -> &'static str {
+    static UNKNOWN: OnceLock<String> = OnceLock::new();
+    UNKNOWN.get_or_init(|| {
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        format!("unknown-{}-{started}", std::process::id())
+    })
 }
 
 fn compiler_version(path: &Path) -> String {
@@ -332,57 +371,64 @@ fn compiler_version(path: &Path) -> String {
     // method, so bridge to the ambient tokio runtime via `block_in_place` +
     // `block_on`. This is safe because the daemon runs on a multi-thread
     // tokio runtime and `block_in_place` permits this exact pattern.
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => tokio::task::block_in_place(|| {
-            const PROBE_BRIDGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-            let _ticket = fbuild_core::wait_watchdog::WaitTicket::enter(
-                "rebuild_signature::compiler_version",
-                PROBE_BRIDGE_TIMEOUT,
+    // Builds have filled the slot by now (`require_compiler_versions`).
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        // Only unit tests have no runtime.
+        return unknown_version().to_string();
+    };
+    let probed = tokio::task::block_in_place(|| {
+        let _ticket = fbuild_core::wait_watchdog::WaitTicket::enter(
+            "rebuild_signature::compiler_version",
+            PROBE_BRIDGE_TIMEOUT,
+        );
+        handle.block_on(tokio::time::timeout(
+            PROBE_BRIDGE_TIMEOUT,
+            cached_compiler_version(path),
+        ))
+    });
+    match probed {
+        Ok(Ok(version)) => version,
+        Ok(Err(error)) => {
+            tracing::warn!("{error}");
+            unknown_version().to_string()
+        }
+        Err(_) => {
+            tracing::warn!(
+                compiler = %path.display(),
+                timeout_secs = PROBE_BRIDGE_TIMEOUT.as_secs(),
+                "compiler version probe bridge timed out (FastLED/fbuild#2422)"
             );
-            handle.block_on(async {
-                match tokio::time::timeout(
-                    PROBE_BRIDGE_TIMEOUT,
-                    slot.get_or_init(|| probe_compiler_version(path)),
-                )
-                .await
-                {
-                    Ok(version) => version.clone(),
-                    Err(_) => {
-                        tracing::warn!(
-                            compiler = %path.display(),
-                            timeout_secs = PROBE_BRIDGE_TIMEOUT.as_secs(),
-                            "compiler version probe bridge timed out (FastLED/fbuild#2422)"
-                        );
-                        String::new()
-                    }
-                }
-            })
-        }),
-        // No ambient runtime — happens in unit-test contexts that don't spin
-        // up a tokio runtime. Returning an empty version (uncached) is a
-        // graceful degradation: rebuild-signature loses the compiler-version
-        // contribution but still encodes path + flags, which is enough for
-        // the tests that don't touch a real toolchain.
-        Err(_) => String::new(),
+            unknown_version().to_string()
+        }
     }
 }
 
-async fn probe_compiler_version(path: &Path) -> String {
+/// `limit` keeps a hung toolchain binary (corrupt EXE, missing-DLL hang on
+/// Windows) from blocking the build forever (FastLED/fbuild#809).
+async fn probe_compiler_version(path: &Path, limit: Duration) -> Result<String> {
     let program = path.to_string_lossy().to_string();
-    // FastLED/fbuild#809: `gcc -dumpversion` is trivial; a hung toolchain
-    // binary (corrupt EXE, missing-DLL hang on Windows) should not block
-    // the whole pipeline.
-    match fbuild_core::subprocess::run_command(
+    let output = fbuild_core::subprocess::run_command(
         &[program.as_str(), "-dumpversion"],
         None,
         None,
-        Some(std::time::Duration::from_secs(5)),
+        Some(limit),
     )
     .await
-    {
-        Ok(output) if output.success() => output.stdout.trim().to_string(),
-        _ => String::new(),
+    .map_err(|error| match error {
+        FbuildError::Timeout(_) => FbuildError::Timeout(format!(
+            "{program} did not report its version within {}s; the computer may be overloaded, or \
+             the toolchain is damaged. Please run the build again",
+            limit.as_secs()
+        )),
+        other => other,
+    })?;
+    let version = output.stdout.trim();
+    if !output.success() || version.is_empty() {
+        return Err(FbuildError::BuildFailed(format!(
+            "{program} -dumpversion reported no version"
+        )));
     }
+    Ok(version.to_string())
 }
 
 #[cfg(test)]
@@ -415,7 +461,7 @@ mod tests {
         for i in 0..16 {
             let gcc = gcc.clone();
             if i % 2 == 0 {
-                callers.spawn(async move { cached_compiler_version(&gcc).await });
+                callers.spawn(async move { cached_compiler_version(&gcc).await.unwrap() });
             } else {
                 callers.spawn_blocking(move || compiler_version(&gcc));
             }
@@ -427,6 +473,45 @@ mod tests {
 
         let probes = std::fs::read_to_string(&log).unwrap().lines().count();
         assert_eq!(probes, 1, "16 concurrent callers spawned {probes} probes");
+    }
+
+    /// A compiler that answers too late must neither count as version "" nor
+    /// stay unknown for the rest of the daemon's life.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_compiler_version_is_an_error_and_is_probed_again() {
+        // The fake compiler is a POSIX shell script.
+        if fbuild_core::platform::host::is_windows() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let ready = tmp.path().join("ready");
+        let gcc = tmp.path().join("avr-gcc");
+        std::fs::write(
+            &gcc,
+            format!(
+                "#!/bin/sh\n[ -e '{}' ] || exec sleep 60\necho 7.3.0\n",
+                ready.display()
+            ),
+        )
+        .unwrap();
+        fbuild_core::platform::fs::set_executable(&gcc).unwrap();
+
+        let late = compiler_version_within(&gcc, Duration::from_millis(500)).await;
+        assert!(matches!(late, Err(FbuildError::Timeout(_))), "{late:?}");
+
+        std::fs::write(&ready, "").unwrap();
+        assert_eq!(cached_compiler_version(&gcc).await.unwrap(), "7.3.0");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_compiler_version_is_never_empty() {
+        let gcc = Path::new("/no/such/avr-gcc");
+        assert!(cached_compiler_version(gcc).await.is_err());
+        assert_eq!(
+            compiler_identity(gcc),
+            format!("avr-gcc\0{}", unknown_version())
+        );
+        assert!(unknown_version().starts_with("unknown-"));
     }
 
     /// The `-fdebug-prefix-map=<project>=.` flag (FastLED/fbuild#1414) names

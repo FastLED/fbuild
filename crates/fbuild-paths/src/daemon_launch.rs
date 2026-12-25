@@ -67,11 +67,12 @@ mod tests {
     #[test]
     fn only_relative_fbuild_path_overrides_are_rewritten() {
         let here = std::env::current_dir().unwrap();
+        let qemu = Path::new("tools").join("qemu");
         let absolute = here.join("cache");
         let rewritten = absolute_path_overrides(
             [
                 ("FBUILD_CACHE_DIR", "my-cache"),
-                ("FBUILD_QEMU_XTENSA_PATH", "tools/qemu"),
+                ("FBUILD_QEMU_XTENSA_PATH", qemu.to_str().unwrap()),
                 ("FBUILD_ESPTOOL_PATH", "esptool"),
                 ("FBUILD_ZCCACHE_ROOT", absolute.to_str().unwrap()),
                 ("FBUILD_BUILD_DIR", ""),
@@ -84,7 +85,7 @@ mod tests {
             rewritten,
             [
                 ("FBUILD_CACHE_DIR", "my-cache"),
-                ("FBUILD_QEMU_XTENSA_PATH", "tools/qemu"),
+                ("FBUILD_QEMU_XTENSA_PATH", qemu.to_str().unwrap()),
             ]
             .map(|(key, value)| (OsString::from(key), here.join(value).into_os_string()))
         );

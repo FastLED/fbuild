@@ -612,6 +612,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
         // `--clean` resets only the project build directory. Framework core
         // objects are content-addressed global artifacts, so hydrate them even
         // for a clean build; `--clean-all` is the explicit cache eviction path.
+        crate::compiler::require_compiler_versions(&compiler).await?;
         let core_cache = crate::framework_core_cache::FrameworkCoreCache::new(
             &params.project_dir,
             "esp32",

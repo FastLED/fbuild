@@ -176,9 +176,9 @@ pub fn generate_compile_db(
 /// warm build spawns nothing and a cold one probes each compiler once
 /// (FastLED/fbuild#1466).
 pub async fn log_toolchain_version(gcc_path: &Path, label: &str, build_log: &mut BuildLog) {
-    let version = crate::rebuild_signature::cached_compiler_version(gcc_path).await;
-    if !version.is_empty() {
-        crate::build_output::log_toolchain_version(build_log, label, &version);
+    match crate::rebuild_signature::cached_compiler_version(gcc_path).await {
+        Ok(version) => crate::build_output::log_toolchain_version(build_log, label, &version),
+        Err(error) => tracing::warn!("{error}"),
     }
 }
 

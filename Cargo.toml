@@ -336,13 +336,19 @@ codegen-units = 1
 # It only reads the dynamic symbol table, so the full `release` optimization and
 # `split-debuginfo = "packed"` are pure wall-clock there -- measured 16+ min cold
 # for the daemon alone. soldr's `_build-and-test.yml` uses the same shape.
+# The workspace crates stay at `opt-level = 2`: below that rustc does not inline
+# across crates, and an error that only an optimizing build reports stays hidden
+# until the release. Dependencies need no such check.
 [profile.ci-release]
 inherits = "release"
-opt-level = 1
+opt-level = 2
 lto = false
 codegen-units = 16
 debug = false
 strip = "symbols"
+
+[profile.ci-release.package."*"]
+opt-level = 1
 
 [workspace.lints.clippy]
 cognitive_complexity = "warn"

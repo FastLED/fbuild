@@ -59,7 +59,7 @@ Four profiles in the root `Cargo.toml` are load-bearing for CI wall clock, and
 | `dev` | `opt-level` 0, `debug = "line-tables-only"`, third-party `debug = false` | `pip install`, `uv sync`, local iteration |
 | `test` | same as `dev` (aligned in #2411) | `soldr cargo test`, the `linux / Check` lane |
 | `release` | `opt-level` 3, `split-debuginfo = "packed"` | every non-`dist` release lane |
-| `ci-release` | `inherits = "release"`, `opt-level` 1, `lto = false`, `codegen-units` 16, `debug = false`, `strip = "symbols"` | `check-ubuntu.yml:glibc-floor` only |
+| `ci-release` | `inherits = "release"`, `opt-level` 2 (dependencies 1), `lto = false`, `codegen-units` 16, `debug = false`, `strip = "symbols"` | `check-ubuntu.yml:glibc-floor` only |
 | `dist` | `inherits = "release"`, `lto = "fat"`, `codegen-units` 1 | `release-auto.yml` only |
 
 Three rules that are easy to undo and expensive to rediscover:

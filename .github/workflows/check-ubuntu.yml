@@ -409,7 +409,7 @@ jobs:
         run: uv run --no-project python -m unittest ci.test_check_glibc_floor
       # FastLED/fbuild#2411: the floor is a property of the *dynamic symbol
       # table*, which does not depend on the optimizer or on debug info -- so
-      # this lane verifies `[profile.ci-release]` (opt-level 1, no LTO, no
+      # this lane verifies `[profile.ci-release]` (opt-level 2 for our own crates, no LTO, no
       # DWARF) instead of the 16-min `--release` build. The profile only ever
       # differs from `release` in codegen settings; ci/test_check_cargo_profiles.py
       # pins that and the floor parity between the two profiles.
