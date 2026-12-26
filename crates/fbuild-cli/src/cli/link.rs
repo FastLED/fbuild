@@ -254,7 +254,7 @@ pub async fn run(action: Option<Action>, host: Option<String>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::args::{Cli, Commands};
     use super::Action;
     use clap::Parser;
@@ -284,7 +284,7 @@ mod tests {
 
     /// Tests that swap HOME serialize on this lock: HOME is process-global and
     /// the tool paths resolve through it.
-    static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// A private HOME per test so the session and selection files never touch
     /// the developer's real `~/.fbuild`.
