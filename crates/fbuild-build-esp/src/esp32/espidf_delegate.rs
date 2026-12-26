@@ -38,6 +38,7 @@ use fbuild_toolchain::toolchain::{
 
 use super::espidf_artifacts::{IdfArtifacts, discover_and_publish};
 use super::espidf_compile_db;
+use super::espidf_sdkconfig::SketchSdkconfig;
 use super::orchestrator::helpers::{IdfCmakeProof, esp32_idf_cmake_stack_summary};
 
 /// `platformio.ini` key that opts an environment into the delegated build.
@@ -318,9 +319,9 @@ pub(super) struct IdfBuildRequest {
     pub build_dir: NormalizedPath,
     /// IDF target name (`esp32s3`, `esp32c5`, ...).
     pub chip: String,
-    /// fbuild's own `SDKCONFIG_DEFAULTS` entry, when the chip has more than one
-    /// silicon family (ESP32-P4 rev-3 vs pre-rev-3).
-    pub sdkconfig_defaults: Option<NormalizedPath>,
+    /// The `SDKCONFIG_DEFAULTS` value, when IDF's own lookup would miss an
+    /// entry: a silicon family (ESP32-P4) or a sketch-side input.
+    pub sdkconfig_defaults: Option<String>,
 }
 
 /// The delegated build's result, with the streams of both steps.
@@ -444,7 +445,7 @@ impl IdfDelegate {
 
     /// The child environment: IDF variables from the install, plus `PATH` with
     /// the profile's directories *prepended* to the host's, plus the
-    /// `SDKCONFIG_DEFAULTS` list when the board needs a silicon family.
+    /// `SDKCONFIG_DEFAULTS` list when the request carries one.
     fn env(&self, request: &IdfBuildRequest) -> Result<Vec<(String, String)>> {
         let mut env: Vec<(String, String)> = self
             .installed
@@ -453,37 +454,11 @@ impl IdfDelegate {
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
         env.push(("PATH".to_string(), prefixed_path(&self.installed)?));
-        if let Some(family_defaults) = &request.sdkconfig_defaults {
-            env.push((
-                "SDKCONFIG_DEFAULTS".to_string(),
-                sdkconfig_defaults_list(request, family_defaults),
-            ));
+        if let Some(defaults) = &request.sdkconfig_defaults {
+            env.push(("SDKCONFIG_DEFAULTS".to_string(), defaults.clone()));
         }
         Ok(env)
     }
-}
-
-/// The `SDKCONFIG_DEFAULTS` value: fbuild's family entry first, then the
-/// project's own files, in IDF's own precedence order.
-///
-/// Setting the variable replaces IDF's default list (`sdkconfig.defaults` plus
-/// `sdkconfig.defaults.<target>`), so those are appended explicitly. IDF aborts
-/// a configure that names a file which does not exist, hence the existence
-/// checks, and every entry is absolute because IDF resolves a relative one
-/// against its own working directory.
-fn sdkconfig_defaults_list(request: &IdfBuildRequest, family_defaults: &NormalizedPath) -> String {
-    let mut files = vec![family_defaults.to_string()];
-    let project_defaults = request.project_dir.join("sdkconfig.defaults");
-    if project_defaults.as_path().is_file() {
-        files.push(project_defaults.to_string());
-    }
-    let target_defaults = request
-        .project_dir
-        .join(format!("sdkconfig.defaults.{}", request.chip));
-    if target_defaults.as_path().is_file() {
-        files.push(target_defaults.to_string());
-    }
-    files.join(";")
 }
 
 /// The profile's `PATH` entries followed by the host `PATH`.
@@ -631,6 +606,12 @@ pub(super) async fn delegate_build(
         reject_conflicting_sdkconfig(&NormalizedPath::new(&params.project_dir), family)?;
     }
     let build_root = NormalizedPath::new(&ctx.build_dir);
+    // Read before the install, so a malformed block fails in milliseconds.
+    let sketch_sdkconfig = SketchSdkconfig::collect(
+        &NormalizedPath::new(&params.project_dir),
+        &chip,
+        &silicon_defaults_dir(&build_root),
+    )?;
     let build_dir = build_root.join("idf");
     std::fs::create_dir_all(build_dir.as_path()).map_err(|error| {
         FbuildError::Other(format!(
@@ -647,7 +628,7 @@ pub(super) async fn delegate_build(
 
     // #2133: one release carries both ESP32-P4 silicon families, so the board's
     // own variant decides which one this image is for.
-    let sdkconfig_defaults = match family {
+    let family_defaults = match family {
         Some(family) => {
             ctx.build_log.push(format!(
                 "ESP32-P4 silicon family: {} (board variant {}, from {})",
@@ -666,7 +647,7 @@ pub(super) async fn delegate_build(
         project_dir: NormalizedPath::new(&params.project_dir),
         build_dir: build_dir.clone(),
         chip: chip.clone(),
-        sdkconfig_defaults,
+        sdkconfig_defaults: sketch_sdkconfig.env_value(family_defaults.as_ref()),
     };
     let delegate = IdfDelegate::new(installed);
     let cache = IdfCacheMode::ColdOnly;
