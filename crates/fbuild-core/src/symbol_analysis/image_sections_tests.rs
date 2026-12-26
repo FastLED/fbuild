@@ -148,6 +148,7 @@ fn overlapping_tls_map_range_does_not_claim_bss() {
         size: 4,
         output_section: name.into(),
         input_section: name.into(),
+        merged: None,
         archive: None,
         object: object.into(),
     };

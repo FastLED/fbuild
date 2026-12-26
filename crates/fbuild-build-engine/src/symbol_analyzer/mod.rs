@@ -240,7 +240,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     // subprocess, single threaded-stdin pass.
     let nm_covered = fbuild_core::symbol_analysis::nm_coverage(&nm_rows);
     let synth_owners = collect_map_derived_owners(&ranges, &nm_covered, &elf.sections);
-    let synth_mangled: Vec<String> = synth_owners.iter().map(|(_, m, _)| m.clone()).collect();
+    let synth_mangled: Vec<String> = synth_owners.iter().map(|row| row.mangled.clone()).collect();
     let synth_demangled = if synth_mangled.is_empty() {
         Vec::new()
     } else if let Some(cppfilt) = cfg.cppfilt_path {
