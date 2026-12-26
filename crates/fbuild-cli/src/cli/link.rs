@@ -396,23 +396,27 @@ mod tests {
     /// successful `fbuild link <host>`, then the built-in default.
     #[tokio::test]
     async fn origin_precedence_is_argument_env_selection_default() {
-        with_home("origin_precedence_is_argument_env_selection_default", async {
-            std::fs::create_dir_all(fbuild_paths::get_tools_dir()).unwrap();
-            std::fs::write(super::selection_path().as_path(), "https://saved.example\n").unwrap();
-            assert_eq!(
-                super::resolve_origin(None).unwrap(),
-                "https://saved.example"
-            );
-            std::env::set_var("FBUILD_LINK_URL", "https://env.example");
-            assert_eq!(super::resolve_origin(None).unwrap(), "https://env.example");
-            assert_eq!(
-                super::resolve_origin(Some("explicit.example")).unwrap(),
-                "https://explicit.example"
-            );
-            std::env::remove_var("FBUILD_LINK_URL");
-            std::fs::remove_file(super::selection_path().as_path()).unwrap();
-            assert_eq!(super::resolve_origin(None).unwrap(), "https://fastled.dev");
-        })
+        with_home(
+            "origin_precedence_is_argument_env_selection_default",
+            async {
+                std::fs::create_dir_all(fbuild_paths::get_tools_dir()).unwrap();
+                std::fs::write(super::selection_path().as_path(), "https://saved.example\n")
+                    .unwrap();
+                assert_eq!(
+                    super::resolve_origin(None).unwrap(),
+                    "https://saved.example"
+                );
+                std::env::set_var("FBUILD_LINK_URL", "https://env.example");
+                assert_eq!(super::resolve_origin(None).unwrap(), "https://env.example");
+                assert_eq!(
+                    super::resolve_origin(Some("explicit.example")).unwrap(),
+                    "https://explicit.example"
+                );
+                std::env::remove_var("FBUILD_LINK_URL");
+                std::fs::remove_file(super::selection_path().as_path()).unwrap();
+                assert_eq!(super::resolve_origin(None).unwrap(), "https://fastled.dev");
+            },
+        )
         .await;
     }
 
