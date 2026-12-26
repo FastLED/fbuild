@@ -38,6 +38,7 @@ pub async fn run_symbols(
     nm: Option<String>,
     cppfilt: Option<String>,
     build_info: Option<String>,
+    check: bool,
     json_out: Option<String>,
     output_dir: Option<String>,
     top: usize,
@@ -66,18 +67,8 @@ pub async fn run_symbols(
         build_info.as_deref(),
     )
     .await?;
-    let nm_path = tool_paths.nm;
     let cppfilt_path = tool_paths.cppfilt;
-    if !nm_path.exists() {
-        return Err(FbuildError::BuildFailed(format!(
-            "nm not found at {}\n\
-             Resolution searched: --nm flag → --build-info → \
-             build_info.json near ELF → PATH.\n\
-             Pass --nm explicitly to point at a cross-toolchain nm,\n\
-             or run `fbuild build` first so build_info.json carries nm_path.",
-            nm_path.display()
-        )));
-    }
+    let nm_path = external_nm(nm.as_deref())?;
 
     let map_path_owned = map.resolve(&elf_path);
     let map_path_ref: Option<&Path> = map_path_owned.as_deref();
@@ -85,26 +76,39 @@ pub async fn run_symbols(
     let cfg = AnalyzeConfig {
         elf_path: &elf_path,
         map_path: map_path_ref,
-        nm_path: &nm_path,
+        nm_path: nm_path.as_deref(),
         cppfilt_path: cppfilt_path.as_deref(),
         objdump_path: tool_paths.objdump.as_deref(),
     };
 
     let report = analyze_elf(cfg).await?;
 
+    if check {
+        let broken = fbuild_core::symbol_analysis::check_report(&report);
+        if !broken.is_empty() {
+            return Err(FbuildError::BuildFailed(format!(
+                "the symbol report of {} breaks {} rules:\n{}",
+                elf_path.display(),
+                broken.len(),
+                broken.join("\n")
+            )));
+        }
+    }
+
     let mut wrote_anything = false;
 
     if let Some(json_path) = json_out {
         write_json(&report, &json_path).await?;
         output::result(format!(
-            "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B)",
+            "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B)",
             report.symbols.len(),
             json_path,
             report.total_flash,
             report
                 .image_flash
                 .map_or_else(|| "?".to_string(), |b| b.to_string()),
-            report.total_ram
+            report.total_ram,
+            report.static_ram.unwrap_or_default()
         ));
         wrote_anything = true;
     }
@@ -160,7 +164,7 @@ pub async fn run_symbols(
             )?
         };
         output::result(format!(
-            "Wrote {} symbols to {} and {} (flash={} B attributed, image_flash={} B, ram={} B); {} sidecar graphs",
+            "Wrote {} symbols to {} and {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs",
             report.symbols.len(),
             json_target.display(),
             md_target.display(),
@@ -169,6 +173,7 @@ pub async fn run_symbols(
                 .image_flash
                 .map_or_else(|| "?".to_string(), |b| b.to_string()),
             report.total_ram,
+            report.static_ram.unwrap_or_default(),
             sidecar_count,
         ));
         wrote_anything = true;
@@ -221,22 +226,38 @@ fn resolve_elf(input: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Locate `nm` on PATH. The user can always override with `--nm`.
-fn find_nm_on_path() -> Result<PathBuf> {
-    let exe_name = fbuild_core::platform::executable::native_name("nm");
-    let path = std::env::var_os("PATH").ok_or_else(|| FbuildError::Other("PATH not set".into()))?;
-    if let Some(found) =
-        fbuild_core::platform::executable::find_tool_on_paths(std::env::split_paths(&path), "nm")
-    {
-        return Ok(found.into_path_buf());
+/// The `nm` to run instead of reading the ELF's symbol table: only the one
+/// given with `--nm` (FastLED/fbuild#2686).
+fn external_nm(nm: Option<&str>) -> Result<Option<PathBuf>> {
+    match nm.map(PathBuf::from) {
+        Some(path) if !path.exists() => Err(FbuildError::BuildFailed(format!(
+            "nm not found at {}; without --nm, fbuild reads the symbols itself",
+            path.display()
+        ))),
+        path => Ok(path),
     }
-    Err(FbuildError::BuildFailed(format!(
-        "{exe_name} not found on PATH; pass --nm to point at a cross toolchain nm"
-    )))
+}
+
+/// `nm` on PATH, as the hint for where the other tools are.
+fn find_nm_on_path() -> PathBuf {
+    std::env::var_os("PATH")
+        .and_then(|path| {
+            fbuild_core::platform::executable::find_tool_on_paths(
+                std::env::split_paths(&path),
+                "nm",
+            )
+        })
+        .map_or_else(|| PathBuf::from("nm"), |found| found.into_path_buf())
 }
 
 /// Resolved toolchain paths for the symbol analyzer.
 struct ToolPaths {
+    /// Names the directory and prefix of the toolchain. It is not run, and may
+    /// not exist.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "tests check which toolchain won")
+    )]
     nm: PathBuf,
     cppfilt: Option<PathBuf>,
     /// `objdump`, when discoverable. Populated from build_info.json
@@ -288,7 +309,7 @@ impl ToolPaths {
             Some(p) => PathBuf::from(p),
             None => match bi_nm {
                 Some(p) => p,
-                None => find_nm_on_path()?,
+                None => find_nm_on_path(),
             },
         };
 
@@ -357,7 +378,7 @@ fn derive_sibling_tool(nm_path: &Path, target: &str) -> Option<PathBuf> {
 /// Public wrapper around the internal toolchain resolver — used by
 /// `fbuild bloat graph` (`graph_cmd.rs`) so it shares the exact
 /// `--nm` / `--cppfilt` / `--build-info` resolution semantics as
-/// `fbuild symbols`. Returns `(nm_path, optional_cppfilt_path,
+/// `fbuild symbols`. Returns `(nm given with --nm, optional_cppfilt_path,
 /// optional_objdump_path)` — the third field added in #471 carries
 /// the objdump used to populate per-symbol forward refs
 /// (`references_to`). Callers that don't care about forward graphs
@@ -367,16 +388,9 @@ pub async fn resolve_tool_paths_public(
     nm: Option<&str>,
     cppfilt: Option<&str>,
     build_info_arg: Option<&str>,
-) -> Result<(PathBuf, Option<PathBuf>, Option<PathBuf>)> {
+) -> Result<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)> {
     let resolved = ToolPaths::resolve(elf_path, nm, cppfilt, build_info_arg).await?;
-    if !resolved.nm.exists() {
-        return Err(FbuildError::BuildFailed(format!(
-            "nm not found at {}\n\
-             Pass --nm explicitly or run `fbuild build` first so build_info.json carries nm_path.",
-            resolved.nm.display()
-        )));
-    }
-    Ok((resolved.nm, resolved.cppfilt, resolved.objdump))
+    Ok((external_nm(nm)?, resolved.cppfilt, resolved.objdump))
 }
 
 /// Project only the tool metadata: PlatformIO aliases do not carry all native

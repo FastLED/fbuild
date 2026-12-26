@@ -1,0 +1,213 @@
+use super::*;
+
+const X: u8 = 1;
+const W: u8 = 2;
+const NOBITS: u8 = 4;
+
+fn section(name: &str, addr: u64, load_addr: u64, size: u64, flags: u8) -> ElfSection {
+    ElfSection {
+        name: name.to_string(),
+        addr,
+        load_addr,
+        size,
+        has_contents: flags & NOBITS == 0,
+        writable: flags & W != 0,
+        executable: flags & X != 0,
+    }
+}
+
+fn placed(table: &SectionTable) -> Vec<(String, bool, bool)> {
+    table
+        .to_report()
+        .into_iter()
+        .map(|s| (s.name, s.in_image, s.in_ram))
+        .collect()
+}
+
+fn expect(rows: &[(&str, bool, bool)]) -> Vec<(String, bool, bool)> {
+    rows.iter()
+        .map(|(name, image, ram)| ((*name).to_string(), *image, *ram))
+        .collect()
+}
+
+/// Arduino-Pico marks `.data` executable: functions in it run from RAM.
+#[test]
+fn rp2040_code_and_data_copied_to_ram_count_in_both() {
+    let table = SectionTable::new(
+        vec![
+            section(".boot2", 0x1000_0000, 0x1000_0000, 256, X),
+            section(".text", 0x1000_0100, 0x1000_0100, 60_000, X),
+            section(".data", 0x2000_00c0, 0x1001_4000, 3_224, X | W),
+            section(".bss", 0x2000_1000, 0x2000_1000, 2_000, W | NOBITS),
+            section(".heap", 0x2000_2000, 0x2000_2000, 2_048, W | NOBITS),
+            section(".stack1_dummy", 0x2004_0000, 0x2004_0000, 2_048, W | NOBITS),
+        ],
+        false,
+    );
+    assert_eq!(
+        placed(&table),
+        expect(&[
+            (".boot2", true, false),
+            (".text", true, false),
+            (".data", true, true),
+            (".bss", false, true),
+            (".heap", false, false),
+            (".stack1_dummy", false, false),
+        ])
+    );
+    assert_eq!(table.image_bytes(), 256 + 60_000 + 3_224);
+    assert_eq!(table.ram_bytes(), 3_224 + 2_000);
+}
+
+/// Teensy 4 flags its flash header writable and runs code from ITCM at 0.
+#[test]
+fn teensy4_header_is_flash_and_itcm_code_is_both() {
+    let table = SectionTable::new(
+        vec![
+            section(".text.headers", 0x6000_0000, 0x6000_0000, 5_120, W),
+            section(".text.itcm", 0, 0x6000_1a40, 28_740, X | W),
+        ],
+        false,
+    );
+    assert_eq!(
+        placed(&table),
+        expect(&[(".text.itcm", true, true), (".text.headers", true, false)])
+    );
+}
+
+/// ESP32 RAM sections have equal load and run addresses, and `.flash.rodata`
+/// is flagged writable (FastLED/fbuild#1832).
+#[test]
+fn esp32_flash_is_told_by_name_and_everything_else_is_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".iram0.text", 0x4037_4000, 0x4037_4000, 60_000, X | W),
+            section(".dram0.data", 0x3fc9_0000, 0x3fc9_0000, 14_776, W),
+            section(
+                ".flash_rodata_dummy",
+                0x3c00_0000,
+                0x3c00_0000,
+                196_608,
+                W | NOBITS,
+            ),
+            section(".flash.rodata", 0x3c03_0000, 0x3c03_0000, 68_944, W),
+            section(".eh_frame", 0x3c04_0d50, 0x3c04_0d50, 2_748, 0),
+            section(".flash.text", 0x4200_0020, 0x4200_0020, 100_000, X),
+        ],
+        false,
+    );
+    assert_eq!(
+        placed(&table),
+        expect(&[
+            (".flash_rodata_dummy", false, false),
+            (".flash.rodata", true, false),
+            (".eh_frame", true, false),
+            (".dram0.data", true, true),
+            (".iram0.text", true, true),
+            (".flash.text", true, false),
+        ])
+    );
+    // Without a map: the letter `d` alone would say RAM.
+    let msg = table.place_symbol(0x3c03_0010, 'd').unwrap();
+    assert_eq!(
+        (msg.region, msg.in_image, msg.in_ram),
+        (MemoryRegion::Flash, true, false)
+    );
+}
+
+/// EEPROM, fuses and lock bits are neither flash nor RAM (FastLED/fbuild#2688).
+#[test]
+fn avr_eeprom_fuses_and_lock_bits_are_neither_flash_nor_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".text", 0, 0, 258, X),
+            section(".data", 0x80_0100, 0x102, 40, W),
+            section(".bss", 0x80_0128, 0x80_0128, 10, W | NOBITS),
+            // megaAVR 0-series: flash seen through the data space.
+            section(".rodata", 0x80_8000, 0x8000, 64, 0),
+            section(".eeprom", 0x81_0000, 0x81_0000, 64, W),
+            section(".fuse", 0x82_0000, 0x82_0000, 3, W),
+            section(".lock", 0x83_0000, 0x83_0000, 1, W),
+        ],
+        true,
+    );
+    assert_eq!(table.image_bytes(), 258 + 40 + 64);
+    assert_eq!(table.ram_bytes(), 50);
+    let fuse = table.place_symbol(0x82_0000, 'D').unwrap();
+    assert_eq!(
+        (fuse.region, fuse.in_image, fuse.in_ram),
+        (MemoryRegion::Nvm, false, false)
+    );
+    assert_eq!(fuse.section.as_deref(), Some(".fuse"));
+}
+
+/// Rows made from a map range follow the kind of their output section.
+#[test]
+fn pools_are_placed_by_their_section() {
+    let table = SectionTable::new(
+        vec![
+            section(".flash.text", 0x4200_0020, 0x4200_0020, 64, X),
+            section(".flash.rodata", 0x3c00_0000, 0x3c00_0000, 64, W),
+            section(".iram0.text", 0x4037_4000, 0x4037_4000, 64, X | W),
+            section(".dram0.data", 0x3fc9_0000, 0x3fc9_0000, 64, W),
+            section(".dram0.bss", 0x3fc9_1000, 0x3fc9_1000, 64, W | NOBITS),
+        ],
+        false,
+    );
+    for (name, region, sym_type) in [
+        (".flash.text", MemoryRegion::Flash, 'r'),
+        (".flash.rodata", MemoryRegion::Flash, 'r'),
+        (".iram0.text", MemoryRegion::Flash, 'W'),
+        (".dram0.data", MemoryRegion::Ram, 'd'),
+        (".dram0.bss", MemoryRegion::Ram, 'b'),
+    ] {
+        let place = table.place_pool(name).unwrap();
+        assert_eq!((place.region, place.sym_type), (region, sym_type), "{name}");
+    }
+    assert_eq!(table.place_pool(".debug_info"), None);
+}
+
+/// ESP8266 keeps constants in RAM; only `.irom0.text` stays in flash.
+#[test]
+fn esp8266_rodata_takes_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".rodata", 0x3ffe_8400, 0x3ffe_8400, 1_000, 0),
+            section(".text1", 0x4010_0000, 0x4010_0000, 26_000, X),
+            section(".irom0.text", 0x4020_1010, 0x4020_1010, 234_973, X),
+        ],
+        false,
+    );
+    assert_eq!(
+        placed(&table),
+        expect(&[
+            (".rodata", true, true),
+            (".text1", true, true),
+            (".irom0.text", true, false),
+        ])
+    );
+}
+
+/// The layout Arduino-Pico links for thread-local variables: `.bss` starts
+/// inside `.tbss` (FastLED/fbuild#2688).
+#[test]
+fn tbss_takes_no_ram_and_hides_no_bss_variable() {
+    let table = SectionTable::new(
+        vec![
+            section(".tdata", 0x2000_12f8, 0x1001_4510, 4, W),
+            section(".tbss", 0x2000_12fc, 0x2000_12fc, 16, W | NOBITS),
+            section(".bss", 0x2000_1300, 0x2000_1300, 5_124, W | NOBITS),
+        ],
+        false,
+    );
+    assert_eq!(
+        placed(&table),
+        expect(&[
+            (".tdata", true, true),
+            (".tbss", false, false),
+            (".bss", false, true),
+        ])
+    );
+    let first = table.place_symbol(0x2000_1300, 'B').unwrap();
+    assert_eq!(first.section.as_deref(), Some(".bss"));
+}

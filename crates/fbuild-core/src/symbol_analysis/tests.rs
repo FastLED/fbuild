@@ -466,31 +466,6 @@ fn synthesised_rows_skip_nm_covered_text() {
 }
 
 #[test]
-fn region_from_output_section_classifies_correctly() {
-    assert_eq!(
-        region_from_output_section(".flash.text"),
-        Some(MemoryRegion::Flash)
-    );
-    assert_eq!(
-        region_from_output_section(".flash.rodata"),
-        Some(MemoryRegion::Flash)
-    );
-    assert_eq!(
-        region_from_output_section(".iram0.text"),
-        Some(MemoryRegion::Flash)
-    );
-    assert_eq!(
-        region_from_output_section(".dram0.data"),
-        Some(MemoryRegion::Ram)
-    );
-    assert_eq!(
-        region_from_output_section(".bss.foo"),
-        Some(MemoryRegion::Ram)
-    );
-    assert!(region_from_output_section(".debug_info").is_none());
-}
-
-#[test]
 fn nm_range_covers_overlap_detection() {
     let mut nm_covered = BTreeMap::new();
     nm_covered.insert(0x1000u64, 0x10u64);
@@ -519,9 +494,11 @@ fn sample_symbol(addr: u64, size: u64, region: MemoryRegion, name: &str) -> Fine
         size,
         sym_type: match region {
             MemoryRegion::Flash => 'T',
-            MemoryRegion::Ram => 'B',
+            MemoryRegion::Ram | MemoryRegion::Nvm => 'B',
         },
         region,
+        in_image: region == MemoryRegion::Flash,
+        in_ram: region == MemoryRegion::Ram,
         archive: None,
         object: None,
         output_section: None,
@@ -584,6 +561,8 @@ fn retain_loaded_symbols_drops_boundary_markers() {
         total_flash: 0,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
         attribution: Default::default(),
         symbols,
         sections: Vec::new(),
@@ -637,14 +616,18 @@ fn build_fine_grained_map_populates_referenced_by_from_cref() {
             },
         ],
     );
+    let table = SectionTable::from_names(&ranges);
     let map = build_fine_grained_map_with_synth(
         "fw.elf".into(),
         Some("fw.map".into()),
         nm,
         demangled,
-        ranges,
-        &[],
-        &cref,
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &cref,
+        },
     );
     assert_eq!(map.symbols.len(), 1);
     assert_eq!(
@@ -718,14 +701,18 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             object: "main.cpp.o".into(),
         }],
     );
+    let table = SectionTable::from_names(&ranges);
     let map = build_fine_grained_map_with_synth(
         "fw.elf".into(),
         Some("fw.map".into()),
         nm,
         demangled,
-        ranges,
-        &[],
-        &cref,
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &cref,
+        },
     );
     // Both the nm row and the synthetic rodata row carry the same
     // referenced_by since they share a mangled owner.
@@ -768,6 +755,8 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
         total_flash: 0x40,
         total_ram: 0x80,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
         attribution: Default::default(),
         symbols: vec![
             sample_symbol(0x00026100, 0x40, MemoryRegion::Flash, "real_text"),
@@ -798,6 +787,8 @@ fn find_symbol_dispatches_correctly() {
         total_flash: 175,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
         attribution: Default::default(),
         symbols: vec![foo, foo_bar, other],
         sections: Vec::new(),

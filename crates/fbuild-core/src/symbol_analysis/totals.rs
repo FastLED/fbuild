@@ -11,35 +11,71 @@ use super::{FineGrainedSymbol, FineGrainedSymbolMap};
 use crate::MemoryRegion;
 
 impl FineGrainedSymbolMap {
-    /// Set `total_flash` / `total_ram` from the current rows. Call after
-    /// removing rows or changing a row's region.
+    /// Set `total_flash` / `total_ram` and the attributed bytes of each output
+    /// section from the current rows. Call after removing rows or changing a
+    /// row's region.
     pub fn recompute_totals(&mut self) {
         (self.total_flash, self.total_ram) = region_totals(&self.symbols);
+        for section in &mut self.output_sections {
+            let end = section.addr.saturating_add(section.size);
+            section.attributed = covered(
+                self.symbols
+                    .iter()
+                    .filter(|s| s.output_section.as_deref() == Some(section.name.as_str()))
+                    .map(|s| (s.address, s.address.saturating_add(s.size).min(end)))
+                    .collect(),
+            );
+            section.unattributed = section.size.saturating_sub(section.attributed);
+        }
+    }
+
+    /// Image bytes that no row explains.
+    pub fn unattributed_flash(&self) -> u64 {
+        self.output_sections
+            .iter()
+            .filter(|s| s.in_image)
+            .map(|s| s.unattributed)
+            .sum()
+    }
+
+    /// Static RAM bytes that no row explains.
+    pub fn unattributed_ram(&self) -> u64 {
+        self.output_sections
+            .iter()
+            .filter(|s| s.in_ram)
+            .map(|s| s.unattributed)
+            .sum()
     }
 }
 
 /// `(total_flash, total_ram)`: for each region, the number of distinct
 /// addresses covered by at least one row.
-pub(super) fn region_totals(symbols: &[FineGrainedSymbol]) -> (u64, u64) {
-    let covered = |region: MemoryRegion| {
-        let mut spans: Vec<(u64, u64)> = symbols
-            .iter()
-            .filter(|s| s.region == region)
-            .map(|s| (s.address, s.address.saturating_add(s.size)))
-            .collect();
-        spans.sort_unstable();
-        let mut total = 0u64;
-        let mut reached = 0u64;
-        for (start, end) in spans {
-            let start = start.max(reached);
-            if end > start {
-                total = total.saturating_add(end - start);
-                reached = end;
-            }
-        }
-        total
+fn region_totals(symbols: &[FineGrainedSymbol]) -> (u64, u64) {
+    let of = |region: MemoryRegion| {
+        covered(
+            symbols
+                .iter()
+                .filter(|s| s.region == region)
+                .map(|s| (s.address, s.address.saturating_add(s.size)))
+                .collect(),
+        )
     };
-    (covered(MemoryRegion::Flash), covered(MemoryRegion::Ram))
+    (of(MemoryRegion::Flash), of(MemoryRegion::Ram))
+}
+
+/// Size of the union of `(start, end)` spans.
+fn covered(mut spans: Vec<(u64, u64)>) -> u64 {
+    spans.sort_unstable();
+    let mut total = 0u64;
+    let mut reached = 0u64;
+    for (start, end) in spans {
+        let start = start.max(reached);
+        if end > start {
+            total = total.saturating_add(end - start);
+            reached = end;
+        }
+    }
+    total
 }
 
 #[cfg(test)]

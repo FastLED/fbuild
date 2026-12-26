@@ -387,6 +387,16 @@ jobs:
           test -n "$firmware" && test -f "$firmware"
           echo "Release build successful - firmware.${{ inputs.firmware-ext }} at $firmware"
 
+      - name: Check the symbol report of the release firmware
+        # FastLED/fbuild#2664: every number in the report must agree with the
+        # ELF, and two runs must give the same bytes.
+        run: |
+          elf=$(find ${{ inputs.test-dir }}/.fbuild/build -type f -name firmware.elf -path "*/release/*" | head -1)
+          test -n "$elf"
+          fbuild symbols "$elf" --check --json "$RUNNER_TEMP/symbols-1.json"
+          fbuild symbols "$elf" --check --json "$RUNNER_TEMP/symbols-2.json"
+          cmp "$RUNNER_TEMP/symbols-1.json" "$RUNNER_TEMP/symbols-2.json"
+
       - name: Verify builds left the working tree clean (no stray files)
         # FastLED/fbuild#1267 / #1269 / FastLED/FastLED#3867: linker helpers
         # (collect2 / lto-wrapper) running in the daemon's inherited cwd once

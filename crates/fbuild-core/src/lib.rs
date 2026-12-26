@@ -433,6 +433,9 @@ impl SizeInfo {
 pub enum MemoryRegion {
     Flash,
     Ram,
+    /// Non-volatile memory beside the program flash: AVR EEPROM, fuses, lock
+    /// bits. In neither total (FastLED/fbuild#2688).
+    Nvm,
 }
 
 /// A single symbol from the ELF binary with its memory classification.
@@ -509,6 +512,7 @@ impl SymbolMap {
             match region {
                 MemoryRegion::Flash => total_flash += size,
                 MemoryRegion::Ram => total_ram += size,
+                MemoryRegion::Nvm => {}
             }
 
             symbols.push(SymbolEntry {
