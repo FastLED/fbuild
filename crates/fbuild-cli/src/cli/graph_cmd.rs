@@ -10,9 +10,6 @@
 //! Output goes either to `-o <path>` or stdout. The walker is pure
 //! (no I/O); this module is only the CLI glue.
 
-use std::path::PathBuf;
-
-use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
 use fbuild_core::symbol_analysis::{
     BackrefGraph, FineGrainedSymbol, FineGrainedSymbolMap, GraphConfig, GraphDepth, SymbolLookup,
     SymbolQuery,
@@ -21,17 +18,13 @@ use fbuild_core::{FbuildError, Result};
 
 use crate::output as cli_output;
 
-use super::map_source::MapSource;
-use super::symbols_cmd::resolve_tool_paths_public;
+use super::analysis_input::AnalysisInput;
+use super::symbols_cmd::write_output;
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_bloat_graph(
-    input: String,
+    input: AnalysisInput,
     symbol: String,
-    map: MapSource,
-    nm: Option<String>,
-    cppfilt: Option<String>,
-    build_info: Option<String>,
     output: Option<String>,
     depth: String,
     fan_out: usize,
@@ -39,39 +32,7 @@ pub async fn run_bloat_graph(
     collapse_archive: String,
     exclude_archive: String,
 ) -> Result<()> {
-    let input_path = PathBuf::from(&input);
-    if !input_path.exists() {
-        return Err(FbuildError::BuildFailed(format!(
-            "input not found: {}",
-            input_path.display()
-        )));
-    }
-    let elf_path = if input_path.is_dir() {
-        discover_elf_in_project(&input_path).ok_or_else(|| {
-            FbuildError::BuildFailed(format!("no ELF found under {}", input_path.display()))
-        })?
-    } else {
-        input_path
-    };
-
-    let (nm_path, cppfilt_path, objdump_path) = resolve_tool_paths_public(
-        &elf_path,
-        nm.as_deref(),
-        cppfilt.as_deref(),
-        build_info.as_deref(),
-    )
-    .await?;
-
-    let map_path_owned = map.resolve(&elf_path);
-
-    let cfg = AnalyzeConfig {
-        elf_path: &elf_path,
-        map_path: map_path_owned.as_deref(),
-        nm_path: nm_path.as_deref(),
-        cppfilt_path: cppfilt_path.as_deref(),
-        objdump_path: objdump_path.as_deref(),
-    };
-    let report = analyze_elf(cfg).await?;
+    let report = input.analyze().await?.report;
 
     let graph_config = parse_graph_config(
         &depth,
@@ -90,17 +51,15 @@ pub async fn run_bloat_graph(
     let dot = graph.to_dot();
 
     match output {
-        Some(path) => {
-            std::fs::write(&path, &dot).map_err(|e| {
-                FbuildError::Io(std::io::Error::new(e.kind(), format!("write {path}: {e}")))
-            })?;
+        Some(path) if path != "-" => {
+            write_output(&path, &dot).await?;
             cli_output::result(format!(
                 "Wrote back-reference graph for {symbol} to {path} ({} nodes, {} edges)",
                 graph.nodes.len(),
                 graph.edges.len()
             ));
         }
-        None => {
+        _ => {
             // `dot` is the final answer (DOT graph text) — emit verbatim. Strip
             // any trailing newline so result()'s newline doesn't double up.
             cli_output::result(dot.trim_end_matches('\n'));

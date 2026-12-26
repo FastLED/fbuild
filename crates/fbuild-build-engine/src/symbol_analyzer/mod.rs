@@ -26,14 +26,18 @@ pub mod elf_references;
 mod linked;
 mod map_input;
 pub mod markdown;
+mod project;
 mod reference_analysis;
 
 #[cfg(test)]
 pub(crate) mod fixture_tests;
 #[cfg(test)]
+mod project_tests;
+#[cfg(test)]
 mod tests;
 
 pub use linked::{analyze_linked_elf, linked_symbol_names};
+pub use project::{BuildInfoFile, EnvMetadata, ProjectElf, find_build_info, find_project_elf};
 
 // Re-export the markdown-side public surface so existing call sites
 // (`fbuild_build::symbol_analyzer::format_markdown_report`, etc.)
@@ -72,31 +76,6 @@ pub fn read_unsized_symbols(elf_path: &Path) -> Result<std::collections::BTreeSe
         }
     }
     Ok(zero_sized.difference(&sized).cloned().collect())
-}
-
-/// Auto-detect the cross-toolchain prefix from the directory containing
-/// an `nm` binary. e.g. `xtensa-esp32s3-elf-nm` → prefix
-/// `xtensa-esp32s3-elf-`, so `xtensa-esp32s3-elf-c++filt` can be derived.
-pub fn derive_cppfilt_path(nm_path: &Path) -> PathBuf {
-    let parent = nm_path.parent().unwrap_or(Path::new("."));
-    let stem = nm_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let ext = nm_path
-        .extension()
-        .map(|e| e.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let cppfilt_stem = if let Some(prefix) = stem.strip_suffix("nm") {
-        format!("{prefix}c++filt")
-    } else {
-        "c++filt".to_string()
-    };
-    if ext.is_empty() {
-        parent.join(cppfilt_stem)
-    } else {
-        parent.join(format!("{cppfilt_stem}.{ext}"))
-    }
 }
 
 /// Find the map file that matches an ELF. PlatformIO writes
@@ -466,148 +445,6 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     }
 
     lines.join("\n")
-}
-
-/// Best-effort discovery of a `firmware.elf` (or any `.elf`) under
-/// the given project directory. Looks in conventional locations in
-/// priority order:
-///   1. `<dir>/build_info.json` or `build_info_<env>.json` and read
-///      `prog_path` (PIO / fbuild emitter convention).
-///   2. `<dir>/.fbuild/build/**/firmware.elf` (fbuild native output).
-///   3. `<dir>/.pio/build/**/firmware.elf` (PlatformIO output).
-///   4. Any `*.elf` directly inside `<dir>`.
-///
-/// Returns the most recently-modified candidate when multiple match.
-pub fn discover_elf_in_project(project_dir: &Path) -> Option<PathBuf> {
-    // 1. build_info.json
-    let mut build_info_candidates: Vec<PathBuf> = vec![project_dir.join("build_info.json")];
-    if let Ok(entries) = std::fs::read_dir(project_dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.starts_with("build_info_") && name.ends_with(".json") {
-                    build_info_candidates.push(p);
-                }
-            }
-        }
-    }
-    for bi in build_info_candidates {
-        if let Some(elf) = elf_from_build_info(&bi) {
-            if elf.exists() {
-                return Some(elf);
-            }
-        }
-    }
-    // 2. .fbuild and 3. .pio output trees
-    let fbuild_tree = format!(
-        "{}/{}",
-        fbuild_paths::FBUILD_DIR_NAME,
-        fbuild_paths::BUILD_DIR_NAME
-    );
-    for relative in [fbuild_tree.as_str(), ".pio/build"] {
-        let root = project_dir.join(relative);
-        if root.exists() {
-            if let Some(elf) = newest_elf_under(&root) {
-                return Some(elf);
-            }
-        }
-    }
-    // 4. directly under project_dir
-    newest_elf_under(project_dir)
-}
-
-/// Pull a candidate **ELF** path out of a PlatformIO-style
-/// build_info.json. The outer object is keyed by env name; we accept the
-/// first env that has a usable prog_path. Robust to fbuild's flat shape
-/// too — if the top-level itself has `prog_path`, accept that.
-///
-/// `prog_path` is the *flashable image*, not the linked ELF: fbuild writes
-/// `firmware.bin` there (`crates/fbuild-build-esp`'s artifact emitter), and
-/// so do the PlatformIO tool chains whose shape this inherits. Handing that
-/// path to `nm`/`gdb` fails with `file format not recognized` — the
-/// reported symptom of FastLED/fbuild#1144 (`fbuild symbols <dir>` refused
-/// every fbuild-built ESP32 project, and `fbuild debug` would have given
-/// gdb a raw binary). A non-`.elf` `prog_path` is therefore mapped to the
-/// ELF that is linked beside it (`<stem>.elf`, then `firmware.elf` in the
-/// same directory). When neither exists, this step yields nothing and the
-/// caller's `.fbuild/build/**` walk finds the ELF.
-fn elf_from_build_info(path: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let mut prog_paths: Vec<&str> = Vec::new();
-    if let Some(s) = v.get("prog_path").and_then(|x| x.as_str()) {
-        prog_paths.push(s);
-    }
-    if let Some(obj) = v.as_object() {
-        for (_, inner) in obj.iter() {
-            if let Some(s) = inner.get("prog_path").and_then(|x| x.as_str()) {
-                if !prog_paths.contains(&s) {
-                    prog_paths.push(s);
-                }
-            }
-        }
-    }
-    prog_paths
-        .into_iter()
-        .find_map(|prog| elf_for_prog_path(Path::new(prog)))
-}
-
-/// The ELF behind one `prog_path`: the path itself when it already names an
-/// ELF, else the linked ELF sitting beside the flashable image.
-fn elf_for_prog_path(prog: &Path) -> Option<PathBuf> {
-    if is_elf_file_name(prog) {
-        return Some(prog.to_path_buf());
-    }
-    let sibling = prog.with_extension("elf");
-    if sibling.exists() {
-        return Some(sibling);
-    }
-    let firmware_elf = prog.parent()?.join("firmware.elf");
-    if firmware_elf.exists() {
-        return Some(firmware_elf);
-    }
-    None
-}
-
-fn is_elf_file_name(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("elf"))
-}
-
-fn newest_elf_under(root: &Path) -> Option<PathBuf> {
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    walk_for_elf(root, &mut newest, 0);
-    newest.map(|(_, p)| p)
-}
-
-fn walk_for_elf(dir: &Path, newest: &mut Option<(std::time::SystemTime, PathBuf)>, depth: usize) {
-    // Don't recurse forever — 6 levels is enough for both
-    // PIO (.pio/build/<env>/firmware.elf) and fbuild
-    // (.fbuild/build/<env>/firmware.elf) layouts.
-    if depth > 6 {
-        return;
-    }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
-            walk_for_elf(&p, newest, depth + 1);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("elf") {
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(mtime) = meta.modified() {
-                    match newest {
-                        Some((cur, _)) if *cur >= mtime => {}
-                        _ => *newest = Some((mtime, p)),
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn truncate(s: &str, max: usize) -> String {

@@ -437,9 +437,9 @@ not reset, closed or flashed.
 
 | Command | Purpose |
 |---|---|
-| `fbuild symbols <elf-or-project>` | Per-symbol bloat analysis. See [symbols.md](../symbols.md). |
-| `fbuild bloat graph <input> --symbol <name>` | Render a Graphviz back-reference graph. |
-| `fbuild bloat lookup <input> --symbol <name>` | Inspect one symbol's size and references. |
+| `fbuild symbols [elf-or-project] [-e <env>]` | Per-symbol bloat analysis. See [symbols.md](../symbols.md). |
+| `fbuild bloat graph [input] --symbol <name>` | Render a Graphviz back-reference graph. |
+| `fbuild bloat lookup [input] --symbol <name>` | Inspect one symbol's size and references. |
 | `fbuild lib-select` | Debug LDF-style library selection. |
 | `fbuild clangd-config [--editor vscode\|zed] [--refresh]` | Emit `.clangd` (editor-neutral) plus per-editor project config (`.vscode/*` or `.zed/*`). `--editor` selects the emitter (default `vscode`); `--refresh` forces `compile_commands.json` regeneration even if it already exists. |
 | `fbuild ide [project_dir] [-e <env>] [--no-launch]` | Open the project as an IDE workspace on stock Zed. See [`fbuild ide`](#fbuild-ide) below. |

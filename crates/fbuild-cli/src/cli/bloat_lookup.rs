@@ -7,28 +7,20 @@
 //! passes that have a specific symbol in mind and want its row
 //! without rendering the entire top-N report.
 
-use std::path::PathBuf;
-
 use crate::output;
-use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
 use fbuild_core::symbol_analysis::{
     FineGrainedSymbol, FineGrainedSymbolMap, SymbolLookup, SymbolQuery,
 };
 use fbuild_core::{FbuildError, Result};
 
-use super::map_source::MapSource;
-use super::symbols_cmd::resolve_tool_paths_public;
+use super::analysis_input::AnalysisInput;
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_bloat_lookup(
-    input: String,
+    input: AnalysisInput,
     symbol: Option<String>,
     symbol_mangled: Option<String>,
     json: bool,
-    map: MapSource,
-    nm: Option<String>,
-    cppfilt: Option<String>,
-    build_info: Option<String>,
 ) -> Result<()> {
     if symbol.is_none() && symbol_mangled.is_none() {
         return Err(FbuildError::BuildFailed(
@@ -36,39 +28,7 @@ pub async fn run_bloat_lookup(
         ));
     }
 
-    let input_path = PathBuf::from(&input);
-    if !input_path.exists() {
-        return Err(FbuildError::BuildFailed(format!(
-            "input not found: {}",
-            input_path.display()
-        )));
-    }
-    let elf_path = if input_path.is_dir() {
-        discover_elf_in_project(&input_path).ok_or_else(|| {
-            FbuildError::BuildFailed(format!("no ELF found under {}", input_path.display()))
-        })?
-    } else {
-        input_path
-    };
-
-    let (nm_path, cppfilt_path, objdump_path) = resolve_tool_paths_public(
-        &elf_path,
-        nm.as_deref(),
-        cppfilt.as_deref(),
-        build_info.as_deref(),
-    )
-    .await?;
-
-    let map_path_owned = map.resolve(&elf_path);
-
-    let cfg = AnalyzeConfig {
-        elf_path: &elf_path,
-        map_path: map_path_owned.as_deref(),
-        nm_path: nm_path.as_deref(),
-        cppfilt_path: cppfilt_path.as_deref(),
-        objdump_path: objdump_path.as_deref(),
-    };
-    let report = analyze_elf(cfg).await?;
+    let report = input.analyze().await?.report;
 
     let query_str = symbol
         .clone()

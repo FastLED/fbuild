@@ -212,24 +212,28 @@ impl BuildInfo {
     }
 }
 
-/// Derive a sibling GCC cross-tool path from `size_path`.
-///
-/// For a `size_path` like `/toolchain/bin/xtensa-esp32-elf-size[.exe]`,
-/// returns `/toolchain/bin/xtensa-esp32-elf-<target>[.exe]`. When the
-/// stem doesn't end in `size` (rare — bare `size` on PATH), returns
-/// `<parent>/<target>` preserving any extension.
+/// Derive a sibling GCC cross-tool path from `size_path`; see [`sibling_tool`].
 pub fn derive_gcc_tool_path(size_path: &Path, target: &str) -> PathBuf {
-    let parent = size_path.parent().unwrap_or(Path::new("."));
-    let stem = size_path
+    sibling_tool(size_path, "size", target)
+}
+
+/// The `target` tool of the toolchain that `tool` is the `name` of:
+/// `/toolchain/bin/xtensa-esp32-elf-size[.exe]` gives
+/// `/toolchain/bin/xtensa-esp32-elf-<target>[.exe]`.
+///
+/// When the stem does not end in `name`, returns `<parent>/<target>`
+/// with the same extension.
+pub fn sibling_tool(tool: &Path, name: &str, target: &str) -> PathBuf {
+    let parent = tool.parent().unwrap_or(Path::new("."));
+    let stem = tool
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let new_stem = if let Some(prefix) = stem.strip_suffix("size") {
-        format!("{prefix}{target}")
-    } else {
-        target.to_string()
+    let new_stem = match stem.strip_suffix(name) {
+        Some(prefix) => format!("{prefix}{target}"),
+        None => target.to_string(),
     };
-    match size_path.extension() {
+    match tool.extension() {
         Some(ext) if !ext.is_empty() => {
             parent.join(format!("{new_stem}.{}", ext.to_string_lossy()))
         }

@@ -183,31 +183,14 @@ pub enum Commands {
     ///   * `--output-dir <dir>`: BOTH `report.json` (machine) and
     ///     `report.md` (human, GitHub-friendly tables) side by side
     Symbols {
-        /// ELF file OR project directory.
-        input: String,
         #[command(flatten)]
-        map: super::map_source::MapSource,
-        /// List the symbols with this `nm` (e.g. `xtensa-esp32s3-elf-nm`)
-        /// instead of reading them from the ELF. Its sibling `c++filt` and
-        /// `objdump` are used too, before those named in `build_info.json`.
-        #[arg(long)]
-        nm: Option<String>,
-        /// Path to `c++filt` (highest precedence). When omitted, fbuild
-        /// reads `cppfilt_path` from `build_info.json`, then derives it
-        /// from the resolved nm path.
-        #[arg(long = "cppfilt")]
-        cppfilt: Option<String>,
-        /// Path to a `build_info.json` (or `build_info_<env>.json`) that
-        /// carries toolchain paths. When omitted, fbuild walks up from
-        /// the ELF directory looking for one. See #428.
-        #[arg(long = "build-info")]
-        build_info: Option<String>,
+        input: super::analysis_input::AnalysisInput,
         /// Check the report against the ELF's section table and fail if a
         /// number is wrong. For CI.
         #[arg(long, hide = true)]
         check: bool,
-        /// Write structured report to PATH as JSON instead of the text
-        /// table. Mutually compatible with `--output-dir`.
+        /// Write the report to PATH as JSON instead of the text table; `-` is
+        /// stdout. Can be combined with `--output-dir`.
         #[arg(long)]
         json: Option<String>,
         /// Write BOTH `report.json` and `report.md` side by side in
@@ -1274,25 +1257,12 @@ pub enum BloatCmd {
     /// termination + per-node fan-out caps + collapse-archive rules
     /// so dense hubs like `printf` stay readable.
     Graph {
-        /// ELF file OR project directory (same resolution as
-        /// `fbuild symbols`).
-        input: String,
+        #[command(flatten)]
+        input: super::analysis_input::AnalysisInput,
         /// Target symbol (mangled OR demangled — fbuild matches on
         /// either).
         #[arg(long, short = 's')]
         symbol: String,
-        #[command(flatten)]
-        map: super::map_source::MapSource,
-        /// Cross-toolchain `nm` (auto-resolved when omitted).
-        #[arg(long)]
-        nm: Option<String>,
-        /// Cross-toolchain `c++filt` (derived from `nm` stem when
-        /// omitted).
-        #[arg(long = "cppfilt")]
-        cppfilt: Option<String>,
-        /// Path to a `build_info.json` that carries toolchain paths.
-        #[arg(long = "build-info")]
-        build_info: Option<String>,
         /// Output path for the `.dot` file. Defaults to stdout.
         #[arg(short = 'o', long = "output")]
         output: Option<String>,
@@ -1325,9 +1295,8 @@ pub enum BloatCmd {
     /// substring search; `--symbol-mangled` is always exact (mangled
     /// names are unambiguous).
     Lookup {
-        /// ELF file OR project directory (same resolution as
-        /// `fbuild symbols`).
-        input: String,
+        #[command(flatten)]
+        input: super::analysis_input::AnalysisInput,
         /// Demangled symbol name. Exact match wins; falls back to
         /// substring search when no exact match. Several matches are
         /// listed; select one with `name@0xADDRESS`.
@@ -1339,18 +1308,6 @@ pub enum BloatCmd {
         /// Emit the result as JSON instead of the human text block.
         #[arg(long)]
         json: bool,
-        #[command(flatten)]
-        map: super::map_source::MapSource,
-        /// Cross-toolchain `nm` (auto-resolved when omitted).
-        #[arg(long)]
-        nm: Option<String>,
-        /// Cross-toolchain `c++filt` (derived from `nm` stem when
-        /// omitted).
-        #[arg(long = "cppfilt")]
-        cppfilt: Option<String>,
-        /// Path to a `build_info.json` that carries toolchain paths.
-        #[arg(long = "build-info")]
-        build_info: Option<String>,
     },
 }
 

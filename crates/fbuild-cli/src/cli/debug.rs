@@ -62,7 +62,7 @@
 //!    deploy path (`cli::deploy::run_deploy`) — the same code path
 //!    `fbuild deploy` uses, so there is no parallel build/flash
 //!    implementation to keep in sync.
-//! 3. Locate the built ELF via `fbuild_build::symbol_analyzer::discover_elf_in_project`
+//! 3. Locate the built ELF via `fbuild_build::symbol_analyzer::find_project_elf`
 //!    — the same resolution `fbuild symbols` uses (`build_info.json` →
 //!    `.fbuild/build/**/firmware.elf` → `.pio/build/**/firmware.elf` →
 //!    loose `*.elf`).
@@ -100,7 +100,7 @@
 use std::path::Path;
 
 use fbuild_build::build_info::{find_build_info_near, load_build_info};
-use fbuild_build::symbol_analyzer::discover_elf_in_project;
+use fbuild_build::symbol_analyzer::find_project_elf;
 use fbuild_config::sdkconfig::SdkConfigSummary;
 use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Platform, Result};
@@ -224,8 +224,8 @@ pub(crate) fn gdbstub_readiness_note(summary: &SdkConfigSummary) -> String {
 
 /// Derive a `gdb` path from a `gcc` path using the GCC cross-toolchain
 /// naming convention (`<prefix>gcc` → `<prefix>gdb`, same directory, same
-/// extension). Mirrors `fbuild_build::symbol_analyzer::derive_cppfilt_path`'s
-/// `nm` → `c++filt` derivation. Pure — doesn't check the result exists.
+/// extension). Like
+/// `fbuild_build::build_info::sibling_tool`. Pure — doesn't check the result exists.
 pub(crate) fn derive_gdb_path(gcc_path: &Path) -> NormalizedPath {
     let parent = gcc_path.parent().unwrap_or_else(|| Path::new("."));
     let stem = gcc_path
@@ -425,16 +425,18 @@ pub(crate) fn build_gdb_argv(elf_path: &Path, serial_target: &str, baud: u32) ->
 /// `.pio/build/**/firmware.elf` → loose `*.elf`). Returns a clear error
 /// naming `--no-flash` and `fbuild build` as the two ways to get an ELF in
 /// place.
-fn resolve_debug_elf(project_dir: &Path) -> Result<NormalizedPath> {
-    discover_elf_in_project(project_dir)
-        .map(NormalizedPath::from)
-        .ok_or_else(|| {
+async fn resolve_debug_elf(project_dir: &Path, environment: &str) -> Result<NormalizedPath> {
+    let found = find_project_elf(project_dir, Some(environment))
+        .await
+        .map_err(|e| {
             FbuildError::Other(format!(
-                "no ELF found under {} — run `fbuild debug` without --no-flash to build one, \
-             or run `fbuild build` first",
-                project_dir.display()
+                "{e}\nrun `fbuild debug` without --no-flash to build one, or run `fbuild build` first"
             ))
-        })
+        })?;
+    for note in found.notes {
+        output::diagnostic(note);
+    }
+    Ok(found.elf)
 }
 
 // ---------------------------------------------------------------------
@@ -557,7 +559,7 @@ pub async fn run_debug(
         flash_for_debug(&project_dir, &target.env_name, port.as_deref()).await?;
     }
 
-    let elf_path = resolve_debug_elf(&project_path)?;
+    let elf_path = resolve_debug_elf(&project_path, &target.env_name).await?;
     output::diagnostic(format!("Using ELF: {}", elf_path.display()));
 
     let ports = fbuild_serial::ports::available_ports()

@@ -372,21 +372,21 @@ fn windows_gdb_serial_target_branches_on_the_host_os_facade() {
 
 // ---------- ELF resolution against a tempdir fixture ----------
 
-#[test]
-fn resolve_debug_elf_finds_loose_elf_file() {
+#[tokio::test]
+async fn resolve_debug_elf_finds_loose_elf_file() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("firmware.elf"), b"\x7fELF").unwrap();
-    let resolved = resolve_debug_elf(tmp.path()).unwrap();
+    let resolved = resolve_debug_elf(tmp.path(), "esp32").await.unwrap();
     assert_eq!(
         resolved,
         NormalizedPath::from(tmp.path().join("firmware.elf"))
     );
 }
 
-#[test]
-fn resolve_debug_elf_errors_with_actionable_message_when_absent() {
+#[tokio::test]
+async fn resolve_debug_elf_errors_with_actionable_message_when_absent() {
     let tmp = tempfile::tempdir().unwrap();
-    let err = resolve_debug_elf(tmp.path()).unwrap_err();
+    let err = resolve_debug_elf(tmp.path(), "esp32").await.unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("--no-flash") || msg.contains("fbuild build"));
 }

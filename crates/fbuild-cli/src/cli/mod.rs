@@ -9,6 +9,7 @@
 //! 900 LOC ceiling enforced by the LOC gate — public behavior is preserved
 //! byte-for-byte. Items remain reachable at `crate::cli::<submod>::<Item>`.
 
+pub mod analysis_input;
 pub mod args;
 pub mod bloat_lookup;
 pub mod boards;

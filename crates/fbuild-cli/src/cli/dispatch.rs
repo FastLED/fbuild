@@ -150,10 +150,6 @@ pub async fn async_main() {
         Some(Commands::Link { action, host }) => super::link::run(action, host).await,
         Some(Commands::Symbols {
             input,
-            map,
-            nm,
-            cppfilt,
-            build_info,
             check,
             json,
             output_dir,
@@ -168,10 +164,6 @@ pub async fn async_main() {
         }) => {
             run_symbols(
                 input,
-                map,
-                nm,
-                cppfilt,
-                build_info,
                 check,
                 json,
                 output_dir,
@@ -190,10 +182,6 @@ pub async fn async_main() {
             BloatCmd::Graph {
                 input,
                 symbol,
-                map,
-                nm,
-                cppfilt,
-                build_info,
                 output,
                 depth,
                 fan_out,
@@ -204,10 +192,6 @@ pub async fn async_main() {
                 run_bloat_graph(
                     input,
                     symbol,
-                    map,
-                    nm,
-                    cppfilt,
-                    build_info,
                     output,
                     depth,
                     fan_out,
@@ -222,23 +206,7 @@ pub async fn async_main() {
                 symbol,
                 symbol_mangled,
                 json,
-                map,
-                nm,
-                cppfilt,
-                build_info,
-            } => {
-                run_bloat_lookup(
-                    input,
-                    symbol,
-                    symbol_mangled,
-                    json,
-                    map,
-                    nm,
-                    cppfilt,
-                    build_info,
-                )
-                .await
-            }
+            } => run_bloat_lookup(input, symbol, symbol_mangled, json).await,
         },
         Some(Commands::Build {
             project_dir,

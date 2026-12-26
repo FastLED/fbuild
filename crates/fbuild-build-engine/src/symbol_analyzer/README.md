@@ -10,15 +10,16 @@ gate:
 
 - `mod.rs` — toolchain invocation (`analyze_elf`,
   `run_objdump_and_attribute`), helpers
-  (`derive_cppfilt_path`, `default_map_path`, `demangle_batch`,
-  `AnalyzeConfig`), the text-report formatter, and ELF/project
-  discovery (`discover_elf_in_project` and friends). Re-exports the
+  (`default_map_path`, `demangle_batch`,
+  `AnalyzeConfig`) and the text-report formatter. Re-exports the
   markdown surface so existing call sites keep resolving.
 - `elf_image.rs` — one read of the ELF: section table, loaded ranges and
   symbols. `nm` runs only with `--nm`.
 - `fixture_tests.rs` — reports of real firmware in `testdata/symbols`.
 - `map_input.rs` — reads the linker map and refuses one whose output
   sections differ from the ELF's (#2679).
+- `project.rs` — the ELF of a project directory and the environment an ELF
+  belongs to, from `build_info.json` (#2660).
 - `linked.rs` — `analyze_linked_elf`, the report of `fbuild build --symbol-analysis`
   (#2671), and `linked_symbol_names`.
 - `markdown.rs` — `format_markdown_report*`, `MarkdownGraphOptions`,

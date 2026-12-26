@@ -26,6 +26,31 @@ No `--nm`. No `--cppfilt`. No manual ELF / map paths. Toolchain paths
 come from the `build_info.json` fbuild (or PlatformIO) wrote next to
 the ELF.
 
+## Which ELF of a project
+
+Without an argument the input is the current directory. In a directory,
+fbuild takes the ELF that `build_info.json` names, which is the environment
+built last, and says so on stderr if there are others. `-e <environment>`
+selects one. A `build_info.json` with several environments needs `-e`.
+
+`build_info.json` holds absolute paths. If a project was copied or moved, the
+ELF in the given directory is used, not the original. An ELF outside the
+directory is used only if there is none inside, with a warning. Without a
+`build_info.json`, the newest ELF in `.fbuild/build` or `.pio/build` is used.
+
+## Output
+
+| Option | Output |
+|---|---|
+| none | text report on stdout |
+| `--json <file>` | the report as JSON |
+| `--json -` | the same on stdout, with nothing else there; notes and warnings go to stderr |
+| `--output-dir <dir>` | `report.json`, `report.md` and `graphs/*.dot`; graphs of an earlier report are removed |
+
+Missing directories are created. The JSON starts with `schema_version` (raised
+when a field changes its meaning or goes away), `fbuild_version` and `tools`,
+the programs that were run.
+
 ## The linker map
 
 Archive and object names come from the linker map, `<elf>.map` or
@@ -93,7 +118,7 @@ The symbols come from the ELF's own symbol table; no `nm` is run unless
 4. **PATH lookup**: the tools beside the `nm` found there.
 
 A tool that is missing leaves its part of the report empty; it does not stop
-the report.
+the report. If `build_info.json` names a tool that is gone, a warning says so.
 
 `fbuild build` populates the `nm_path`, `cppfilt_path`, `readelf_path`,
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring
@@ -107,8 +132,7 @@ $ fbuild build .
 # build_info.json with toolchain paths …
 
 $ fbuild symbols .
-# resolves ELF via discover_elf_in_project()
-# resolves nm/c++filt via build_info.json
+# finds the ELF and the tools with build_info.json
 # emits text report to stdout
 ```
 

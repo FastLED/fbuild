@@ -413,10 +413,11 @@ pub fn write_sidecar_dot_files(
     output_dir: &Path,
     options: &SidecarOptions,
 ) -> Result<usize> {
+    let graphs_dir = output_dir.join("graphs");
+    clear_dot_files(&graphs_dir)?;
     if !options.enabled {
         return Ok(0);
     }
-    let graphs_dir = output_dir.join("graphs");
     std::fs::create_dir_all(&graphs_dir).map_err(|e| {
         FbuildError::Io(std::io::Error::new(
             e.kind(),
@@ -436,16 +437,26 @@ pub fn write_sidecar_dot_files(
         let path = graphs_dir.join(format!("{rank:04}_{stem}.dot"));
         let graph = BackrefGraph::build_for_symbol_with_index(map, &index, s, &options.config);
         let dot = graph.to_dot();
-        if let Err(e) = std::fs::write(&path, dot) {
-            tracing::warn!(
-                "sidecar graph {}: write failed ({e}); skipping",
-                path.display()
-            );
-            continue;
-        }
+        std::fs::write(&path, dot).map_err(|e| {
+            FbuildError::Io(std::io::Error::new(
+                e.kind(),
+                format!("write {}: {e}", path.display()),
+            ))
+        })?;
         written += 1;
     }
     Ok(written)
+}
+
+/// Remove the graphs of an earlier report (FastLED/fbuild#2660).
+fn clear_dot_files(graphs_dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(graphs_dir).into_iter().flatten() {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "dot") {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Format up to `top_k` `referenced_by` entries for a Markdown table
