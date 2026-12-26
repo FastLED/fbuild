@@ -28,15 +28,15 @@ mod image_sections;
 mod map_check;
 mod map_rows;
 pub mod markers;
+mod owner;
 pub mod references;
 mod totals;
+pub use owner::{extract_owner_from_section, pool_name};
 pub use references::*;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-
-use map_rows::{OutputSection, parse_addr_size, push_range};
 
 pub use allocated::retain_allocated_ranges;
 pub use check::check_report;
@@ -49,6 +49,7 @@ pub use image_sections::{ElfSection, ImageSection, Placement, SectionTable};
 pub use map_check::{
     MapFormatError, MapMismatch, SectionExtent, find_map_mismatch, parse_output_sections,
 };
+pub use map_rows::parse_linker_map;
 pub use markers::{parse_linker_script_symbols, strip_linker_markers, strip_unsized_symbols};
 
 use crate::MemoryRegion;
@@ -421,189 +422,6 @@ pub fn extract_archive_and_object(src: &str) -> (Option<String>, String) {
     (None, basename)
 }
 
-/// Parse a PIO-style GNU `ld --print-map` output and return the per-input-section
-/// ranges that contain live bytes (size > 0 AND address != 0).
-///
-/// The map file has two large views: the per-archive *input* view (mostly
-/// tombstones at address 0x00000000 after `--gc-sections` strips dead
-/// sections) and the per-output-section *layout* view, which is what we
-/// care about. Output sections look like:
-///
-/// ```text
-/// .flash.text     0x42000020    0x4026c
-///  .literal._ZN...
-///                 0x42000020       0x10 .pio/build/esp32s3/lib0d9/libFastLED.a(fl.foo+.cpp.o)
-///  .text.startup.main
-///                 0x42000030       0x40 .pio/build/esp32s3/src/main.cpp.o
-/// ```
-///
-/// This parser walks every output section whose header looks like
-/// `.<name>  0x<addr>  0x<size>` at column 0 and harvests the input section
-/// rows nested under it. A long name has its address on the next line.
-///
-/// Sections that never load (`.debug_*`, `.comment`) are included; see
-/// [`retain_allocated_ranges`].
-pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
-    let mut out = Vec::new();
-    let mut in_link_view = false;
-    let mut current_output: Option<OutputSection> = None;
-    let mut pending_output: Option<String> = None;
-    let mut pending_input_section: Option<String> = None;
-
-    for raw in map_text.lines() {
-        if !in_link_view {
-            if raw.starts_with("Linker script and memory map") {
-                in_link_view = true;
-            }
-            continue;
-        }
-
-        let wrapped_output = pending_output.take();
-
-        // Output section header: starts at column 0 with a dot, has addr+size.
-        if raw.starts_with('.') {
-            // Parse "<sect> 0x<addr> 0x<size>" (anything after is ignored).
-            let mut it = raw.split_whitespace();
-            let sect = it.next().unwrap_or("");
-            if let (Some(addr_s), Some(size_s)) = (it.next(), it.next()) {
-                if addr_s.starts_with("0x") {
-                    current_output = Some(OutputSection::new(sect, addr_s, size_s));
-                    pending_input_section = None;
-                    continue;
-                }
-            } else if sect.len() > 1 {
-                pending_output = Some(sect.to_string());
-            }
-            // Some lines starting with '.' are linker keywords ('.' at col 0
-            // with no addr+size). Ignore.
-            continue;
-        }
-
-        // Lines inside an output section. Two sub-formats:
-        //   A:  " .input.section 0x<addr> 0x<size> <source>"
-        //   B:  " .input.section"  (name on its own line)
-        //       "                0x<addr> 0x<size> <source>"
-        let stripped = raw.trim_start();
-        if let (Some(sect), true) = (&wrapped_output, stripped.starts_with("0x")) {
-            let mut it = stripped.split_whitespace();
-            let (addr_s, size_s) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-            current_output = Some(OutputSection::new(sect, addr_s, size_s));
-            pending_input_section = None;
-            continue;
-        }
-        if !stripped.starts_with('.') && !stripped.starts_with("0x") {
-            // Filler — symbol pinning, fill bytes, etc. Skip.
-            pending_input_section = None;
-            continue;
-        }
-
-        // Try form A: section + addr + size + source.
-        if stripped.starts_with('.') {
-            let mut it = stripped.split_whitespace();
-            let sect = it.next().unwrap_or("").to_string();
-            if let Some((addr, size)) = parse_addr_size(&mut it) {
-                pending_input_section = None;
-                push_range(&mut out, current_output.as_ref(), sect, addr, size, it);
-                continue;
-            }
-            // It's just the input section name; stash for the next line.
-            pending_input_section = Some(sect);
-            continue;
-        }
-
-        // Form B continuation: addr + size + source.
-        if let Some(name) = pending_input_section.take() {
-            let mut it = stripped.split_whitespace();
-            if let Some((addr, size)) = parse_addr_size(&mut it) {
-                push_range(&mut out, current_output.as_ref(), name, addr, size, it);
-            }
-        }
-    }
-
-    out
-}
-
-/// Extract the mangled owner symbol from a per-symbol input-section
-/// name. Returns `None` when the section doesn't carry an owner
-/// (typically: catch-all `.rodata` blocks, compiler-generated runtime
-/// helper sections without `-fdata-sections` granularity).
-///
-/// Recognised forms:
-/// - `.text.<owner>` / `.literal.<owner>` — code + Xtensa literal pool
-/// - `.rodata.<owner>` / `.rodata.<owner>.str1.<N>` / `.rodata.<owner>.cst<N>`
-/// - `.data.<owner>` / `.bss.<owner>` / `.data.rel.ro.<owner>`
-/// - `.gnu.linkonce.t.<owner>` / `.gnu.linkonce.r.<owner>` /
-///   `.gnu.linkonce.d.<owner>` (COMDAT)
-///
-/// `<owner>` is whatever non-empty token follows the recognised
-/// prefix once any sub-section suffix (`.str1.<N>`, `.cst<N>`) is
-/// trimmed. Compiler-emitted owners virtually always begin with `_Z`
-/// (C++ mangled) or are plain C identifiers — both are returned
-/// verbatim so the caller can demangle.
-pub fn extract_owner_from_section(input_section: &str) -> Option<String> {
-    // Try each prefix in turn; the first match wins. `.data.rel.ro.`
-    // and `.gnu.linkonce.*.` must come before their shorter prefixes
-    // so the longer match takes precedence.
-    const PREFIXES: &[&str] = &[
-        ".data.rel.ro.",
-        ".gnu.linkonce.t.",
-        ".gnu.linkonce.r.",
-        ".gnu.linkonce.d.",
-        ".gnu.linkonce.b.",
-        ".text.",
-        ".literal.",
-        ".rodata.",
-        ".data.",
-        ".bss.",
-    ];
-
-    let mut owner: Option<&str> = None;
-    for prefix in PREFIXES {
-        if let Some(rest) = input_section.strip_prefix(prefix) {
-            owner = Some(rest);
-            break;
-        }
-    }
-    let owner = owner?;
-    if owner.is_empty() {
-        return None;
-    }
-
-    // Strip trailing sub-section suffixes that appear on string and
-    // constant pools attached to the owner. Examples:
-    //   _ZN...getNameEv.str1.1   -> _ZN...getNameEv
-    //   foo.cst4                  -> foo
-    //   foo.cst16                 -> foo
-    // We strip only the *last* suffix we recognise; the owner itself
-    // may contain dots (rare but legal in templated names emitted by
-    // some toolchains), and over-stripping would corrupt it.
-    let trimmed = trim_pool_suffix(owner);
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// Trim a single `.str1.<N>` or `.cst<N>` suffix if present.
-fn trim_pool_suffix(s: &str) -> &str {
-    // .str1.<digits> at the end
-    if let Some(idx) = s.rfind(".str1.") {
-        let tail = &s[idx + ".str1.".len()..];
-        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
-            return &s[..idx];
-        }
-    }
-    // .cst<digits> at the end
-    if let Some(idx) = s.rfind(".cst") {
-        let tail = &s[idx + ".cst".len()..];
-        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
-            return &s[..idx];
-        }
-    }
-    s
-}
-
 /// Build an address-indexed lookup over input section ranges so we can
 /// attribute every nm symbol to the range containing it in O(log n).
 pub struct InputSectionIndex {
@@ -830,7 +648,8 @@ pub fn build_fine_grained_map_with_synth(
 /// Walk map ranges and return `(range_index, mangled_owner, size)` for
 /// every range that:
 /// 1. lives in a firmware-image section,
-/// 2. has an extractable owner from its input section name, and
+/// 2. has an extractable owner from its input section name, or is a string or
+///    constant pool of its object, and
 /// 3. is not covered by any nm-listed symbol's address range.
 ///
 /// Sizes are accumulated per `(range_idx, owner)` — when several
@@ -850,7 +669,9 @@ pub fn collect_map_derived_owners(
         if nm_range_covers(nm_covered, r.addr, r.size) {
             continue;
         }
-        let Some(owner) = extract_owner_from_section(&r.input_section) else {
+        let Some(owner) = extract_owner_from_section(&r.input_section)
+            .or_else(|| pool_name(&r.input_section, &r.object))
+        else {
             continue;
         };
         out.push((idx, owner, r.size));
