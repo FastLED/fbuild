@@ -106,11 +106,11 @@ pub async fn run_bloat_lookup(
                     query_str
                 ));
                 for c in &candidates {
-                    output::error(format!("  {} B  {}", c.size, c.demangled));
+                    let object = c.object.as_deref().unwrap_or("unknown object");
+                    let place = format!("{}@0x{:x}", c.demangled, c.address);
+                    output::error(format!("  {} B  {place}  {object}", c.size));
                 }
-                output::error(
-                    "re-run with a more specific --symbol value (or use --symbol-mangled).",
-                );
+                output::error("re-run with one of the names above, address included.");
             }
             Err(FbuildError::BuildFailed(format!(
                 "ambiguous symbol query `{query_str}`"
