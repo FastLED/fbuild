@@ -306,9 +306,11 @@ impl<'a> TuIndex<'a> {
         let mut id = node_id(&identity);
         if self.ambiguous.contains(&identity) {
             use std::fmt::Write as _;
-            let _ = write!(id, "__{}__", symbol.size);
+            // Formatting into a String cannot fail; a discarded Result here would
+            // hide nothing but would still trip the RUST-037 non-binding-let lint.
+            write!(id, "__{}__", symbol.size).expect("formatting into a String cannot fail");
             for byte in symbol.output_section.as_deref().unwrap_or_default().bytes() {
-                let _ = write!(id, "{byte:02x}");
+                write!(id, "{byte:02x}").expect("formatting into a String cannot fail");
             }
         }
         id

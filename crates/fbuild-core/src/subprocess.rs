@@ -684,7 +684,17 @@ async fn stop_timed_out_command(child: &mut Child, pid: u32, args: &[&str], limi
         .is_err()
     {
         let _ = child.start_kill();
-        let _ = tokio::time::timeout(TIMED_OUT_REAP_BUDGET, child.wait()).await;
+        // RUST-037's hazard: a discarded wait hides a reap that never finished.
+        if tokio::time::timeout(TIMED_OUT_REAP_BUDGET, child.wait())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                pid,
+                budget_ms = TIMED_OUT_REAP_BUDGET.as_millis() as u64,
+                "a force-killed command tree still had not been reaped when the reap budget expired"
+            );
+        }
     }
 }
 

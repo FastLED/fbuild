@@ -1277,7 +1277,17 @@ async fn probe_running_daemon(
                 );
                 tracing::info!("{notice}");
                 crate::output::diagnostic(notice);
-                let _ = client.shutdown().await;
+                // RUST-037: a refused shutdown used to be discarded, and the
+                // wait below then saw a healthy daemon and answered
+                // `Restarted` anyway — the caller spawned a second daemon
+                // against the live one (the #2640 class).
+                if let Err(err) = client.shutdown().await {
+                    tracing::warn!(
+                        error = ?err,
+                        "the running daemon did not accept the shutdown request; \
+                    it may still own the port"
+                    );
+                }
                 // Wait for it to stop
                 for _ in 0..50 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
