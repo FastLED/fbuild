@@ -80,7 +80,7 @@ pub fn snapshot_port_names() -> HashSet<String> {
 /// device is already HalfKay" from "the user gave us the wrong port entirely".
 pub fn is_pjrc_cdc(port: &str) -> bool {
     for info in list_ports() {
-        if info.info.port_name == port {
+        if fbuild_serial::ports::port_name_matches(&info.info.port_name, port) {
             if let SerialPortType::UsbPort(usb) = &info.info.port_type {
                 return is_teensy_runtime_identity(usb.vid, usb.pid);
             }

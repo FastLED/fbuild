@@ -44,7 +44,8 @@ pub fn wait_for_disappearance(port: &str, timeout: Duration) -> DisappearOutcome
     let poll = Duration::from_millis(75);
     loop {
         let present = list_ports().iter().any(|detected| {
-            detected.info.port_name == port && !detected.health.is_known_unhealthy()
+            fbuild_serial::ports::port_name_matches(&detected.info.port_name, port)
+                && !detected.health.is_known_unhealthy()
         });
         if !present {
             return DisappearOutcome::Gone;

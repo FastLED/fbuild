@@ -145,7 +145,10 @@ fn touch_1200bps(port: &str) -> Result<()> {
 pub(super) fn enter_download_mode_blocking(chip: &str, port: &str) -> Result<String> {
     let Some(original) = snapshot_ports()
         .into_iter()
-        .find(|(p, family)| p.name == port && needs_tinyusb_bootloader_touch(chip, *family, p))
+        .find(|(p, family)| {
+            fbuild_serial::ports::port_name_matches(&p.name, port)
+                && needs_tinyusb_bootloader_touch(chip, *family, p)
+        })
         .map(|(p, _)| p)
     else {
         return Ok(port.to_string());

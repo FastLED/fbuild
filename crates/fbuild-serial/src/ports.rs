@@ -373,6 +373,66 @@ pub fn present_usb_problem_devices_linux() -> Vec<crate::sysfs_usb::LinuxUsbProb
     }
 }
 
+/// Whether the OS-listed port `listed` is the one the user named `requested`.
+///
+/// The OS enumerates device nodes (`/dev/ttyACM0`, `COM17`), while a user may
+/// name the same port by a stable alias such as `/dev/serial/by-id/...`. On
+/// Linux that alias is a short symlink chain to the device node, so a plain
+/// string compare treats a live port as unknown — which silently skipped the
+/// ESP32-S2/S3 TinyUSB bootloader touch, the Teensy PJRC classification, the
+/// RP2040 topology line and the LPC-Link2 firmware warning
+/// (FastLED/fbuild#2644; the ESP32 native transport was the first instance,
+/// FastLED/fbuild#2642).
+///
+/// Windows also has to reconcile the `COM10` the OS lists with the
+/// `\\.\COM10` spelling a user may type, which is why the compare is
+/// case-insensitive there and exact here: a POSIX path is case-sensitive, and
+/// an alias resolves to the very node the OS lists.
+///
+/// Callers keep `requested` in their user-facing messages — this answers
+/// "same port?" only, never "what should I call it?".
+#[must_use]
+pub fn port_name_matches(listed: &str, requested: &str) -> bool {
+    if fbuild_core::platform::host::is_windows() {
+        return dos_device_name(listed) == dos_device_name(requested);
+    }
+    listed == requested || resolved_device_node(listed) == resolved_device_node(requested)
+}
+
+/// A Windows port name with the `\\\\.\\` CreateFile prefix and `COM` casing folded
+/// away, so the enumerated `COM10` and the typed `\\\\.\\com10` compare equal.
+fn dos_device_name(name: &str) -> String {
+    name.trim_start_matches(r"\\.\").to_ascii_lowercase()
+}
+
+/// The device node a port name resolves to.
+///
+/// A udev alias is one relative link (`../../ttyACM0`); chains are rare, so
+/// the hop cap only has to make a symlink loop harmless. Anything unreadable
+/// (a plain node, an unplugged device, Windows) resolves to the name itself,
+/// which leaves [`port_name_matches`] with its literal compare.
+fn resolved_device_node(name: &str) -> NormalizedPath {
+    const MAX_HOPS: usize = 8;
+    let mut node = NormalizedPath::new(name);
+    for _ in 0..MAX_HOPS {
+        let Ok(target) = std::fs::read_link(node.as_path()) else {
+            break;
+        };
+        let joined = match node.as_path().parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
+        // `NormalizedPath::new` folds the `..` hops the link adds, so the alias
+        // and the node it names land on one representation.
+        let next = NormalizedPath::new(joined);
+        if next == node {
+            break;
+        }
+        node = next;
+    }
+    node
+}
+
 #[cfg(test)]
 mod health_tests {
     use super::*;
@@ -537,5 +597,71 @@ mod health_tests {
         assert_eq!(ports[0].health, PortHealth::HealthyPresent);
         // A tty sysfs has no device for stays Unknown, never invented.
         assert_eq!(ports[1].health, PortHealth::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod name_match_tests {
+    use super::*;
+
+    /// The Windows spelling rules are pure string logic, so they are pinned on
+    /// every host, not only where the platform branch runs.
+    #[test]
+    fn windows_port_names_fold_the_dos_prefix_and_case() {
+        let same = |a: &str, b: &str| dos_device_name(a) == dos_device_name(b);
+        assert!(same("COM10", "COM10"));
+        assert!(same("COM10", "com10"));
+        assert!(same(r"\\.\COM10", "COM10"));
+        assert!(same("COM10", r"\\.\COM10"));
+        assert!(same(r"\\.\COM10", r"\\.\com10"));
+        assert!(!same("COM10", "COM11"));
+        // POSIX paths pass through untouched.
+        assert!(same("/dev/ttyUSB0", "/dev/ttyUSB0"));
+    }
+
+    #[test]
+    fn a_listed_node_matches_the_name_the_user_gave_it() {
+        assert!(port_name_matches("/dev/ttyACM0", "/dev/ttyACM0"));
+        assert!(!port_name_matches("/dev/ttyACM0", "/dev/ttyACM1"));
+    }
+
+    /// `/dev/serial/by-id/...` is a symlink chain to the device node the OS
+    /// lists. Every deploy path that compares names has to recognise it, or a
+    /// live board reads as absent (FastLED/fbuild#2644).
+    #[test]
+    fn an_alias_matches_the_node_it_resolves_to() {
+        if fbuild_core::platform::host::is_windows() {
+            return; // no such aliases, and creating a symlink needs extra rights
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let by_id = root.join("serial/by-id");
+        std::fs::create_dir_all(&by_id).unwrap();
+        let node = root.join("ttyACM0");
+        std::fs::write(&node, "").unwrap();
+        let alias = by_id.join("usb-Espressif_USB_JTAG-if00");
+        fbuild_core::platform::fs::symlink_file(std::path::Path::new("../../ttyACM0"), &alias)
+            .unwrap();
+        // One link can name another, so resolution cannot stop at hop one.
+        let chained = by_id.join("usb-Espressif_USB_JTAG-if00-usb-0:1.2:1.0");
+        fbuild_core::platform::fs::symlink_file(
+            std::path::Path::new("usb-Espressif_USB_JTAG-if00"),
+            &chained,
+        )
+        .unwrap();
+        // A link that names itself must not spin.
+        let looped = by_id.join("loop");
+        fbuild_core::platform::fs::symlink_file(std::path::Path::new("loop"), &looped).unwrap();
+
+        let shown = |path: &std::path::Path| path.to_string_lossy().to_string();
+        assert!(port_name_matches(&shown(&node), &shown(&alias)));
+        assert!(port_name_matches(&shown(&alias), &shown(&node)));
+        assert!(port_name_matches(&shown(&node), &shown(&chained)));
+        // A name that resolves nowhere is still compared literally.
+        assert!(!port_name_matches(
+            &shown(&node),
+            &shown(&by_id.join("missing"))
+        ));
+        assert!(!port_name_matches(&shown(&node), &shown(&looped)));
     }
 }
