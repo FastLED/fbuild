@@ -105,9 +105,7 @@ pub fn run() -> i32 {
     // `persist_and_clean_up` already gave up on — so the abandoned write kept
     // the process (and its cache-root writer lock) alive after `daemon exiting`,
     // and every replacement daemon refused to start. See `finish_runtime`.
-    let code = finish_runtime(runtime, code);
-    drop(root_ownership);
-    code
+    finish_runtime(runtime, code, root_ownership)
 }
 
 /// Tear the runtime down without waiting on abandoned blocking tasks, and pass
@@ -120,8 +118,19 @@ pub fn run() -> i32 {
 /// `daemon exiting`.
 /// [`crate::shutdown::tests::runtime_teardown_does_not_wait_for_an_abandoned_blocking_task`]
 /// pins that contract, next to the other exit-path tests.
-pub(crate) fn finish_runtime(runtime: tokio::runtime::Runtime, code: i32) -> i32 {
+///
+/// `root_ownership` is never released here: the operating system does that when
+/// the process ends, together with zccache's writer lock. An abandoned flush
+/// still holds that lock when the teardown gives up on it, so dropping the
+/// guard after the teardown would leave a smaller version of the same gap
+/// (FastLED/fbuild#2640).
+pub(crate) fn finish_runtime(
+    runtime: tokio::runtime::Runtime,
+    code: i32,
+    root_ownership: Option<RootOwnershipGuard>,
+) -> i32 {
     runtime.shutdown_timeout(RUNTIME_TEARDOWN_BUDGET);
+    std::mem::forget(root_ownership);
     code
 }
 
@@ -351,7 +360,7 @@ async fn run_async(
         match CompileBackend::start_with_writer_retry(WRITER_HANDOVER_BUDGET).await {
             Ok(backend) => backend,
             Err(err) => {
-                report_compile_backend_start_failure(&err).await;
+                report_compile_backend_start_failure(&err);
                 std::process::exit(1);
             }
         };
@@ -751,46 +760,22 @@ fn populate_usb_overlay_best_effort() {
 /// (FastLED/fbuild#2640).
 ///
 /// The generic text sent the reader to permissions and disk space for a
-/// cache-root writer handover, which is neither: another daemon — normally the
-/// one recorded in the PID file, still finishing its exit flush — owns the root.
-async fn report_compile_backend_start_failure(error: &EmbeddedServiceError) {
+/// cache-root writer handover, which is neither: another daemon, normally one
+/// that is still finishing its exit flush, owns the root.
+fn report_compile_backend_start_failure(error: &EmbeddedServiceError) {
     const NO_BACKEND: &str = "fbuild-daemon cannot start without an embedded zccache backend.";
     match error {
-        EmbeddedServiceError::WriterContended { .. } => eprintln!(
+        EmbeddedServiceError::WriterContended { holder, .. } => eprintln!(
             "fatal: failed to start embedded zccache service: {error}\n\
              {NO_BACKEND}\n\
-             {}\n\
-             Waited {} ms for it to let go.",
-            writer_handover_hint().await,
+             The process that holds it is {}. Waited {} ms for it to let go.",
+            holder.map_or_else(|| "unknown".to_string(), |pid| format!("pid {pid}")),
             WRITER_HANDOVER_BUDGET.as_millis()
         ),
         _ => eprintln!(
             "fatal: failed to start embedded zccache service: {error}\n\
              {NO_BACKEND} Check {} permissions and disk space.",
             fbuild_paths::get_fbuild_root().join("zccache").display()
-        ),
-    }
-}
-
-/// Say who still holds the cache root as its writer (FastLED/fbuild#2640).
-///
-/// The PID file is the only holder fbuild records itself, and a handover is
-/// normally exactly that daemon: it was written before the previous daemon
-/// served its first request and is removed only once its exit flush is done.
-async fn writer_handover_hint() -> String {
-    let pid_file = fbuild_paths::get_daemon_pid_file();
-    let recorded = match fbuild_core::fs::read_to_string(&pid_file).await {
-        Ok(raw) => raw.trim().parse::<u32>().ok(),
-        Err(_) => None,
-    };
-    match recorded {
-        Some(pid) if is_pid_alive(pid) => format!(
-            "another live daemon (pid {pid}, recorded in {}) still holds it",
-            pid_file.display()
-        ),
-        _ => format!(
-            "no live fbuild-daemon is recorded in {}: another zccache client (for example soldr) holds it",
-            pid_file.display()
         ),
     }
 }

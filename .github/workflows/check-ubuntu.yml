@@ -338,6 +338,9 @@ jobs:
         run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --test it link_overflow::failed_link_reports_each_actual_region_capacity -- --ignored --nocapture
       - name: Test large library archive
         run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib large_archive_handles_windows_command_limit_and_quoted_paths -- --ignored --nocapture
+      # These start the real fbuild-daemon binary, so the sweep above skips them.
+      - name: Test daemon handover and cache-root ownership with real daemons
+        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --test it -- --ignored --nocapture writer_handover real_daemon_root_ownership
 
       # FastLED/fbuild#2413: a red PR must release its runners instead of
       # finishing jobs that no longer matter. A step, not a sentinel job: a

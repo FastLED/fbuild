@@ -83,10 +83,15 @@ async fn a_writer_that_never_lets_go_is_reported_as_contention() {
     // Contention, not a filesystem fault: the report must name the writer and
     // must NOT send the reader to permissions or disk space (#2640).
     match &error {
-        EmbeddedServiceError::WriterContended { detail } => {
+        EmbeddedServiceError::WriterContended { detail, holder } => {
             assert!(
                 detail.contains(root.as_path().to_string_lossy().as_ref()),
                 "the contention report must name the cache root: {detail}"
+            );
+            assert_eq!(
+                *holder,
+                Some(std::process::id()),
+                "the contention report must name the writer's process"
             );
         }
         other => panic!("writer contention must not be reported as a start fault: {other}"),

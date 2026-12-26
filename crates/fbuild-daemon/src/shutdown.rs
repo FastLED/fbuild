@@ -135,6 +135,7 @@ mod tests {
     use super::*;
     use axum::Router;
     use axum::routing::post;
+    use fbuild_paths::daemon_ownership::RootOwnershipGuard;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
@@ -240,8 +241,13 @@ mod tests {
         // Give the blocking task time to actually start before tearing down.
         std::thread::sleep(std::time::Duration::from_millis(100));
 
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("root-owner.lock");
+        let ownership = RootOwnershipGuard::try_acquire_at(&lock).unwrap();
+        assert!(ownership.is_some(), "a fresh lock is free");
+
         let started = std::time::Instant::now();
-        let code = crate::entry::finish_runtime(runtime, 7);
+        let code = crate::entry::finish_runtime(runtime, 7, ownership);
         let elapsed = started.elapsed();
         assert_eq!(code, 7, "the daemon's exit code must be passed through");
         assert!(
@@ -249,6 +255,12 @@ mod tests {
             "runtime teardown waited {elapsed:?} for an abandoned blocking task; \
              it must be bounded by RUNTIME_TEARDOWN_BUDGET ({:?})",
             crate::entry::RUNTIME_TEARDOWN_BUDGET
+        );
+        // FastLED/fbuild#2640: the abandoned task may still hold the cache
+        // root, so a replacement must not be told that this daemon is gone.
+        assert!(
+            RootOwnershipGuard::try_acquire_at(&lock).unwrap().is_none(),
+            "root ownership must last until the process ends"
         );
     }
 

@@ -283,6 +283,9 @@ async fn daemon_waits_for_a_previous_writers_handover() {
         "the daemon never reached its compile_backend phase, so no handover was exercised"
     );
 
+    // The phase is set just before the first attempt. Hold on long enough that
+    // this attempt fails and a later one has to succeed.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     // Now let the writer go: the retry must pick the root up instead of dying.
     tokio::fs::write(&release_file, b"go")
         .await
@@ -341,7 +344,7 @@ async fn daemon_names_the_holder_when_the_writer_never_lets_go() {
     );
     let report = std::fs::read_to_string(&stderr_path).expect("read daemon stderr");
     assert!(
-        report.contains("still holds it") || report.contains("holds it"),
+        report.contains(&format!("holds it is pid {}.", holder.id())),
         "the failure must name the process holding the writer, got: {report}"
     );
     assert!(
