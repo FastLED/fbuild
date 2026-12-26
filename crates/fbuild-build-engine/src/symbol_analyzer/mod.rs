@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 
-use fbuild_core::subprocess::run_command_with_stdin;
 use fbuild_core::symbol_analysis::{
     FineGrainedSymbol, FineGrainedSymbolMap, InputSectionRange, PlacementInput, Rollups,
     SymbolReference, build_fine_grained_map_with_synth, collect_map_derived_owners,
@@ -21,6 +20,7 @@ use fbuild_core::symbol_analysis::{
 };
 use fbuild_core::{FbuildError, Result};
 
+mod demangle;
 mod elf_image;
 pub mod elf_references;
 mod map_input;
@@ -112,55 +112,6 @@ pub fn default_map_path(elf_path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Demangle a list of mangled symbol names via `c++filt`.
-///
-/// Routes through `fbuild_core::subprocess::run_command_with_stdin`,
-/// which uses `running_process::NativeProcess` under the hood. The
-/// reader thread spawned by `NativeProcess::start()` drains stdout in
-/// background while we feed stdin, avoiding the Windows pipe-buffer
-/// deadlock that hits when ~3k mangled symbols saturate the 4-8 KB
-/// stdout pipe before we finish writing stdin.
-///
-/// When c++filt can't decode a name it echoes it back unchanged, which
-/// is the desired fallback. Output stays parallel to the input.
-pub async fn demangle_batch(mangled: &[String], cppfilt_path: &Path) -> Result<Vec<String>> {
-    if mangled.is_empty() {
-        return Ok(Vec::new());
-    }
-    let stdin_data = mangled.join("\n");
-    let cppfilt_s = cppfilt_path.to_string_lossy().to_string();
-    let args = [cppfilt_s.as_str()];
-    // FastLED/fbuild#809: bound the c++filt batch at 60s. Inputs are
-    // hundreds of KB; a wedged child would freeze the symbol report.
-    let result = run_command_with_stdin(
-        &args,
-        stdin_data.as_bytes(),
-        None,
-        None,
-        Some(std::time::Duration::from_secs(60)),
-    )
-    .await
-    .map_err(|e| {
-        FbuildError::BuildFailed(format!(
-            "failed to run c++filt at {}: {e}",
-            cppfilt_path.display()
-        ))
-    })?;
-    if !result.success() {
-        return Err(FbuildError::BuildFailed(format!(
-            "c++filt failed (exit={}): {}",
-            result.exit_code, result.stderr
-        )));
-    }
-    let mut demangled: Vec<String> = result.stdout.lines().map(|s| s.to_string()).collect();
-    // Pad with the mangled name in case c++filt dropped trailing blanks.
-    while demangled.len() < mangled.len() {
-        demangled.push(mangled[demangled.len()].clone());
-    }
-    demangled.truncate(mangled.len());
-    Ok(demangled)
-}
-
 /// Configuration for `analyze_elf`.
 pub struct AnalyzeConfig<'a> {
     pub elf_path: &'a Path,
@@ -197,11 +148,7 @@ fn read_map_attribution(
 
 /// Run nm + c++filt + map-file parse and return the fully-attributed
 /// per-symbol map.
-#[expect(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    reason = "baseline, zackees/ci.yml#229"
-)]
+#[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap> {
     let checked_map = cfg
         .map_path
@@ -218,44 +165,17 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         }
         None => elf.symbols,
     };
-    let mangled: Vec<String> = nm_rows.iter().map(|r| r.3.clone()).collect();
-
-    let demangled = if let Some(cppfilt) = cfg.cppfilt_path {
-        match demangle_batch(&mangled, cppfilt).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!("c++filt unavailable ({e}); falling back to mangled names");
-                mangled.clone()
-            }
-        }
-    } else {
-        mangled.clone()
-    };
-
     let (ranges, cref_map) = read_map_attribution(checked_map.as_ref());
 
-    // Pre-walk the ranges to collect mangled owners for map-derived
-    // synthetic symbols (anonymous rodata pools, etc.) and demangle
-    // them in the same c++filt batch as the nm names — single
-    // subprocess, single threaded-stdin pass.
+    // Owners of map-derived rows (anonymous rodata, string pools) are
+    // demangled together with the symbols.
     let nm_covered = fbuild_core::symbol_analysis::nm_coverage(&nm_rows, &elf.sections);
     let synth_owners = collect_map_derived_owners(&ranges, &nm_covered, &elf.sections);
-    let synth_mangled: Vec<String> = synth_owners.iter().map(|(_, m, _)| m.clone()).collect();
-    let synth_demangled = if synth_mangled.is_empty() {
-        Vec::new()
-    } else if let Some(cppfilt) = cfg.cppfilt_path {
-        match demangle_batch(&synth_mangled, cppfilt).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(
-                    "c++filt unavailable for synthetic owners ({e}); falling back to mangled names"
-                );
-                synth_mangled.clone()
-            }
-        }
-    } else {
-        synth_mangled.clone()
-    };
+    let names = nm_rows.iter().map(|row| &row.3);
+    let names = names.chain(synth_owners.iter().map(|(_, owner, _)| owner));
+    let mangled: Vec<String> = names.cloned().collect();
+    let (mut demangled, demangler) = demangle::demangle(&mangled, cfg.cppfilt_path).await;
+    let synth_demangled = demangled.split_off(nm_rows.len());
 
     let mut map = build_fine_grained_map_with_synth(
         elf_s,
@@ -269,6 +189,8 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
             cref: &cref_map,
         },
     );
+
+    map.demangler = Some(demangler);
 
     // Drop rows that take no bytes on the target: linker-script boundary
     // markers (`__StackTop`, `__flash_arduino_end`, ...) for which `nm` prints
@@ -504,11 +426,7 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
             let object = s.object.as_deref().unwrap_or("-");
             let sect = s.output_section.as_deref().unwrap_or("-");
             // Truncate long demangled names so the table stays scannable.
-            let mut name = s.demangled.clone();
-            if name.len() > 100 {
-                name.truncate(97);
-                name.push_str("...");
-            }
+            let name = truncate(&s.demangled, 100);
             lines.push(format!(
                 "{:>8}  {:<24}  {:<28}  {:<14}  {}",
                 s.size,
@@ -677,13 +595,9 @@ fn walk_for_elf(dir: &Path, newest: &mut Option<(std::time::SystemTime, PathBuf)
 }
 
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else if max <= 3 {
-        ".".repeat(max)
-    } else {
-        let mut t = s[..max - 3].to_string();
-        t.push_str("...");
-        t
+    if s.chars().count() <= max {
+        return s.to_string();
     }
+    let kept: String = s.chars().take(max.saturating_sub(3)).collect();
+    format!("{kept}{}", ".".repeat(max.min(3)))
 }

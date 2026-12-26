@@ -1322,19 +1322,19 @@ pub enum BloatCmd {
     /// re-rendering the whole top-N report.
     ///
     /// Resolution: exact demangled match wins; falls back to a
-    /// substring search; `--symbol-mangled` is always exact (mangled
-    /// names are unambiguous).
+    /// substring search; `--symbol-mangled` is always exact. Either
+    /// name can match multiple symbols; append `@0xADDRESS` or
+    /// `@0xADDRESS@SECTION` for overlapping output sections.
     Lookup {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).
         input: String,
         /// Demangled symbol name. Exact match wins; falls back to
-        /// substring search when no exact match. Ambiguous substring
-        /// matches list all candidates.
+        /// substring search when no exact match. Several matches are
+        /// listed; select one with `name@0xADDRESS`.
         #[arg(long, short = 's', group = "lookup_key")]
         symbol: Option<String>,
-        /// Mangled symbol name. Exact match only — mangled names
-        /// are unambiguous by construction.
+        /// Mangled symbol name. Exact match only.
         #[arg(long = "symbol-mangled", group = "lookup_key")]
         symbol_mangled: Option<String>,
         /// Emit the result as JSON instead of the human text block.

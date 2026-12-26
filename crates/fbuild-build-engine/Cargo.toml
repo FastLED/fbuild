@@ -36,6 +36,7 @@ zip = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-cpp = { workspace = true }
 zccache = { workspace = true }
+cpp_demangle = { workspace = true }
 
 [dev-dependencies]
 filetime = { workspace = true }

@@ -493,6 +493,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "cpp_demangle"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0667304c32ea56cb4cd6d2d7c0cfe9a2f8041229db8c033af7f8d69492429def"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1006,6 +1015,7 @@ version = "2.5.61"
 dependencies = [
  "async-trait",
  "blake3",
+ "cpp_demangle",
  "fbuild-config",
  "fbuild-core",
  "fbuild-library-select",
@@ -1127,6 +1137,7 @@ dependencies = [
  "fbuild-paths",
  "fbuild-serial",
  "futures",
+ "object 0.36.7",
  "owo-colors",
  "regex",
  "reqwest",

@@ -10,10 +10,11 @@ gate:
 
 - `mod.rs` — toolchain invocation (`analyze_elf`,
   `run_objdump_and_attribute`), helpers
-  (`derive_cppfilt_path`, `default_map_path`, `demangle_batch`,
+  (`derive_cppfilt_path`, `default_map_path`,
   `AnalyzeConfig`), the text-report formatter, and ELF/project
   discovery (`discover_elf_in_project` and friends). Re-exports the
   markdown surface so existing call sites keep resolving.
+- `demangle.rs` — batch demangling with `c++filt` or the built-in demangler.
 - `elf_image.rs` — one read of the ELF: section table, loaded ranges and
   symbols. `nm` runs only with `--nm`.
 - `fixture_tests.rs` — reports of real firmware in `testdata/symbols`.
