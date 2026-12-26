@@ -37,6 +37,9 @@ pub struct ImageSection {
     pub in_image: bool,
     /// It takes RAM while the program runs.
     pub in_ram: bool,
+    /// AVR EEPROM, fuses, lock bits or signatures, programmed separately.
+    #[serde(default)]
+    pub in_nvm: bool,
     /// Bytes covered by at least one symbol row.
     pub attributed: u64,
     /// `size - attributed`: bytes no row explains.
@@ -66,7 +69,7 @@ pub struct SectionTable {
 /// `.flash.rodata` writable and gives RAM sections equal load and run
 /// addresses, so neither tells flash from RAM there (FastLED/fbuild#1832).
 fn is_esp_flash(name: &str) -> bool {
-    name.starts_with(".flash") || name.starts_with(".irom")
+    name.starts_with(".flash.") || name.starts_with(".irom0.")
 }
 
 /// Space the linker script sets aside: heap, stack, and the address-window
@@ -74,17 +77,34 @@ fn is_esp_flash(name: &str) -> bool {
 /// the size of each thread's zeroed copy, and `.bss` is laid over it.
 fn is_reservation(section: &ElfSection) -> bool {
     !section.has_contents
-        && ["dummy", "heap", "stack", "tbss"]
-            .iter()
-            .any(|word| section.name.contains(word))
+        && matches!(
+            section.name.as_str(),
+            ".heap"
+                | ".stack"
+                | "._user_heap_stack"
+                | ".stack_dummy"
+                | ".stack1_dummy"
+                | ".flash_rodata_dummy"
+                | ".flash_text_dummy"
+                | ".dram0.dummy"
+                | ".iram0.dummy"
+                | ".rtc.dummy"
+                | ".rtc.force_slow_dummy"
+                | ".tbss"
+        )
 }
 
 impl SectionTable {
     /// Place every section. `avr` selects AVR's separate address spaces.
     pub fn new(sections: Vec<ElfSection>, avr: bool) -> Self {
-        let esp = sections.iter().any(|s| is_esp_flash(&s.name));
+        let esp = sections.iter().any(|s| {
+            matches!(
+                s.name.as_str(),
+                ".flash.text" | ".flash.rodata" | ".irom0.text"
+            )
+        });
         // ESP8266 has no flash-mapped constants: its `.rodata` is in RAM.
-        let flash_rodata = sections.iter().any(|s| s.name.starts_with(".flash"));
+        let flash_rodata = sections.iter().any(|s| s.name.starts_with(".flash."));
         let mut entries: Vec<Entry> = sections
             .into_iter()
             .filter(|s| s.size > 0)
@@ -206,7 +226,15 @@ impl SectionTable {
     /// Placement of a row made from a map range of output section `name`,
     /// with the `nm` letter that fits the section.
     pub fn place_pool(&self, name: &str) -> Option<Placement> {
-        let entry = self.entry_named(name)?;
+        self.place_pool_at(name, self.entry_named(name)?.section.addr)
+    }
+
+    pub(super) fn place_pool_at(&self, name: &str, addr: u64) -> Option<Placement> {
+        let entry = self.entries.iter().find(|e| {
+            e.section.name == name
+                && e.section.addr <= addr
+                && addr - e.section.addr < e.section.size
+        })?;
         let s = &entry.section;
         // Arduino-Pico flags `.data` as code and not as writable.
         let data = name.starts_with(".data");
@@ -253,6 +281,7 @@ impl SectionTable {
                 size: e.section.size,
                 in_image: e.in_image,
                 in_ram: e.in_ram,
+                in_nvm: e.nvm,
                 attributed: 0,
                 unattributed: e.section.size,
             })

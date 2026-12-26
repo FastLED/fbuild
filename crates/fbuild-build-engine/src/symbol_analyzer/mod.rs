@@ -211,7 +211,11 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     let elf = elf_image::ElfImage::read(cfg.elf_path)?;
     let elf_s = cfg.elf_path.to_string_lossy().to_string();
     let nm_rows = match cfg.nm_path {
-        Some(nm) => rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?,
+        Some(nm) => {
+            let mut rows = rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?;
+            elf.normalize_tls(&mut rows);
+            rows
+        }
         None => elf.symbols,
     };
     let mangled: Vec<String> = nm_rows.iter().map(|r| r.3.clone()).collect();
@@ -447,13 +451,9 @@ fn ram_summary(map: &FineGrainedSymbolMap) -> String {
 fn nvm_summary(map: &FineGrainedSymbolMap) -> Option<String> {
     let mut sections: Vec<&str> = Vec::new();
     let mut bytes = 0;
-    for row in map
-        .symbols
-        .iter()
-        .filter(|s| s.region == fbuild_core::MemoryRegion::Nvm)
-    {
-        bytes += row.size;
-        let name = row.output_section.as_deref().unwrap_or("-");
+    for section in map.output_sections.iter().filter(|s| s.in_nvm) {
+        bytes += section.size;
+        let name = section.name.as_str();
         if !sections.contains(&name) {
             sections.push(name);
         }

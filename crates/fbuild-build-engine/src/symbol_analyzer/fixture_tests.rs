@@ -118,6 +118,41 @@ async fn avr_eeprom_and_fuses_are_neither_flash_nor_ram() {
     );
 }
 
+#[tokio::test]
+async fn nvm_summary_counts_sections_even_without_symbols() {
+    let mut report = report("avr_nvm", false).await;
+    let alias = report
+        .symbols
+        .iter()
+        .find(|s| s.mangled == "ee_table")
+        .unwrap()
+        .clone();
+    report.symbols.push(alias);
+    let expected = "Other memory: 68 B in .eeprom, .fuse, .lock";
+    assert_eq!(super::nvm_summary(&report).as_deref(), Some(expected));
+    report.symbols.clear();
+    assert_eq!(super::nvm_summary(&report).as_deref(), Some(expected));
+}
+
+#[test]
+fn external_nm_uses_elf_tls_offsets_only_for_tls_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let elf = super::elf_image::ElfImage::read(&unpack(&dir, "rp2040_tls.elf")).unwrap();
+    let mut rows = vec![
+        (0, 4, 'D', "tls_set".into()),
+        (4, 16, 'B', "tls_zero".into()),
+        (0, 4, 'T', "code".into()),
+    ];
+    elf.normalize_tls(&mut rows);
+    assert_eq!(
+        rows,
+        vec![
+            (0x2000_12f8, 4, 'D', "tls_set".into()),
+            (0, 4, 'T', "code".into())
+        ]
+    );
+}
+
 /// A thread-local symbol's value is an offset, not an address (#2688).
 #[tokio::test]
 async fn thread_local_symbols_are_placed_in_their_sections() {
@@ -149,7 +184,21 @@ async fn thread_local_symbols_are_placed_in_their_sections() {
 #[tokio::test]
 async fn the_checker_names_what_is_wrong() {
     type Damage = fn(&mut FineGrainedSymbolMap);
-    let cases: [(Damage, &str); 7] = [
+    let cases: [(Damage, &str); 10] = [
+        (|m| m.total_ram = u64::MAX, "total_ram is"),
+        (|m| m.total_flash -= 1, "total_flash is"),
+        (
+            |m| {
+                let section = m
+                    .output_sections
+                    .iter_mut()
+                    .find(|s| s.attributed > 0)
+                    .unwrap();
+                section.attributed -= 1;
+                section.unattributed += 1;
+            },
+            "symbol coverage",
+        ),
         (|m| m.image_flash = Some(1), "image_flash is"),
         (|m| m.static_ram = None, "static_ram is"),
         (|m| m.total_flash = u64::MAX, "is more than the image"),

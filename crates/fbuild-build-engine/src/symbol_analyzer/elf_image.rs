@@ -2,6 +2,7 @@
 //! section table, the loaded address ranges and the symbols
 //! (FastLED/fbuild#2659, #2686).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use fbuild_core::symbol_analysis::{ElfSection, LoadedRegion, SectionTable};
@@ -12,12 +13,16 @@ use object::{Endianness, FileKind, Object, ObjectSection, ObjectSymbol, SectionF
 /// `(address, size, nm type letter, mangled name)`, as `nm -S` prints it.
 pub(super) type SymbolRow = (u64, u64, char, String);
 
+/// Raw TLS offset, size and name -> template address, or no storage for `.tbss`.
+type TlsAddresses = BTreeMap<(u64, u64, String), Option<u64>>;
+
 pub(super) struct ElfImage {
     pub sections: SectionTable,
     /// `PT_LOAD` ranges: what is in the target's memory.
     pub loaded: Vec<LoadedRegion>,
     /// Defined symbols that have a size and a type letter.
     pub symbols: Vec<SymbolRow>,
+    tls: TlsAddresses,
 }
 
 struct Segment {
@@ -28,6 +33,22 @@ struct Segment {
 }
 
 impl ElfImage {
+    /// `nm` reports TLS offsets with ordinary data letters. Address alone
+    /// cannot distinguish them from symbols in zero-based flash.
+    pub fn normalize_tls(&self, rows: &mut Vec<SymbolRow>) {
+        if self.tls.is_empty() {
+            return;
+        }
+        rows.retain_mut(|(addr, size, _, name)| {
+            match self.tls.get(&(*addr, *size, name.clone())) {
+                Some(Some(target)) => *addr = *target,
+                Some(None) => return false,
+                None => (),
+            }
+            true
+        });
+    }
+
     pub fn read(elf_path: &Path) -> Result<Self> {
         let fail = |e: String| {
             FbuildError::BuildFailed(format!(
@@ -112,8 +133,10 @@ impl ElfImage {
             });
         }
         let avr = elf.architecture() == object::Architecture::Avr;
+        let mut tls = TlsAddresses::new();
         Ok(Self {
-            symbols: symbol_rows(elf, thread_local_base.unwrap_or(0)),
+            symbols: symbol_rows(elf, thread_local_base.unwrap_or(0), &mut tls),
+            tls,
             sections: SectionTable::new(sections, avr),
             loaded,
         })
@@ -123,6 +146,7 @@ impl ElfImage {
 fn symbol_rows<Elf: FileHeader<Endian = Endianness>>(
     elf: &ElfFile<'_, Elf>,
     thread_local_base: u64,
+    tls: &mut TlsAddresses,
 ) -> Vec<SymbolRow> {
     let arm = elf.architecture() == object::Architecture::Arm;
     elf.symbols()
@@ -131,19 +155,21 @@ fn symbol_rows<Elf: FileHeader<Endian = Endianness>>(
             let raw = symbol.elf_symbol();
             let kind = raw.st_type();
             let section = elf.section_by_index(symbol.section_index()?).ok()?;
-            if kind == object::elf::STT_TLS && section.file_range().is_none() {
-                // Lives in each thread's own copy, not at an address.
-                return None;
-            }
             let letter = type_letter(raw.st_bind(), kind, &section)?;
+            let name = String::from_utf8_lossy(symbol.name_bytes().ok()?).into_owned();
             let address = match kind {
                 // Bit 0 marks Thumb code; it is not a part of the address.
                 object::elf::STT_FUNC if arm => symbol.address() & !1,
                 // The value is an offset into the thread-local segment.
-                object::elf::STT_TLS => symbol.address().wrapping_add(thread_local_base),
+                object::elf::STT_TLS => {
+                    let target = section
+                        .file_range()
+                        .map(|_| symbol.address().wrapping_add(thread_local_base));
+                    tls.insert((symbol.address(), symbol.size(), name.clone()), target);
+                    target?
+                }
                 _ => symbol.address(),
             };
-            let name = String::from_utf8_lossy(symbol.name_bytes().ok()?).into_owned();
             Some((address, symbol.size(), letter, name))
         })
         .collect()

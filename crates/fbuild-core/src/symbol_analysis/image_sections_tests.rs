@@ -30,6 +30,56 @@ fn expect(rows: &[(&str, bool, bool)]) -> Vec<(String, bool, bool)> {
         .collect()
 }
 
+#[test]
+fn flash_config_does_not_turn_xip_code_into_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".flash_config", 0, 0, 16, 0),
+            section(".text", 16, 16, 512, X),
+            section(".task_stacks", 1024, 1024, 64, W | NOBITS),
+            section(".heap_storage", 2048, 2048, 32, W | NOBITS),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 96);
+}
+
+#[test]
+fn overlapping_tls_map_range_does_not_claim_bss() {
+    use crate::symbol_analysis::{PlacementInput, build_fine_grained_map_with_synth, check_report};
+    let table = SectionTable::new(
+        vec![
+            section(".tbss", 64, 64, 16, W | NOBITS),
+            section(".bss", 64, 64, 32, W | NOBITS),
+            section(".bss", 128, 128, 32, W | NOBITS),
+        ],
+        false,
+    );
+    let range = |name: &str, object: &str| InputSectionRange {
+        addr: 64,
+        size: 4,
+        output_section: name.into(),
+        input_section: name.into(),
+        archive: None,
+        object: object.into(),
+    };
+    let report = build_fine_grained_map_with_synth(
+        "fw".into(),
+        None,
+        vec![(64, 4, 'B', "a".into()), (128, 4, 'B', "b".into())],
+        vec!["a".into(), "b".into()],
+        PlacementInput {
+            ranges: vec![range(".bss", "a.o"), range(".tbss", "tls.o")],
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    assert_eq!(report.symbols[0].object.as_deref(), Some("a.o"));
+    assert_eq!(report.output_sections[2].attributed, 4);
+    assert_eq!(check_report(&report), Vec::<String>::new());
+}
+
 /// Arduino-Pico marks `.data` executable: functions in it run from RAM.
 #[test]
 fn rp2040_code_and_data_copied_to_ram_count_in_both() {

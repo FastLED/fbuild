@@ -745,13 +745,27 @@ pub fn build_fine_grained_map_with_synth(
         nm_covered.insert(*addr, *size);
     }
 
-    let index = InputSectionIndex::build(ranges.clone());
+    // TLS and ordinary storage can share the same address. A map object
+    // may explain a symbol only within the ELF-selected output section.
+    let mut index: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for range in &ranges {
+        index
+            .entry(range.output_section.as_str())
+            .or_default()
+            .insert(range.addr, range);
+    }
     let mut symbols = Vec::with_capacity(nm_rows.len());
     for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
-        let attribution = index.lookup(addr);
         let Some(place) = table.place_symbol(addr, sym_type) else {
             continue;
         };
+        let attribution = place
+            .section
+            .as_deref()
+            .and_then(|name| index.get(name))
+            .and_then(|ranges| ranges.range(..=addr).next_back())
+            .map(|(_, &range)| range)
+            .filter(|range| addr - range.addr < range.size);
         let referenced_by = cref.get(&mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
             mangled,
@@ -764,9 +778,7 @@ pub fn build_fine_grained_map_with_synth(
             in_ram: place.in_ram,
             archive: attribution.and_then(|r| r.archive.clone()),
             object: attribution.map(|r| r.object.clone()),
-            output_section: attribution
-                .map(|r| r.output_section.clone())
-                .or(place.section),
+            output_section: place.section,
             source: "nm".to_string(),
             referenced_by,
             references_to: Vec::new(),
@@ -788,7 +800,7 @@ pub fn build_fine_grained_map_with_synth(
     };
     for ((range_idx, mangled, owner_size), demangled) in owners.iter().zip(resolved_synth.iter()) {
         let r = &ranges[*range_idx];
-        let Some(place) = table.place_pool(&r.output_section) else {
+        let Some(place) = table.place_pool_at(&r.output_section, r.addr) else {
             continue;
         };
         let referenced_by = cref.get(mangled).cloned().unwrap_or_default();

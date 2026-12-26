@@ -33,7 +33,7 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
         ));
     }
     for section in &map.output_sections {
-        if section.attributed + section.unattributed != section.size {
+        if section.attributed.checked_add(section.unattributed) != Some(section.size) {
             broken.push(format!(
                 "{}: {} B attributed + {} B unattributed is not its size, {} B",
                 section.name, section.attributed, section.unattributed, section.size
@@ -42,29 +42,54 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
     }
     for row in &map.symbols {
         let what = format!("{} at 0x{:x}", row.mangled, row.address);
-        let section = row
-            .output_section
-            .as_ref()
-            .and_then(|name| map.output_sections.iter().find(|s| &s.name == name));
-        let Some(section) = section else {
+        let mut named = map
+            .output_sections
+            .iter()
+            .filter(|s| row.output_section.as_deref() == Some(s.name.as_str()))
+            .peekable();
+        let Some(first) = named.peek().copied() else {
             broken.push(format!(
                 "{what} is in {:?}, which is not an allocated section",
                 row.output_section
             ));
             continue;
         };
-        if row.address < section.addr
-            || row.address.saturating_add(row.size) > section.addr.saturating_add(section.size)
-        {
+        let Some(section) = named.find(|s| {
+            row.address
+                .checked_sub(s.addr)
+                .and_then(|offset| offset.checked_add(row.size))
+                .is_some_and(|end| end <= s.size)
+        }) else {
             broken.push(format!(
                 "{what} ({} B) is not inside {}",
-                row.size, section.name
+                row.size, first.name
             ));
-        }
+            continue;
+        };
         if (row.in_image, row.in_ram) != (section.in_image, section.in_ram) {
             broken.push(format!(
                 "{what} is placed differently from {}",
                 section.name
+            ));
+        }
+    }
+    let (flash, ram) = super::totals::region_totals(&map.symbols);
+    for (name, actual, expected) in [
+        ("total_flash", map.total_flash, flash),
+        ("total_ram", map.total_ram, ram),
+    ] {
+        if actual != expected {
+            broken.push(format!(
+                "{name} is {actual} B, symbol coverage is {expected} B"
+            ));
+        }
+    }
+    for section in &map.output_sections {
+        let expected = super::totals::section_coverage(section, &map.symbols);
+        if section.attributed != expected {
+            broken.push(format!(
+                "{} at 0x{:x}: {} B attributed, symbol coverage is {expected} B",
+                section.name, section.addr, section.attributed
             ));
         }
     }
