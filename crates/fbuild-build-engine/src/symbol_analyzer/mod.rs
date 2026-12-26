@@ -22,6 +22,7 @@ use fbuild_core::symbol_analysis::{
 use fbuild_core::{FbuildError, Result};
 
 pub mod elf_references;
+mod map_input;
 pub mod markdown;
 mod reference_analysis;
 
@@ -309,50 +310,22 @@ pub struct AnalyzeConfig<'a> {
 }
 
 /// The linker map's input ranges and cross-reference table; both empty when
-/// there is no readable map.
+/// there is no map.
 ///
 /// Only ranges of the ELF's allocated sections are returned. The map also
 /// lists debug and metadata sections, at offsets from 0 that overlap real code
 /// when flash starts at 0 (FastLED/fbuild#2613).
 fn read_map_attribution(
-    map_text: &Option<(&Path, std::io::Result<String>)>,
-    elf_path: &Path,
+    map: Option<&map_input::CheckedMap>,
 ) -> (
     Vec<InputSectionRange>,
     BTreeMap<String, Vec<SymbolReference>>,
 ) {
-    let text = match map_text {
-        Some((_, Ok(text))) => text,
-        Some((map_path, Err(e))) => {
-            tracing::warn!(
-                "could not read map file {}: {e}; archive attribution and \
-                 referenced_by will be unavailable",
-                map_path.display()
-            );
-            return Default::default();
-        }
-        None => return Default::default(),
+    let Some(map) = map else {
+        return Default::default();
     };
-    let ranges = parse_linker_map(text);
-    let ranges = match crate::elf_size::read_elf_section_sizes(elf_path) {
-        Ok(sections) => {
-            let allocated = sections
-                .into_iter()
-                .filter(|section| section.alloc)
-                .map(|section| section.name)
-                .collect();
-            retain_allocated_ranges(ranges, &allocated)
-        }
-        Err(e) => {
-            tracing::warn!(
-                "section probe failed for {} ({e}); archive attribution may name \
-                 the wrong object",
-                elf_path.display()
-            );
-            ranges
-        }
-    };
-    (ranges, parse_cref_table(text))
+    let ranges = retain_allocated_ranges(parse_linker_map(&map.text), &map.allocated);
+    (ranges, parse_cref_table(&map.text))
 }
 
 /// Run nm + c++filt + map-file parse and return the fully-attributed
@@ -364,6 +337,11 @@ fn read_map_attribution(
 )]
 pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap> {
     use fbuild_core::subprocess::run_command;
+
+    let checked_map = cfg
+        .map_path
+        .map(|path| map_input::read_checked_map(path, cfg.elf_path))
+        .transpose()?;
 
     let nm_path_s = cfg.nm_path.to_string_lossy().to_string();
     let elf_s = cfg.elf_path.to_string_lossy().to_string();
@@ -384,16 +362,14 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         )));
     }
 
-    let map_text = cfg.map_path.map(|p| (p, std::fs::read_to_string(p)));
-
     // #1456: drop linker-script labels (`_stext`, ...) before anything
     // else sees them. Some `nm` builds synthesise a size for them from
     // the gap to the next symbol, which credits real code to the label
     // and masks the map-derived owners behind it.
-    let markers = match &map_text {
-        Some((_, Ok(text))) => parse_linker_script_symbols(text),
-        _ => Default::default(),
-    };
+    let markers = checked_map
+        .as_ref()
+        .map(|map| parse_linker_script_symbols(&map.text))
+        .unwrap_or_default();
     let nm_rows = strip_linker_markers(parse_nm_output(&result.stdout), &markers);
     // Likewise drop every symbol the ELF itself records as zero-sized
     // (assembly labels): a size on its nm row is nm-version dependent.
@@ -421,7 +397,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         mangled.clone()
     };
 
-    let (ranges, cref_map) = read_map_attribution(&map_text, cfg.elf_path);
+    let (ranges, cref_map) = read_map_attribution(checked_map.as_ref());
 
     // Pre-walk the ranges to collect mangled owners for map-derived
     // synthetic symbols (anonymous rodata pools, etc.) and demangle
@@ -491,19 +467,24 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     }
 
     use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus};
-    map.reference_analysis.object_references = match &map_text {
-        Some((_, Ok(text))) if text.contains("Cross Reference Table") => AnalysisPass {
+    map.attribution = match &checked_map {
+        Some(_) => AnalysisPass {
+            status: AnalysisStatus::Analyzed,
+            ..Default::default()
+        },
+        None => AnalysisPass {
+            reason: Some("No linker map supplied.".into()),
+            ..Default::default()
+        },
+    };
+    map.reference_analysis.object_references = match &checked_map {
+        Some(map) if map.text.contains("Cross Reference Table") => AnalysisPass {
             status: AnalysisStatus::Analyzed,
             tool: None,
             reason: None,
         },
-        Some((_, Ok(_))) => AnalysisPass {
+        Some(_) => AnalysisPass {
             reason: Some("Linker map has no Cross Reference Table.".into()),
-            ..Default::default()
-        },
-        Some((_, Err(e))) => AnalysisPass {
-            status: AnalysisStatus::Error,
-            reason: Some(e.to_string()),
             ..Default::default()
         },
         None => AnalysisPass {

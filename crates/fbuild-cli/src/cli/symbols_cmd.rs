@@ -18,23 +18,23 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 
+use crate::output;
 use fbuild_build::symbol_analyzer::{
-    AnalyzeConfig, MarkdownGraphOptions, SidecarOptions, analyze_elf, default_map_path,
-    derive_cppfilt_path, discover_elf_in_project, format_markdown_report,
-    format_markdown_report_with_graphs, format_text_report, write_sidecar_dot_files,
+    AnalyzeConfig, MarkdownGraphOptions, SidecarOptions, analyze_elf, derive_cppfilt_path,
+    discover_elf_in_project, format_markdown_report, format_markdown_report_with_graphs,
+    format_text_report, write_sidecar_dot_files,
 };
 use fbuild_core::{FbuildError, Result};
 use serde::Deserialize;
 
-use crate::output;
-
 use super::graph_cmd::parse_graph_config;
+use super::map_source::MapSource;
 
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub async fn run_symbols(
     input: String,
-    map: Option<String>,
+    map: MapSource,
     nm: Option<String>,
     cppfilt: Option<String>,
     build_info: Option<String>,
@@ -79,9 +79,7 @@ pub async fn run_symbols(
         )));
     }
 
-    let map_path_owned = map
-        .map(PathBuf::from)
-        .or_else(|| default_map_path(&elf_path));
+    let map_path_owned = map.resolve(&elf_path);
     let map_path_ref: Option<&Path> = map_path_owned.as_deref();
 
     let cfg = AnalyzeConfig {

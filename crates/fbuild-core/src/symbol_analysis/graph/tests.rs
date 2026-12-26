@@ -46,6 +46,7 @@ pub(super) fn map(symbols: Vec<FineGrainedSymbol>) -> FineGrainedSymbolMap {
         total_flash: symbols.iter().map(|s| s.size).sum(),
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols,
         sections: Vec::<SectionBytes>::new(),
     }
