@@ -13,9 +13,25 @@
 //! daemon's `#[tokio::main]` before any compile fires. Reads
 //! ([`get_global`]) are lock-free.
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use crate::zccache_embedded::FbuildZccacheService;
+use crate::zccache_embedded::{EmbeddedServiceError, FbuildZccacheService};
+
+/// How long a starting daemon tolerates a cache root whose writer is still
+/// releasing (FastLED/fbuild#2640).
+///
+/// A daemon that replaces an exiting one acquires the cache root as soon as the
+/// old process gives root ownership up, but zccache's writer lock lives until
+/// that process actually ends — up to the exit-flush budget plus the bounded
+/// runtime teardown after it. Refusing to start inside that window costs the
+/// caller a full respawn (~10 s) instead of a few hundred milliseconds. Sized
+/// to cover the whole exit path with room for a loaded host.
+pub const WRITER_HANDOVER_BUDGET: Duration = Duration::from_secs(5);
+
+/// Poll interval while [`retry_while_writer_contended`] waits for that writer.
+const WRITER_HANDOVER_POLL: Duration = Duration::from_millis(200);
 
 /// The active embedded zccache backend.
 ///
@@ -45,15 +61,35 @@ impl CompileBackend {
     /// captured here is the one synchronous per-compile dispatches
     /// will later `block_on(...)` against.
     pub async fn start() -> Result<Self, crate::zccache_embedded::EmbeddedServiceError> {
-        let service = Arc::new(FbuildZccacheService::start().await?);
+        Ok(Self::from_service(FbuildZccacheService::start().await?))
+    }
+
+    /// Start, tolerating a cache root whose writer is a daemon on its way out
+    /// (FastLED/fbuild#2640).
+    ///
+    /// This is the daemon's startup form of [`start`]: a replacement daemon
+    /// reaches this point in the window between the outgoing process releasing
+    /// root ownership and the outgoing process ending, where zccache's writer
+    /// lock is still held by the exit flush. Waiting that out is the difference
+    /// between a 200 ms handover and a failed start plus a respawn.
+    pub async fn start_with_writer_retry(
+        budget: Duration,
+    ) -> Result<Self, crate::zccache_embedded::EmbeddedServiceError> {
+        Ok(Self::from_service(
+            retry_while_writer_contended(budget, FbuildZccacheService::start).await?,
+        ))
+    }
+
+    /// Wrap a started service and log readiness.
+    fn from_service(service: FbuildZccacheService) -> Self {
         tracing::info!(
             "zccache backend ready (embedded, cache_root={})",
             service.cache_root().display()
         );
-        Ok(Self {
-            service,
+        Self {
+            service: Arc::new(service),
             runtime: tokio::runtime::Handle::current(),
-        })
+        }
     }
 
     /// Handle to the embedded service. Cheap to clone (Arc).
@@ -67,7 +103,42 @@ impl CompileBackend {
     }
 }
 
+/// Await `attempt` until it stops reporting a contested cache root.
+///
+/// Retries ONLY [`EmbeddedServiceError::WriterContended`]
+/// (FastLED/fbuild#2640): a genuine filesystem fault must surface at once
+/// instead of being hammered for the whole budget. The last contention error is
+/// returned once `budget` is spent, so the caller still reports the writer that
+/// never let go.
+pub async fn retry_while_writer_contended<F, Fut>(
+    budget: Duration,
+    attempt: F,
+) -> Result<FbuildZccacheService, EmbeddedServiceError>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<FbuildZccacheService, EmbeddedServiceError>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        let outcome = attempt().await;
+        match outcome {
+            Err(EmbeddedServiceError::WriterContended { .. }) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return outcome;
+                }
+                tokio::time::sleep(remaining.min(WRITER_HANDOVER_POLL)).await;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 static GLOBAL: OnceLock<CompileBackend> = OnceLock::new();
+
+#[cfg(test)]
+#[path = "compile_backend_tests.rs"]
+mod tests;
 
 /// Install the process-wide compile backend.
 ///
@@ -144,23 +215,5 @@ impl fbuild_packages::library::library_compiler::LibCompileBackend for EmbeddedL
                 stderr: outcome.stderr,
             },
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Without `install_global`, `get_global()` returns `None`. This
-    /// is the contract per-compile call sites depend on — they fall
-    /// back to a clean error rather than panicking on `unwrap`.
-    #[test]
-    fn get_global_returns_none_without_install() {
-        // NB: this test cannot meaningfully *install* a backend
-        // because `OnceLock` is process-global and other tests in
-        // the same binary may already have set it. The test verifies
-        // only the shape of the API at the unset starting state in
-        // a single-test process.
-        let _ = get_global();
     }
 }
