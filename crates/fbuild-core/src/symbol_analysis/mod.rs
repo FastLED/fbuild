@@ -662,7 +662,7 @@ impl InputSectionIndex {
 pub fn rollup_sections(ranges: &[InputSectionRange], table: &SectionTable) -> Vec<SectionBytes> {
     let mut acc: BTreeMap<(Option<String>, String, String), u64> = BTreeMap::new();
     for r in ranges {
-        if !table.contains(&r.output_section) {
+        if !table.contains_range(r) {
             continue;
         }
         let key = (
@@ -714,11 +714,12 @@ pub fn build_fine_grained_map(
     report
 }
 
-fn index_ranges_by_section(
-    ranges: &[InputSectionRange],
-) -> BTreeMap<&str, BTreeMap<u64, &InputSectionRange>> {
+fn index_ranges_by_section<'a>(
+    ranges: &'a [InputSectionRange],
+    table: &SectionTable,
+) -> BTreeMap<&'a str, BTreeMap<u64, &'a InputSectionRange>> {
     let mut index: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
-    for range in ranges {
+    for range in ranges.iter().filter(|r| table.contains_range(r)) {
         index
             .entry(range.output_section.as_str())
             .or_default()
@@ -775,7 +776,7 @@ pub fn build_fine_grained_map_with_synth(
 
     // TLS and ordinary storage can share the same address. A map object
     // may explain a symbol only within the ELF-selected output section.
-    let index = index_ranges_by_section(&ranges);
+    let index = index_ranges_by_section(&ranges, table);
     let mut symbols = Vec::with_capacity(nm_rows.len());
     let placements = table.place_rows(&nm_rows);
     for (((addr, size, sym_type, mangled), demangled), place) in
@@ -891,7 +892,7 @@ pub fn collect_map_derived_owners(
 ) -> Vec<MapDerivedRow> {
     let mut out = Vec::new();
     for (idx, r) in ranges.iter().enumerate() {
-        if !table.contains(&r.output_section) {
+        if !table.contains_range(r) {
             continue;
         }
         if nm_range_covers(nm_covered, r.addr, r.size) {

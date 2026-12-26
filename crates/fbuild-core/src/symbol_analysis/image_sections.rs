@@ -255,6 +255,18 @@ impl SectionTable {
         self.entry_named(name).is_some()
     }
 
+    /// ld can list merged-away inputs at the end of their output section.
+    pub(super) fn contains_range(&self, range: &InputSectionRange) -> bool {
+        self.entries.iter().any(|e| {
+            e.section.name == range.output_section
+                && range
+                    .addr
+                    .checked_sub(e.section.addr)
+                    .and_then(|offset| offset.checked_add(range.size))
+                    .is_some_and(|end| end <= e.section.size)
+        })
+    }
+
     /// Placement of the symbol at `addr` with `nm` letter `sym_type`; `None`
     /// when it is not a part of the image or of RAM.
     pub fn place_symbol(&self, addr: u64, sym_type: char) -> Option<Placement> {

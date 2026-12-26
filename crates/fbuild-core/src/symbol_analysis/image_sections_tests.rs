@@ -133,6 +133,31 @@ fn flash_config_does_not_turn_xip_code_into_ram() {
 }
 
 #[test]
+fn discarded_string_at_dram_end_is_not_a_live_contribution() {
+    // ESP32-S3 ld lists a merged-away string at _data_end, outside .dram0.data.
+    let table = SectionTable::new(
+        vec![section(".dram0.data", 0x3fc9_dd00, 0x3fc9_dd00, 0x5c8c, W)],
+        false,
+    );
+    let row = |addr, size| InputSectionRange {
+        addr,
+        size,
+        output_section: ".dram0.data".into(),
+        input_section: ".rodata.spi_flash_os_check_yield.str1.1".into(),
+        merged: None,
+        archive: Some("libspi_flash.a".into()),
+        object: "spi_flash_os_func_app.c.obj".into(),
+    };
+    let ranges = [
+        row(0x3fc9_fd9c, 40),
+        row(0x3fc9_fdc4, 20),
+        row(0x3fca_398c, 68),
+    ];
+    let rows = crate::symbol_analysis::rollup_sections(&ranges, &table);
+    assert_eq!(rows[0].bytes, 60);
+}
+
+#[test]
 fn overlapping_tls_map_range_does_not_claim_bss() {
     use crate::symbol_analysis::{PlacementInput, build_fine_grained_map_with_synth, check_report};
     let table = SectionTable::new(
