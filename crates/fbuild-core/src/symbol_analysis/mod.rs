@@ -21,8 +21,11 @@
 
 mod allocated;
 pub mod callgraph;
-pub mod cref;
+pub mod check;
+mod coverage;
+mod cref;
 pub mod graph;
+mod image_sections;
 mod map_check;
 mod map_rows;
 pub mod markers;
@@ -40,11 +43,17 @@ use map_rows::{OutputSection, PendingRow, parse_addr_size, push_range, push_row}
 pub use merged_pool::{MergedPool, merged_pool_row_name};
 
 pub use allocated::retain_allocated_ranges;
+pub use check::check_report;
+#[cfg(test)]
+use coverage::union_spans;
+pub use coverage::{NmCoverage, nm_coverage};
+use coverage::{nm_range_covers, placed_coverage};
 pub use cref::{SymbolReference, parse_cref_table};
 pub use graph::{
     BackrefGraph, GraphConfig, GraphDepth, GraphEdge, GraphNode, NodeKind, TuIndex,
     sanitize_filename, sanitize_id,
 };
+pub use image_sections::{ElfSection, ImageSection, Placement, SectionTable};
 pub use map_check::{
     MapFormatError, MapMismatch, SectionExtent, find_map_mismatch, parse_output_sections,
 };
@@ -71,8 +80,16 @@ pub struct FineGrainedSymbol {
     /// map-derived literal rows it's `'r'` as well; for `.text` and
     /// `.data` it follows the natural nm convention.
     pub sym_type: char,
-    /// Flash vs Ram, derived from sym_type or the output section.
+    /// The one region this row counts in for `total_flash` / `total_ram`,
+    /// mostly from `sym_type`. Code that runs from RAM is `flash` and
+    /// initialised data is `ram`; `in_image` and `in_ram` give both facts.
     pub region: MemoryRegion,
+    /// The bytes are programmed into flash (FastLED/fbuild#2659).
+    #[serde(default)]
+    pub in_image: bool,
+    /// The bytes take RAM while the program runs (FastLED/fbuild#2659).
+    #[serde(default)]
+    pub in_ram: bool,
     /// Source archive label (e.g. `"libFastLED.a"`) if attributable.
     pub archive: Option<String>,
     /// Object file member inside the archive (e.g.
@@ -159,7 +176,8 @@ pub struct FineGrainedSymbolMap {
     pub total_ram: u64,
     /// Physical firmware-image bytes (FastLED/fbuild#1456): the sum of
     /// `sh_size` over ELF sections that are allocated (`SHF_ALLOC`) and
-    /// carry file contents (not `SHT_NOBITS`), i.e. every byte that is
+    /// carry file contents (not `SHT_NOBITS`), without AVR EEPROM, fuses and
+    /// lock bits (FastLED/fbuild#2688), i.e. every byte that is
     /// programmed into flash, including initialised RAM data loaded from
     /// flash. Read from section headers, so it does not depend on `nm`,
     /// the map, or symbol attribution. Prefer it over `total_flash` for
@@ -170,6 +188,15 @@ pub struct FineGrainedSymbolMap {
     /// `None` when the ELF section headers could not be read.
     #[serde(default)]
     pub image_flash: Option<u64>,
+    /// RAM taken by code and variables, from the ELF section headers, without
+    /// heap and stack (FastLED/fbuild#2659). `total_ram` is only the part of
+    /// it that rows with `region: ram` cover.
+    #[serde(default)]
+    pub static_ram: Option<u64>,
+    /// Every allocated ELF section, with the bytes that rows explain and the
+    /// bytes they do not (FastLED/fbuild#2666).
+    #[serde(default)]
+    pub output_sections: Vec<ImageSection>,
     pub symbols: Vec<FineGrainedSymbol>,
     /// Per-`(archive, object, output_section)` byte totals from the map.
     /// Empty when no map file was supplied. Complements `symbols` by
@@ -597,44 +624,6 @@ fn trim_pool_suffix(s: &str) -> &str {
     s
 }
 
-/// Classify the firmware region (Flash vs Ram) from an output section
-/// name. Used for map-derived symbols where `nm` type letters aren't
-/// available.
-pub fn region_from_output_section(name: &str) -> Option<MemoryRegion> {
-    if name.starts_with(".flash") || name.starts_with(".rodata") || name.starts_with(".text") {
-        Some(MemoryRegion::Flash)
-    } else if name.starts_with(".iram") {
-        // IRAM is internal SRAM that the firmware image populates at
-        // boot — counts as Flash from a "in the binary image" POV.
-        Some(MemoryRegion::Flash)
-    } else if name.starts_with(".dram") || name.starts_with(".data") || name.starts_with(".bss") {
-        Some(MemoryRegion::Ram)
-    } else {
-        None
-    }
-}
-
-/// True when an output section lives in the flash-mapped image region
-/// (`.flash.text`, `.flash.rodata`, `.flash.appdesc`, `.flash.data`).
-/// Placement there is physical: the linker folded those input bytes
-/// into the image, so nm's `d`/`b` letter is misleading — ESP-IDF
-/// `__func__` string literals are `d` but land in `.flash.rodata`
-/// (FastLED/fbuild#1832).
-pub fn is_flash_mapped_output_section(name: &str) -> bool {
-    name.starts_with(".flash")
-}
-
-/// Classify an nm type letter into Flash vs Ram. Matches the existing
-/// `SymbolMap::classify` logic so reports compare apples-to-apples.
-pub fn classify_region(sym_type: char) -> Option<MemoryRegion> {
-    match sym_type {
-        'T' | 't' | 'R' | 'r' | 'W' | 'w' => Some(MemoryRegion::Flash),
-        'V' | 'v' => Some(MemoryRegion::Flash),
-        'D' | 'd' | 'B' | 'b' => Some(MemoryRegion::Ram),
-        _ => None,
-    }
-}
-
 /// Build an address-indexed lookup over input section ranges so we can
 /// attribute every nm symbol to the range containing it in O(log n).
 pub struct InputSectionIndex {
@@ -675,11 +664,10 @@ impl InputSectionIndex {
 /// the firmware image — counting them would dwarf the real bytes and
 /// mislead diffs. Stable sort by bytes-descending so consumers can
 /// stream the top contributors without re-sorting.
-pub fn rollup_sections(ranges: &[InputSectionRange]) -> Vec<SectionBytes> {
-    let mut acc: std::collections::HashMap<(Option<String>, String, String), u64> =
-        std::collections::HashMap::new();
+pub fn rollup_sections(ranges: &[InputSectionRange], table: &SectionTable) -> Vec<SectionBytes> {
+    let mut acc: BTreeMap<(Option<String>, String, String), u64> = BTreeMap::new();
     for r in ranges {
-        if !is_firmware_section(&r.output_section) {
+        if !table.contains_range(r) {
             continue;
         }
         let key = (
@@ -698,38 +686,13 @@ pub fn rollup_sections(ranges: &[InputSectionRange]) -> Vec<SectionBytes> {
             bytes,
         })
         .collect();
+    // Stable: equal sizes keep the map's key order (FastLED/fbuild#2674).
     out.sort_by_key(|symbol| std::cmp::Reverse(symbol.bytes));
     out
 }
 
-/// True for output sections whose bytes end up in the firmware image
-/// (text, rodata, IRAM, DRAM, RTC). Excludes ELF metadata that lives
-/// in the file but is stripped at flash time (debug info, Xtensa
-/// scratch sections, `.comment`, etc.).
-pub fn is_firmware_section(name: &str) -> bool {
-    let n = name;
-    if n.starts_with(".debug")
-        || n.starts_with(".xt.")
-        || n.starts_with(".xtensa")
-        || n.starts_with(".comment")
-        || n.starts_with(".note")
-        || n.starts_with(".group")
-        || n.starts_with(".dynsym")
-        || n.starts_with(".strtab")
-        || n.starts_with(".symtab")
-    {
-        return false;
-    }
-    n.starts_with(".flash")
-        || n.starts_with(".iram")
-        || n.starts_with(".dram")
-        || n.starts_with(".rtc")
-        || n.starts_with(".rodata")
-        || n.starts_with(".text")
-        || n.starts_with(".data")
-        || n.starts_with(".bss")
-}
-
+/// [`build_fine_grained_map_with_synth`] without the ELF: sections are placed
+/// by the names in the map.
 pub fn build_fine_grained_map(
     elf_path: String,
     map_path: Option<String>,
@@ -737,15 +700,47 @@ pub fn build_fine_grained_map(
     demangled: Vec<String>,
     ranges: Vec<InputSectionRange>,
 ) -> FineGrainedSymbolMap {
-    build_fine_grained_map_with_synth(
+    let table = SectionTable::from_names(&ranges);
+    let mut report = build_fine_grained_map_with_synth(
         elf_path,
         map_path,
         nm_rows,
         demangled,
-        ranges,
-        &[],
-        &BTreeMap::new(),
-    )
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    // Linker-map ranges support attribution, not physical ELF measurements.
+    report.image_flash = None;
+    report.static_ram = None;
+    report
+}
+
+fn index_ranges_by_section<'a>(
+    ranges: &'a [InputSectionRange],
+    table: &SectionTable,
+) -> BTreeMap<&'a str, BTreeMap<u64, &'a InputSectionRange>> {
+    let mut index: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for range in ranges.iter().filter(|r| table.contains_range(r)) {
+        index
+            .entry(range.output_section.as_str())
+            .or_default()
+            .insert(range.addr, range);
+    }
+    index
+}
+
+/// What [`build_fine_grained_map_with_synth`] knows about the link.
+pub struct PlacementInput<'a> {
+    /// Input sections from the linker map; empty without a map.
+    pub ranges: Vec<InputSectionRange>,
+    /// The ELF's allocated sections.
+    pub table: &'a SectionTable,
+    pub synth_demangled: &'a [String],
+    pub cref: &'a BTreeMap<String, Vec<SymbolReference>>,
 }
 
 /// Build a per-symbol view, optionally consuming pre-demangled names
@@ -764,47 +759,40 @@ pub fn build_fine_grained_map_with_synth(
     map_path: Option<String>,
     nm_rows: Vec<(u64, u64, char, String)>,
     demangled: Vec<String>,
-    ranges: Vec<InputSectionRange>,
-    synth_demangled: &[String],
-    cref: &BTreeMap<String, Vec<SymbolReference>>,
+    placement: PlacementInput<'_>,
 ) -> FineGrainedSymbolMap {
+    let PlacementInput {
+        ranges,
+        table,
+        synth_demangled,
+        cref,
+    } = placement;
     assert_eq!(
         nm_rows.len(),
         demangled.len(),
         "nm_rows and demangled must be parallel"
     );
-    let sections = rollup_sections(&ranges);
+    let sections = rollup_sections(&ranges, table);
 
-    // Track addresses that nm covers so map-derived rows don't double-
-    // count text bytes that nm already enumerated. Map ranges that
-    // overlap an nm-covered range are skipped from synthesis.
-    let mut nm_covered: BTreeMap<u64, u64> = BTreeMap::new(); // addr -> size
-    for (addr, size, _, _) in nm_rows.iter() {
-        nm_covered.insert(*addr, *size);
-    }
-
-    let index = InputSectionIndex::build(ranges.clone());
+    // TLS and ordinary storage can share the same address. Use the same
+    // placement for both map suppression and object attribution.
+    let placements = table.place_rows(&nm_rows);
+    let nm_covered = placed_coverage(&nm_rows, &placements);
+    let index = index_ranges_by_section(&ranges, table);
     let mut symbols = Vec::with_capacity(nm_rows.len());
-    for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
-        let attribution = index.lookup(addr);
-        // A `.flash*` output section is physical ground truth: those bytes
-        // are in the image, so a `d`/`b` type letter must not be counted as
-        // DRAM (#1832). Everything else stays type-letter driven — `.iram*`
-        // storage is loaded from flash yet still consumes RAM, so the letter
-        // must keep winning there.
-        let region =
-            if attribution.is_some_and(|r| is_flash_mapped_output_section(&r.output_section)) {
-                Some(MemoryRegion::Flash)
-            } else if matches!(sym_type, 'V' | 'v') {
-                attribution
-                    .and_then(|r| region_from_output_section(&r.output_section))
-                    .or_else(|| classify_region(sym_type))
-            } else {
-                classify_region(sym_type)
-            };
-        let Some(region) = region else {
+    for (((addr, size, sym_type, mangled), demangled), place) in
+        nm_rows.into_iter().zip(demangled).zip(placements)
+    {
+        let Some(place) = place else {
             continue;
         };
+        let attribution = place
+            .section
+            .as_deref()
+            .and_then(|name| index.get(name))
+            .and_then(|ranges| ranges.range(..=addr).next_back())
+            .map(|(_, &range)| range)
+            .filter(|range| addr - range.addr < range.size);
         let referenced_by = cref.get(&mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
             mangled,
@@ -812,10 +800,12 @@ pub fn build_fine_grained_map_with_synth(
             address: addr,
             size,
             sym_type,
-            region,
+            region: place.region,
+            in_image: place.in_image,
+            in_ram: place.in_ram,
             archive: attribution.and_then(|r| r.archive.clone()),
             object: attribution.map(|r| r.object.clone()),
-            output_section: attribution.map(|r| r.output_section.clone()),
+            output_section: place.section,
             source: "nm".to_string(),
             referenced_by,
             references_to: Vec::new(),
@@ -827,7 +817,7 @@ pub fn build_fine_grained_map_with_synth(
     // an extractable owner but where nm produced no symbol covering
     // those bytes (the merged rodata string pool case). A pool row is
     // apportioned across the objects that contributed to it.
-    let owners = collect_map_derived_owners(&ranges, &nm_covered);
+    let owners = collect_map_derived_owners(&ranges, &nm_covered, table);
     let resolved_synth: Vec<String> = if synth_demangled.len() == owners.len() {
         synth_demangled.to_vec()
     } else {
@@ -835,23 +825,19 @@ pub fn build_fine_grained_map_with_synth(
     };
     for (owner, demangled) in owners.iter().zip(resolved_synth.iter()) {
         let r = &ranges[owner.range_index];
-        let Some(region) = region_from_output_section(&r.output_section) else {
+        let Some(place) = table.place_pool_at(&r.output_section, owner.address) else {
             continue;
         };
-        // Pick a sym_type letter that matches the output section's
-        // nature so existing aggregators that classify by letter still
-        // make sense. Text → 'W' (weak text, since the owner has its
-        // canonical 'T' from nm if anywhere). Rodata/literal → 'r'.
-        // Data → 'd'. BSS → 'b'.
-        let sym_type = sym_type_for_synth(&r.output_section);
         let referenced_by = cref.get(&owner.mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
             mangled: owner.mangled.clone(),
             demangled: demangled.clone(),
             address: owner.address,
             size: owner.size,
-            sym_type,
-            region,
+            sym_type: place.sym_type,
+            region: place.region,
+            in_image: place.in_image,
+            in_ram: place.in_ram,
             archive: owner.archive.clone(),
             object: Some(owner.object.clone()),
             output_section: Some(r.output_section.clone()),
@@ -861,18 +847,21 @@ pub fn build_fine_grained_map_with_synth(
             called_by: Vec::new(),
         });
     }
-    let (total_flash, total_ram) = totals::region_totals(&symbols);
-    FineGrainedSymbolMap {
+    let mut map = FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
         attribution: AnalysisPass::default(),
         elf_path,
         map_path,
-        total_flash,
-        total_ram,
-        image_flash: None,
+        total_flash: 0,
+        total_ram: 0,
+        image_flash: Some(table.image_bytes()),
+        static_ram: Some(table.ram_bytes()),
+        output_sections: check::section_evidence(table.to_report(), &ranges),
         symbols,
         sections,
-    }
+    };
+    map.recompute_totals();
+    map
 }
 
 /// One synthetic (map-derived) row: live bytes `nm` did not enumerate,
@@ -899,14 +888,18 @@ pub struct MapDerivedRow {
 ///    being credited to the function whose section name `ld` kept.
 pub fn collect_map_derived_owners(
     ranges: &[InputSectionRange],
-    nm_covered: &BTreeMap<u64, u64>,
+    nm_covered: &NmCoverage,
+    table: &SectionTable,
 ) -> Vec<MapDerivedRow> {
     let mut out = Vec::new();
     for (idx, r) in ranges.iter().enumerate() {
-        if !is_firmware_section(&r.output_section) {
+        if !table.contains_range(r) {
             continue;
         }
-        if nm_range_covers(nm_covered, r.addr, r.size) {
+        if nm_covered
+            .get(&r.output_section)
+            .is_some_and(|covered| nm_range_covers(covered, r.addr, r.size))
+        {
             continue;
         }
         if let Some(pool) = &r.merged {
@@ -917,6 +910,9 @@ pub fn collect_map_derived_owners(
             let spread_start = r.addr;
             let mut offset = 0u64;
             for (contribution, share) in pool.contributions.iter().zip(shares) {
+                if share == 0 {
+                    continue;
+                }
                 out.push(MapDerivedRow {
                     range_index: idx,
                     mangled: name.clone(),
@@ -943,51 +939,6 @@ pub fn collect_map_derived_owners(
     }
     out
 }
-
-/// Return true when any nm-listed symbol's address range overlaps
-/// `[addr, addr + size)`.
-fn nm_range_covers(nm_covered: &BTreeMap<u64, u64>, addr: u64, size: u64) -> bool {
-    if size == 0 {
-        return false;
-    }
-    let end = addr.saturating_add(size);
-    // Check the largest nm symbol whose start ≤ end-1, then walk back
-    // far enough to catch any whose start+size overlaps.
-    let mut cur = nm_covered.range(..end).next_back();
-    while let Some((&start, &nsize)) = cur {
-        let nend = start.saturating_add(nsize);
-        if nend <= addr {
-            // This symbol ends before our range; earlier symbols only
-            // end even sooner. Done.
-            return false;
-        }
-        if start < end && nend > addr {
-            return true;
-        }
-        cur = nm_covered.range(..start).next_back();
-    }
-    false
-}
-
-/// Map an output section to the sym_type letter we attach to a
-/// synthetic row so downstream classifiers that key off the letter
-/// still bucket it correctly.
-fn sym_type_for_synth(output_section: &str) -> char {
-    if output_section.starts_with(".dram") || output_section.starts_with(".data") {
-        'd'
-    } else if output_section.starts_with(".bss") {
-        'b'
-    } else if output_section.starts_with(".iram") || output_section.starts_with(".text") {
-        // Text without an nm anchor is unusual but possible for
-        // linkonce/COMDAT collapses. Mark weak so it doesn't pretend
-        // to be a canonical strong symbol.
-        'W'
-    } else {
-        // .flash.rodata, .rodata, .literal — all rodata.
-        'r'
-    }
-}
-
 #[cfg(test)]
 mod merged_pool_tests;
 #[cfg(test)]

@@ -1033,6 +1033,7 @@ dependencies = [
  "walkdir",
  "zccache",
  "zip",
+ "zstd",
 ]
 
 [[package]]

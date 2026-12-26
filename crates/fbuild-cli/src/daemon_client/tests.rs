@@ -25,12 +25,8 @@ fn launcher_path_accepts_windows_spelling() {
 fn the_daemon_does_not_start_in_the_callers_directory() {
     let (_, command) = super::daemon_command().unwrap();
     let directory = command.get_current_dir().expect("a working directory");
-    // Not compared with `get_daemon_dir()`: other tests in this binary swap HOME.
     assert!(directory.is_absolute());
-    assert_eq!(
-        directory.file_name(),
-        fbuild_paths::get_daemon_dir().file_name()
-    );
+    assert_eq!(directory, fbuild_paths::get_daemon_dir());
     assert_ne!(directory, std::env::current_dir().unwrap());
 }
 

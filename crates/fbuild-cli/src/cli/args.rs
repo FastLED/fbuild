@@ -169,7 +169,7 @@ pub enum Commands {
     /// first then `.fbuild/build/**/firmware.elf`, `.pio/build/**/firmware.elf`
     /// and finally any `*.elf` directly inside the directory.
     ///
-    /// Runs `nm --print-size --size-sort -S` on the ELF, demangles via
+    /// Reads the symbols from the ELF, demangles via
     /// `c++filt`, parses the alongside linker map (auto-detected as
     /// `<elf-stem>.map` or `firmware.map`), and emits a table that
     /// attributes each live symbol to its source archive + object +
@@ -187,10 +187,9 @@ pub enum Commands {
         input: String,
         #[command(flatten)]
         map: super::map_source::MapSource,
-        /// Path to `nm` (highest precedence; pass the cross-tool, e.g.
-        /// `xtensa-esp32s3-elf-nm`). When omitted, fbuild reads
-        /// `nm_path` from `build_info.json` (auto-located near the ELF
-        /// or via `--build-info`), then falls back to PATH lookup.
+        /// List the symbols with this `nm` (e.g. `xtensa-esp32s3-elf-nm`)
+        /// instead of reading them from the ELF. Its sibling `c++filt` and
+        /// `objdump` are used too, before those named in `build_info.json`.
         #[arg(long)]
         nm: Option<String>,
         /// Path to `c++filt` (highest precedence). When omitted, fbuild
@@ -203,6 +202,10 @@ pub enum Commands {
         /// the ELF directory looking for one. See #428.
         #[arg(long = "build-info")]
         build_info: Option<String>,
+        /// Check the report against the ELF's section table and fail if a
+        /// number is wrong. For CI.
+        #[arg(long, hide = true)]
+        check: bool,
         /// Write structured report to PATH as JSON instead of the text
         /// table. Mutually compatible with `--output-dir`.
         #[arg(long)]

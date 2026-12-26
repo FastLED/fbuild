@@ -37,11 +37,27 @@ file is empty or not a GNU ld map, the command fails and names the difference.
 object names, and `attribution.status` in the JSON is `unavailable`. If no map
 is found, a warning on stderr says so.
 
+## Flash and RAM
+
+The ELF section headers decide where a symbol lives. Initialised data and code
+that runs from RAM are stored in flash *and* take RAM, so they are in both
+tables. In `report.json`:
+
+| Field | Meaning |
+|---|---|
+| `image_flash` | bytes programmed into flash: all sections with contents, without AVR EEPROM, fuses and lock bits |
+| `static_ram` | RAM taken by variables and by code that runs from RAM, without heap, stack and `.tbss` (zeroed thread-local variables, of which each thread gets its own copy) |
+| `output_sections` | every section with `in_image`, `in_ram`, and how many of its bytes the symbols explain (`attributed`) or not (`unattributed`) |
+| `symbols[].in_image`, `symbols[].in_ram` | the same two facts for one symbol |
+| `total_flash`, `total_ram` | bytes covered by rows with `region` `flash` or `ram`. Each row has one region: RAM code is `flash`, initialised data is `ram`. Kept for existing size limits; prefer the fields above |
+
+`region` is `nvm` for AVR EEPROM, fuses and lock bits; they are in no total.
+
 ## Where toolchain paths come from
 
-The analyzer needs four binaries: `nm` (lists symbol sizes), `c++filt`
-(demangles C++ names), and optionally `readelf` / `objdump` for
-downstream tools. These are looked up in this order:
+The symbols come from the ELF's own symbol table; no `nm` is run unless
+`--nm` names one. Two tools are optional: `c++filt` (readable C++ names) and
+`objdump` (references between symbols). They are looked up in this order:
 
 1. **`--nm <path>` / `--cppfilt <path>` flags** (highest precedence;
    the user's explicit override always wins).
@@ -50,8 +66,10 @@ downstream tools. These are looked up in this order:
 3. **Auto-discovery** — walk up from the ELF's directory looking for
    `build_info.json` or `build_info_<env>.json`. Both fbuild and
    PlatformIO write one next to `platformio.ini`.
-4. **PATH lookup** of bare `nm` (and derive `c++filt` from its stem).
-5. Hard error with a message pointing at all four sources.
+4. **PATH lookup**: the tools beside the `nm` found there.
+
+A tool that is missing leaves its part of the report empty; it does not stop
+the report.
 
 `fbuild build` populates the `nm_path`, `cppfilt_path`, `readelf_path`,
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring
@@ -93,9 +111,9 @@ An explicit `--nm` also selects its sibling `c++filt` and `objdump`, rather
 than mixing that toolchain with tools from build metadata. `--cppfilt` still
 has highest precedence.
 
-When no metadata exists, the analyzer falls back to bare `nm` on `PATH`,
-which works only for host ELFs. For a copied cross-toolchain ELF, pass
-`--nm` or `--build-info` explicitly.
+When no metadata exists, the tools on `PATH` are used, which work only for
+host ELFs. For a copied cross-toolchain ELF, pass `--nm` or `--build-info`
+explicitly to get readable names and references. The sizes are right either way.
 
 ## Schema: the `aliases` block
 

@@ -1,0 +1,249 @@
+//! The report of real firmware against figures read with `readelf -S`
+//! (FastLED/fbuild#2664).
+
+use fbuild_core::MemoryRegion;
+use fbuild_core::path::NormalizedPath;
+use fbuild_core::symbol_analysis::{FineGrainedSymbolMap, check_report};
+
+use super::{AnalyzeConfig, analyze_elf, format_text_report};
+
+fn unpack(dir: &tempfile::TempDir, name: &str) -> NormalizedPath {
+    let packed = NormalizedPath::new(env!("CARGO_MANIFEST_DIR"))
+        .join("testdata/symbols")
+        .join(format!("{name}.zst"));
+    let data = zstd::decode_all(std::fs::File::open(packed).unwrap()).unwrap();
+    let path = NormalizedPath::new(dir.path().join(name));
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+async fn report(board: &str, with_map: bool) -> FineGrainedSymbolMap {
+    let dir = tempfile::tempdir().unwrap();
+    let elf = unpack(&dir, &format!("{board}.elf"));
+    let map = with_map.then(|| unpack(&dir, &format!("{board}.map")));
+    let mut report = analyze_elf(AnalyzeConfig {
+        elf_path: &elf,
+        map_path: map.as_deref(),
+        nm_path: None,
+        cppfilt_path: None,
+        objdump_path: None,
+    })
+    .await
+    .unwrap();
+    // The only parts that depend on the temporary directory.
+    report.elf_path.clear();
+    report.map_path = None;
+    report
+}
+
+struct Expected {
+    board: &'static str,
+    image_flash: u64,
+    static_ram: u64,
+    /// Used by FastLED's budget files: must not move by accident.
+    total_ram: u64,
+}
+
+const BOARDS: [Expected; 3] = [
+    Expected {
+        board: "uno",
+        image_flash: 3_582,
+        static_ram: 110,
+        total_ram: 110,
+    },
+    Expected {
+        board: "teensy41",
+        image_flash: 46_080,
+        static_ram: 49_772,
+        // Exclude the writable-flagged XIP boot header: FlexSPI_NOR_Config
+        // (512), ImageVectorTable (32) and BootData (12).
+        total_ram: 21_152,
+    },
+    Expected {
+        board: "ch32v003",
+        image_flash: 10_824,
+        static_ram: 616,
+        total_ram: 596,
+    },
+];
+
+#[tokio::test]
+async fn real_firmware_reports_are_sound_with_and_without_a_map() {
+    for expected in BOARDS {
+        for with_map in [true, false] {
+            let report = report(expected.board, with_map).await;
+            let what = format!("{} map={with_map}", expected.board);
+            assert_eq!(check_report(&report), Vec::<String>::new(), "{what}");
+            assert_eq!(report.image_flash, Some(expected.image_flash), "{what}");
+            assert_eq!(report.static_ram, Some(expected.static_ram), "{what}");
+            // Without a map there are no rows for unnamed pools.
+            if with_map {
+                assert_eq!(report.total_ram, expected.total_ram, "{what}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_runs_give_the_same_json() {
+    let json = async || serde_json::to_string(&report("teensy41", true).await).unwrap();
+    assert_eq!(json().await, json().await);
+}
+
+/// The sections a list of known names used to hide (FastLED/fbuild#2663).
+#[tokio::test]
+async fn no_allocated_section_is_missing_from_the_roll_up() {
+    let report = report("ch32v003", true).await;
+    for name in [".init", ".init_array", ".text", ".data", ".bss"] {
+        assert!(
+            report.sections.iter().any(|s| s.output_section == name),
+            "{name} has no row"
+        );
+    }
+}
+
+/// EEPROM and fuses are programmed apart from flash (FastLED/fbuild#2688).
+#[tokio::test]
+async fn avr_eeprom_and_fuses_are_neither_flash_nor_ram() {
+    let report = report("avr_nvm", false).await;
+    assert_eq!(check_report(&report), Vec::<String>::new());
+    let row = |name: &str| report.symbols.iter().find(|s| s.mangled == name).unwrap();
+    for name in ["ee_table", "__fuse", "__lock"] {
+        let row = row(name);
+        assert_eq!(row.region, MemoryRegion::Nvm, "{name}");
+        assert!(!row.in_image && !row.in_ram, "{name}");
+    }
+    let text = format_text_report(&report, 5);
+    assert!(
+        text.contains("Other memory: 68 B in .eeprom, .fuse, .lock"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn nvm_summary_counts_sections_even_without_symbols() {
+    let mut report = report("avr_nvm", false).await;
+    let alias = report
+        .symbols
+        .iter()
+        .find(|s| s.mangled == "ee_table")
+        .unwrap()
+        .clone();
+    report.symbols.push(alias);
+    let expected = "Other memory: 68 B in .eeprom, .fuse, .lock";
+    assert_eq!(super::nvm_summary(&report).as_deref(), Some(expected));
+    report.symbols.clear();
+    assert_eq!(super::nvm_summary(&report).as_deref(), Some(expected));
+}
+
+#[test]
+fn external_nm_uses_elf_tls_offsets_only_for_tls_symbols() {
+    let dir = tempfile::tempdir().unwrap();
+    let elf = super::elf_image::ElfImage::read(&unpack(&dir, "rp2040_tls.elf")).unwrap();
+    let mut rows = vec![
+        (0, 4, 'D', "tls_set".into()),
+        (4, 16, 'B', "tls_zero".into()),
+        (0, 4, 'T', "code".into()),
+    ];
+    elf.normalize_tls(&mut rows);
+    assert_eq!(
+        rows,
+        vec![
+            (0x2000_12f8, 4, 'D', "tls_set".into()),
+            (0, 4, 'T', "code".into())
+        ]
+    );
+}
+
+/// A thread-local symbol's value is an offset, not an address (#2688).
+#[tokio::test]
+async fn thread_local_symbols_are_placed_in_their_sections() {
+    let report = report("rp2040_tls", false).await;
+    assert_eq!(check_report(&report), Vec::<String>::new());
+    let row = |name: &str| report.symbols.iter().find(|s| s.mangled == name);
+
+    let initialised = row("tls_set").unwrap();
+    assert_eq!(initialised.address, 0x2000_12f8);
+    assert_eq!(initialised.output_section.as_deref(), Some(".tdata"));
+    assert!(initialised.in_image && initialised.in_ram);
+
+    // Only its section is listed: each thread gets its own copy.
+    assert!(row("tls_zero").is_none());
+    let tbss = report
+        .output_sections
+        .iter()
+        .find(|s| s.name == ".tbss")
+        .unwrap();
+    assert_eq!((tbss.size, tbss.in_image, tbss.in_ram), (16, false, false));
+
+    // `.bss` starts inside `.tbss`.
+    let first = row("__stdio_exit_handler").unwrap();
+    assert_eq!(first.output_section.as_deref(), Some(".bss"));
+    assert_eq!(report.static_ram, Some(9_984));
+}
+
+/// Each rule notices the fault it is there for.
+#[tokio::test]
+async fn the_checker_names_what_is_wrong() {
+    type Damage = fn(&mut FineGrainedSymbolMap);
+    let cases: [(Damage, &str); 14] = [
+        (|m| m.sections.clear(), "section contributions"),
+        (|m| m.sections[0].bytes *= 2, "section contributions"),
+        (
+            |m| {
+                let row = m
+                    .symbols
+                    .iter_mut()
+                    .find(|s| s.in_image && !s.in_ram)
+                    .unwrap();
+                row.region = fbuild_core::MemoryRegion::Ram;
+                m.recompute_totals();
+            },
+            "invalid region",
+        ),
+        (
+            |m| {
+                m.symbols[0].region = fbuild_core::MemoryRegion::Nvm;
+                m.recompute_totals();
+            },
+            "invalid region",
+        ),
+        (|m| m.total_ram = u64::MAX, "total_ram is"),
+        (|m| m.total_flash -= 1, "total_flash is"),
+        (
+            |m| {
+                let section = m
+                    .output_sections
+                    .iter_mut()
+                    .find(|s| s.attributed > 0)
+                    .unwrap();
+                section.attributed -= 1;
+                section.unattributed += 1;
+            },
+            "symbol coverage",
+        ),
+        (|m| m.image_flash = Some(1), "image_flash is"),
+        (|m| m.static_ram = None, "static_ram is"),
+        (|m| m.total_flash = u64::MAX, "is more than the image"),
+        (
+            |m| m.output_sections[0].unattributed += 1,
+            "is not its size",
+        ),
+        (|m| m.symbols[0].size = 1 << 30, "is not inside"),
+        (|m| m.symbols[0].in_ram ^= true, "is placed differently"),
+        (|m| m.symbols.reverse(), "not ordered by size"),
+    ];
+    let sound = report("uno", true).await;
+    for (damage, expected) in cases {
+        let mut report = sound.clone();
+        damage(&mut report);
+        let broken = check_report(&report);
+        assert!(
+            broken.iter().any(|line| line.contains(expected)),
+            "{expected}: {broken:?}"
+        );
+    }
+    let mut report = sound;
+    report.symbols[0].output_section = Some(".gone".to_string());
+    assert!(check_report(&report)[0].contains("not an allocated section"));
+}

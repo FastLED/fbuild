@@ -64,7 +64,7 @@ pub async fn run_bloat_graph(
     let cfg = AnalyzeConfig {
         elf_path: &elf_path,
         map_path: map_path_owned.as_deref(),
-        nm_path: &nm_path,
+        nm_path: nm_path.as_deref(),
         cppfilt_path: cppfilt_path.as_deref(),
         objdump_path: objdump_path.as_deref(),
     };
@@ -243,6 +243,8 @@ mod identity_tests {
             size: 8,
             sym_type: 'T',
             region: MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: None,
             object: Some("main.o".into()),
             output_section: None,
