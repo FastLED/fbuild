@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use map_rows::{OutputSection, parse_addr_size, push_range};
+use map_rows::{OutputSection, PendingRow, parse_addr_size, push_range, push_row};
 
 pub use allocated::retain_allocated_ranges;
 pub use cref::{SymbolReference, parse_cref_table};
@@ -329,6 +329,95 @@ pub struct InputSectionRange {
     /// neatly inside any range (relaxed sections, weak collapses).
     pub archive: Option<String>,
     pub object: String,
+    /// Set when `ld` relaxed this row into a `SHF_MERGE` pool that absorbed
+    /// sibling input sections (FastLED/fbuild#2651). `None` otherwise.
+    pub merged: Option<MergedPool>,
+}
+
+impl InputSectionRange {
+    /// Add one absorbed contributor to this row's merge pool. `ld` always
+    /// prints the row's own `(size before relaxing)` for a relaxed section;
+    /// the synthesised first contribution is only a defensive fallback for
+    /// a map that omitted it.
+    fn absorb(&mut self, contribution: MergedContribution) {
+        match &mut self.merged {
+            Some(pool) => pool.contributions.push(contribution),
+            None => {
+                self.merged = Some(MergedPool {
+                    contributions: vec![
+                        MergedContribution {
+                            addr: self.addr,
+                            size: self.size.saturating_sub(contribution.size),
+                            archive: self.archive.clone(),
+                            object: self.object.clone(),
+                        },
+                        contribution,
+                    ],
+                });
+            }
+        }
+    }
+}
+
+/// One contributor of a linker-merged string/constant pool.
+#[derive(Debug, Clone)]
+pub struct MergedContribution {
+    /// Where the contributor's bytes start: the pool row's own address for
+    /// the first contributor, else the frontier `ld` folded it in at.
+    pub addr: u64,
+    /// The contributor's real size, from `(size before relaxing)`.
+    pub size: u64,
+    pub archive: Option<String>,
+    pub object: String,
+}
+
+/// A `SHF_MERGE` pool: one map row carries every contributor's bytes.
+/// `ld` prints the folded rows at size 0 with their real size on a
+/// `(size before relaxing)` line, so the row's size is the size of the
+/// whole pool, not the bytes of the function named in its section name.
+#[derive(Debug, Clone)]
+pub struct MergedPool {
+    /// Contributors in map order; the first entry is the row itself.
+    pub contributions: Vec<MergedContribution>,
+}
+
+impl MergedPool {
+    /// Split `total` bytes across the contributors in proportion to their
+    /// real sizes, largest remainder first, so the shares sum to `total`
+    /// exactly. The remainder (linker alignment padding) never inflates a
+    /// contributor by more than one byte.
+    pub fn apportion(&self, total: u64) -> Vec<u64> {
+        let weights: Vec<u64> = self.contributions.iter().map(|c| c.size).collect();
+        let sum: u64 = weights.iter().sum();
+        if weights.is_empty() {
+            return Vec::new();
+        }
+        if sum == 0 {
+            let mut shares = vec![0u64; weights.len()];
+            shares[0] = total;
+            return shares;
+        }
+        let mut shares = Vec::with_capacity(weights.len());
+        let mut remainders = Vec::with_capacity(weights.len());
+        let mut assigned = 0u64;
+        for (idx, weight) in weights.iter().enumerate() {
+            let scaled = u128::from(total) * u128::from(*weight);
+            let share = (scaled / u128::from(sum)) as u64;
+            assigned += share;
+            shares.push(share);
+            remainders.push((scaled % u128::from(sum), idx));
+        }
+        let mut leftover = total.saturating_sub(assigned);
+        remainders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, idx) in remainders {
+            if leftover == 0 {
+                break;
+            }
+            shares[idx] += 1;
+            leftover -= 1;
+        }
+        shares
+    }
 }
 
 /// Parse one line of `nm --print-size --size-sort --reverse-sort -S` output.
@@ -414,11 +503,17 @@ pub fn extract_archive_and_object(src: &str) -> (Option<String>, String) {
 /// Sections that never load (`.debug_*`, `.comment`) are included; see
 /// [`retain_allocated_ranges`].
 pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
-    let mut out = Vec::new();
+    // First pass: every row the map printed, in order, with the
+    // `(size before relaxing)` line `ld` prints under a mergeable row
+    // attached to it. The second pass drops tombstones and folds the
+    // absorbed merge-pool rows into the pool row above them
+    // (FastLED/fbuild#2651).
+    let mut rows: Vec<PendingRow> = Vec::new();
     let mut in_link_view = false;
     let mut current_output: Option<OutputSection> = None;
     let mut pending_output: Option<String> = None;
     let mut pending_input_section: Option<String> = None;
+    let mut last_row: Option<usize> = None;
 
     for raw in map_text.lines() {
         if !in_link_view {
@@ -439,6 +534,7 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
                 if addr_s.starts_with("0x") {
                     current_output = Some(OutputSection::new(sect, addr_s, size_s));
                     pending_input_section = None;
+                    last_row = None;
                     continue;
                 }
             } else if sect.len() > 1 {
@@ -459,7 +555,24 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
             let (addr_s, size_s) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
             current_output = Some(OutputSection::new(sect, addr_s, size_s));
             pending_input_section = None;
+            last_row = None;
             continue;
+        }
+
+        // `0x<size> (size before relaxing)`: the real size of the row
+        // above it. `ld` prints one for every `SHF_MERGE` string/constant
+        // contributor, the absorbed ones at size 0x0.
+        if stripped.starts_with("0x") {
+            let mut it = stripped.split_whitespace();
+            let size_s = it.next().unwrap_or("");
+            if it.next() == Some("(size") && it.next() == Some("before") {
+                if let Some(idx) = last_row {
+                    rows[idx].before_relaxing =
+                        u64::from_str_radix(size_s.trim_start_matches("0x"), 16).ok();
+                }
+                pending_input_section = None;
+                continue;
+            }
         }
         if !stripped.starts_with('.') && !stripped.starts_with("0x") {
             // Filler — symbol pinning, fill bytes, etc. Skip.
@@ -473,7 +586,7 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
             let sect = it.next().unwrap_or("").to_string();
             if let Some((addr, size)) = parse_addr_size(&mut it) {
                 pending_input_section = None;
-                push_range(&mut out, current_output.as_ref(), sect, addr, size, it);
+                last_row = push_row(&mut rows, current_output.as_ref(), sect, addr, size, it);
                 continue;
             }
             // It's just the input section name; stash for the next line.
@@ -485,11 +598,15 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
         if let Some(name) = pending_input_section.take() {
             let mut it = stripped.split_whitespace();
             if let Some((addr, size)) = parse_addr_size(&mut it) {
-                push_range(&mut out, current_output.as_ref(), name, addr, size, it);
+                last_row = push_row(&mut rows, current_output.as_ref(), name, addr, size, it);
             }
         }
     }
 
+    let mut out = Vec::new();
+    for row in rows {
+        push_range(&mut out, row);
+    }
     out
 }
 
@@ -728,9 +845,8 @@ pub fn build_fine_grained_map(
 /// Build a per-symbol view, optionally consuming pre-demangled names
 /// for map-derived synthetic symbols.
 ///
-/// `synth_demangled` is a parallel slice to `synth_owners()` (the
-/// caller-collected owners, in iteration order matching what
-/// [`collect_map_derived_owners`] returns). When empty, synthetic
+/// `synth_demangled` is a parallel slice to the rows
+/// [`collect_map_derived_owners`] returns, in the same iteration order. When empty, synthetic
 /// rows carry their mangled name in the `demangled` field; callers
 /// who want demangled C++ names should pass the c++filt output.
 ///
@@ -803,18 +919,16 @@ pub fn build_fine_grained_map_with_synth(
 
     // Synthesise rows from map ranges whose input-section name carries
     // an extractable owner but where nm produced no symbol covering
-    // those bytes (the merged rodata string pool case).
+    // those bytes (the merged rodata string pool case). A pool row is
+    // apportioned across the objects that contributed to it.
     let owners = collect_map_derived_owners(&ranges, &nm_covered);
     let resolved_synth: Vec<String> = if synth_demangled.len() == owners.len() {
         synth_demangled.to_vec()
     } else {
-        owners
-            .iter()
-            .map(|(_, mangled, _)| mangled.clone())
-            .collect()
+        owners.iter().map(|row| row.mangled.clone()).collect()
     };
-    for ((range_idx, mangled, owner_size), demangled) in owners.iter().zip(resolved_synth.iter()) {
-        let r = &ranges[*range_idx];
+    for (owner, demangled) in owners.iter().zip(resolved_synth.iter()) {
+        let r = &ranges[owner.range_index];
         let Some(region) = region_from_output_section(&r.output_section) else {
             continue;
         };
@@ -824,16 +938,16 @@ pub fn build_fine_grained_map_with_synth(
         // canonical 'T' from nm if anywhere). Rodata/literal → 'r'.
         // Data → 'd'. BSS → 'b'.
         let sym_type = sym_type_for_synth(&r.output_section);
-        let referenced_by = cref.get(mangled).cloned().unwrap_or_default();
+        let referenced_by = cref.get(&owner.mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
-            mangled: mangled.clone(),
+            mangled: owner.mangled.clone(),
             demangled: demangled.clone(),
-            address: r.addr,
-            size: *owner_size,
+            address: owner.address,
+            size: owner.size,
             sym_type,
             region,
-            archive: r.archive.clone(),
-            object: Some(r.object.clone()),
+            archive: owner.archive.clone(),
+            object: Some(owner.object.clone()),
             output_section: Some(r.output_section.clone()),
             source: "map-derived".to_string(),
             referenced_by,
@@ -854,20 +968,32 @@ pub fn build_fine_grained_map_with_synth(
     }
 }
 
-/// Walk map ranges and return `(range_index, mangled_owner, size)` for
-/// every range that:
+/// One synthetic (map-derived) row: live bytes `nm` did not enumerate,
+/// which the map attributes either to an input-section owner or to one
+/// object's share of a linker-merged string pool.
+#[derive(Debug, Clone)]
+pub struct MapDerivedRow {
+    /// Index into the `ranges` slice the caller passed.
+    pub range_index: usize,
+    pub mangled: String,
+    pub size: u64,
+    pub address: u64,
+    pub archive: Option<String>,
+    pub object: String,
+}
+
+/// Walk map ranges and return the [`MapDerivedRow`]s for every set of
+/// bytes that:
 /// 1. lives in a firmware-image section,
-/// 2. has an extractable owner from its input section name, and
-/// 3. is not covered by any nm-listed symbol's address range.
-///
-/// Sizes are accumulated per `(range_idx, owner)` — when several
-/// input sections share an owner (e.g. `.rodata.foo` and
-/// `.rodata.foo.str1.1`) the caller sees them as separate rows; this
-/// is the right granularity because each landed at its own address.
+/// 2. is not covered by any nm-listed symbol's address range, and
+/// 3. either has an extractable owner in its input-section name, or is a
+///    linker-merged string pool (`FastLED/fbuild#2651`) — such a pool is
+///    apportioned across the objects that contributed to it instead of
+///    being credited to the function whose section name `ld` kept.
 pub fn collect_map_derived_owners(
     ranges: &[InputSectionRange],
     nm_covered: &BTreeMap<u64, u64>,
-) -> Vec<(usize, String, u64)> {
+) -> Vec<MapDerivedRow> {
     let mut out = Vec::new();
     for (idx, r) in ranges.iter().enumerate() {
         if !is_firmware_section(&r.output_section) {
@@ -876,12 +1002,47 @@ pub fn collect_map_derived_owners(
         if nm_range_covers(nm_covered, r.addr, r.size) {
             continue;
         }
+        if let Some(pool) = &r.merged {
+            let name = merged_pool_row_name(&r.output_section);
+            // Shares tile the pool row's own address span, so the region
+            // totals (a union of spans) still count the pool once.
+            let shares = pool.apportion(r.size);
+            let spread_start = r.addr;
+            let mut offset = 0u64;
+            for (contribution, share) in pool.contributions.iter().zip(shares) {
+                out.push(MapDerivedRow {
+                    range_index: idx,
+                    mangled: name.clone(),
+                    size: share,
+                    address: spread_start + offset,
+                    archive: contribution.archive.clone(),
+                    object: contribution.object.clone(),
+                });
+                offset += share;
+            }
+            continue;
+        }
         let Some(owner) = extract_owner_from_section(&r.input_section) else {
             continue;
         };
-        out.push((idx, owner, r.size));
+        out.push(MapDerivedRow {
+            range_index: idx,
+            mangled: owner,
+            size: r.size,
+            address: r.addr,
+            archive: r.archive.clone(),
+            object: r.object.clone(),
+        });
     }
     out
+}
+
+/// Name of a row apportioned out of a linker-merged string pool.
+/// Deliberately not the function whose section name `ld` kept, so no
+/// function owner is implied for bytes it did not contribute
+/// (FastLED/fbuild#2651).
+pub fn merged_pool_row_name(output_section: &str) -> String {
+    format!("[merged strings] {output_section}")
 }
 
 /// Return true when any nm-listed symbol's address range overlaps
@@ -928,6 +1089,8 @@ fn sym_type_for_synth(output_section: &str) -> char {
     }
 }
 
+#[cfg(test)]
+mod merged_pool_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -155,6 +155,7 @@ fn input_section_index_lookup_inside_range() {
             input_section: ".text.foo".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
+            merged: None,
         },
         InputSectionRange {
             addr: 0x2000,
@@ -163,6 +164,7 @@ fn input_section_index_lookup_inside_range() {
             input_section: ".text.bar".into(),
             archive: Some("libB.a".into()),
             object: "bar.o".into(),
+            merged: None,
         },
     ];
     let idx = InputSectionIndex::build(ranges);
@@ -182,6 +184,7 @@ fn build_fine_grained_map_attributes_symbols() {
         input_section: ".text.show".into(),
         archive: Some("libFastLED.a".into()),
         object: "fl.channels.cpp.o".into(),
+        merged: None,
     }];
     let nm = vec![(
         0x42000020u64,
@@ -227,6 +230,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".rodata.__func__.0".into(),
             archive: Some("libesp_common.a".into()),
             object: "esp_err_to_name.c.obj".into(),
+            merged: None,
         },
         InputSectionRange {
             addr: 0x3fc80000,
@@ -235,6 +239,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".data.counter".into(),
             archive: Some("libFastLED.a".into()),
             object: "blink.cpp.o".into(),
+            merged: None,
         },
         InputSectionRange {
             addr: 0x40080000,
@@ -243,6 +248,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".data.hot".into(),
             archive: Some("libFastLED.a".into()),
             object: "isr.cpp.o".into(),
+            merged: None,
         },
     ];
     let nm = vec![
@@ -399,6 +405,7 @@ fn build_fine_grained_map_synthesises_rodata_pool() {
             input_section: ".text.foo".into(),
             archive: Some("libFastLED.a".into()),
             object: "fl.foo.cpp.o".into(),
+            merged: None,
         },
         InputSectionRange {
             addr: 0x3c050000,
@@ -407,6 +414,7 @@ fn build_fine_grained_map_synthesises_rodata_pool() {
             input_section: ".rodata.foo.str1.1".into(),
             archive: Some("libFastLED.a".into()),
             object: "fl.foo.cpp.o".into(),
+            merged: None,
         },
     ];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
@@ -451,6 +459,7 @@ fn synthesised_rows_skip_nm_covered_text() {
         input_section: ".text._ZN3foo3barEv".into(),
         archive: Some("libA.a".into()),
         object: "foo.o".into(),
+        merged: None,
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "_ZN3foo3barEv".to_string())];
     let demangled = vec!["foo::bar()".to_string()];
@@ -619,6 +628,7 @@ fn build_fine_grained_map_populates_referenced_by_from_cref() {
         input_section: ".text._vfprintf_r".into(),
         archive: Some("libc.a".into()),
         object: "libc_a-vfprintf.o".into(),
+        merged: None,
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "_vfprintf_r".to_string())];
     let demangled = vec!["_vfprintf_r".to_string()];
@@ -673,6 +683,7 @@ fn build_fine_grained_map_referenced_by_empty_when_no_cref() {
         input_section: ".text.foo".into(),
         archive: Some("libA.a".into()),
         object: "foo.o".into(),
+        merged: None,
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
     let demangled = vec!["foo".to_string()];
@@ -697,6 +708,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             input_section: ".text.foo".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
+            merged: None,
         },
         InputSectionRange {
             addr: 0x3c050000,
@@ -705,6 +717,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             input_section: ".rodata.foo.str1.1".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
+            merged: None,
         },
     ];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
