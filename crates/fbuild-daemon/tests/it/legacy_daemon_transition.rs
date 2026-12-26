@@ -35,7 +35,7 @@ use fbuild_paths::daemon_ownership::{DAEMON_EXE_STEM, RootOwnershipGuard};
 
 /// Bounded `Child::wait()` (mirrors `tests/port_recovery.rs`): a missed
 /// signal/kill must never hang the test suite.
-fn wait_with_timeout(child: &mut Child, budget: Duration) -> bool {
+pub(super) fn wait_with_timeout(child: &mut Child, budget: Duration) -> bool {
     let deadline = Instant::now() + budget;
     loop {
         match child.try_wait() {
@@ -53,7 +53,7 @@ fn wait_with_timeout(child: &mut Child, budget: Duration) -> bool {
     }
 }
 
-fn hard_kill(child: &Child) {
+pub(super) fn hard_kill(child: &Child) {
     let _ = terminate_pid(child.id(), Termination::Force);
 }
 
@@ -152,7 +152,7 @@ fn legacy_pid_stand_in_is_never_signaled() {
     );
 }
 
-fn free_port() -> u16 {
+pub(super) fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     listener.local_addr().expect("local addr").port()
 }
@@ -173,7 +173,7 @@ fn root_owner_lock_path_for(temp_home: &Path) -> NormalizedPath {
         .join("root-owner.lock")
 }
 
-async fn wait_for_http_health(port: u16, timeout: Duration) -> bool {
+pub(super) async fn wait_for_http_health(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let url = format!("http://127.0.0.1:{port}/health");
     while Instant::now() < deadline {

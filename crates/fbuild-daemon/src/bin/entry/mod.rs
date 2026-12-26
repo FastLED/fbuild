@@ -43,6 +43,8 @@ use axum::Router;
 use axum::routing::{get, post};
 use clap::Parser;
 use fbuild_build::compile_backend::CompileBackend;
+use fbuild_build::zccache_embedded::EmbeddedServiceError;
+use fbuild_paths::daemon_ownership::RootOwnershipGuard;
 use self_eviction::try_self_evict;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -89,13 +91,13 @@ pub fn run() -> i32 {
         .enable_all()
         .build()
         .expect("failed to build tokio runtime");
-    let code = runtime.block_on(run_async(heap_profile_rate));
+    let (code, ownership) = runtime.block_on(run_async(heap_profile_rate));
     // FastLED/fbuild#1990: bound the runtime teardown. `Runtime::drop` waits for
     // every `spawn_blocking` task, including a zccache exit flush that
     // `persist_and_clean_up` already gave up on — so the abandoned write kept
     // the process (and its cache-root writer lock) alive after `daemon exiting`,
     // and every replacement daemon refused to start. See `finish_runtime`.
-    finish_runtime(runtime, code)
+    finish_runtime(runtime, code, ownership)
 }
 
 /// Tear the runtime down without waiting on abandoned blocking tasks, and pass
@@ -108,8 +110,18 @@ pub fn run() -> i32 {
 /// `daemon exiting`.
 /// [`crate::shutdown::tests::runtime_teardown_does_not_wait_for_an_abandoned_blocking_task`]
 /// pins that contract, next to the other exit-path tests.
-pub(crate) fn finish_runtime(runtime: tokio::runtime::Runtime, code: i32) -> i32 {
+///
+/// `ownership` is never released here: the operating system does that when the
+/// process ends, together with zccache's writer lock. Released earlier, it told
+/// a replacement daemon that this one was gone while the cache root was still
+/// claimed (FastLED/fbuild#2640).
+pub(crate) fn finish_runtime(
+    runtime: tokio::runtime::Runtime,
+    code: i32,
+    ownership: RootOwnershipGuard,
+) -> i32 {
     runtime.shutdown_timeout(RUNTIME_TEARDOWN_BUDGET);
+    std::mem::forget(ownership);
     code
 }
 
@@ -129,7 +141,7 @@ pub const RUNTIME_TEARDOWN_BUDGET: std::time::Duration = std::time::Duration::fr
     clippy::cognitive_complexity,
     reason = "baseline, zackees/ci.yml#229"
 )]
-async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
+async fn run_async(heap_profile_rate: Option<usize>) -> (i32, RootOwnershipGuard) {
     let args = Args::parse();
 
     if args.dev {
@@ -296,12 +308,12 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     // deleting it. Poll briefly rather than blocking forever: a wedged
     // holder must produce a clear fatal error, not a silent hang.
     startup.set_phase("root_ownership");
-    let _root_ownership_guard = {
+    let root_ownership = {
         const POLL: std::time::Duration = std::time::Duration::from_millis(100);
         const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
         let deadline = std::time::Instant::now() + WAIT;
         loop {
-            match fbuild_paths::daemon_ownership::RootOwnershipGuard::try_acquire() {
+            match RootOwnershipGuard::try_acquire() {
                 Ok(Some(guard)) => break guard,
                 Ok(None) => {
                     if std::time::Instant::now() >= deadline {
@@ -330,6 +342,13 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     startup.set_phase("compile_backend");
     let compile_backend = match CompileBackend::start().await {
         Ok(backend) => backend,
+        Err(err @ EmbeddedServiceError::WriterBusy { .. }) => {
+            eprintln!(
+                "fatal: {err}\n\
+                 Stop that process, or run the command again once it has ended."
+            );
+            std::process::exit(1);
+        }
         Err(err) => {
             eprintln!(
                 "fatal: failed to start embedded zccache service: {err}\n\
@@ -355,7 +374,7 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
             Ok(context) => context,
             Err(error) => {
                 eprintln!("fatal: {error}");
-                return 1;
+                return (1, root_ownership);
             }
         };
 
@@ -696,7 +715,7 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     crate::shutdown::persist_and_clean_up().await;
 
     tracing::info!("daemon exiting");
-    0
+    (0, root_ownership)
 }
 
 /// Populate the runtime USB VID:PID overlay from the shared cache root.

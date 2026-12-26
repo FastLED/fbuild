@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::zccache_writer_lock;
 use zccache::audit::{AuditContext, AuditId, AuditMode};
 use zccache::embedded::{
     AuditConfig, CompileRequest as ZccacheCompileRequest, CompileResponse, DetailedFlushReport,
@@ -68,6 +69,17 @@ pub struct FbuildZccacheService {
 pub enum EmbeddedServiceError {
     #[error("zccache embedded start failed: {0}")]
     Start(String),
+    /// Another live process is still the writer of this cache root
+    /// (FastLED/fbuild#2640).
+    #[error(
+        "the zccache cache root is still in use by another process ({holder}) after {waited_secs}s: {}",
+        lock.display()
+    )]
+    WriterBusy {
+        holder: String,
+        waited_secs: u64,
+        lock: fbuild_core::path::NormalizedPath,
+    },
     #[error("zccache embedded flush failed: {0}")]
     Flush(String),
     #[error("zccache embedded shutdown failed: {0}")]
@@ -325,10 +337,14 @@ impl FbuildZccacheService {
         // the embedded service at an alternate root. Test harnesses use
         // this to avoid contending with (or polluting) the shared prod
         // writer slot — FastLED/fbuild#1346, #1347.
-        if let Some(root) = std::env::var_os("FBUILD_ZCCACHE_ROOT") {
-            return Self::start_in(PathBuf::from(root)).await;
-        }
-        Self::start_in(fbuild_paths::get_fbuild_root().join("zccache")).await
+        let root = match std::env::var_os("FBUILD_ZCCACHE_ROOT") {
+            Some(root) => PathBuf::from(root),
+            None => fbuild_paths::get_fbuild_root().join("zccache"),
+        };
+        // A daemon that is just exiting still holds the root for a moment
+        // (FastLED/fbuild#2640).
+        zccache_writer_lock::wait_until_free(&root, zccache_writer_lock::WAIT).await?;
+        Self::start_in(root).await
     }
 
     /// Start with an explicit cache root.

@@ -60,6 +60,7 @@ pub mod source_scanner;
 pub mod symbol_analyzer;
 pub mod zccache;
 pub mod zccache_embedded;
+pub mod zccache_writer_lock;
 
 pub use source_scanner::SourceScanner;
 
