@@ -51,13 +51,20 @@ pub(super) struct Row {
 /// The rows of one output section in map order; `end` is its last address
 /// plus one. `None` stands for `*fill*` at that address.
 pub(super) fn settle(rows: Vec<(u64, Option<Row>)>, end: u64) -> Vec<InputSectionRange> {
-    // A row ends where the next one starts.
-    let starts: Vec<u64> = rows.iter().map(|(addr, _)| *addr).collect();
+    // An absorbed zero-size contributor can point inside the pool (#2694).
+    // Only a live row or fill marks the end of the preceding allocation.
+    let mut next_start = None;
     let mut settled = Vec::new();
-    for (idx, (addr, row)) in rows.into_iter().enumerate() {
-        let Some(mut row) = row else { continue };
+    for (addr, row) in rows.into_iter().rev() {
+        let Some(mut row) = row else {
+            next_start = Some(addr);
+            continue;
+        };
         let printed = row.range.size;
-        let next = starts.get(idx + 1).copied().filter(|next| *next >= addr);
+        let next = next_start.filter(|next| *next >= addr);
+        if printed > 0 {
+            next_start = Some(addr);
+        }
         // Sections that never load list rows outside of themselves; there is
         // nothing to cut those to.
         let limit = next.unwrap_or(if addr <= end { end } else { u64::MAX });
@@ -65,6 +72,8 @@ pub(super) fn settle(rows: Vec<(u64, Option<Row>)>, end: u64) -> Vec<InputSectio
         let weight = row.before.unwrap_or(printed);
         settled.push((row, weight));
     }
+
+    settled.reverse();
 
     // Pools by the size and alignment of their entries: only equal ones merge.
     let mut contributors: BTreeMap<String, Vec<(MergedShare, u64)>> = BTreeMap::new();

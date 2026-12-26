@@ -18,14 +18,7 @@ impl FineGrainedSymbolMap {
         (self.total_flash, self.total_ram) = region_totals(&self.symbols);
         self.rollups = Rollups::of(self);
         for section in &mut self.output_sections {
-            let end = section.addr.saturating_add(section.size);
-            section.attributed = covered(
-                self.symbols
-                    .iter()
-                    .filter(|s| s.output_section.as_deref() == Some(section.name.as_str()))
-                    .map(|s| (s.address, s.address.saturating_add(s.size).min(end)))
-                    .collect(),
-            );
+            section.attributed = section_coverage(section, &self.symbols);
             section.unattributed = section.size.saturating_sub(section.attributed);
         }
     }
@@ -49,9 +42,29 @@ impl FineGrainedSymbolMap {
     }
 }
 
+pub(super) fn section_coverage(
+    section: &super::ImageSection,
+    symbols: &[FineGrainedSymbol],
+) -> u64 {
+    // Linker scripts can emit multiple sections with the same name.
+    let end = section.addr.saturating_add(section.size);
+    covered(
+        symbols
+            .iter()
+            .filter(|s| s.output_section.as_deref() == Some(section.name.as_str()))
+            .map(|s| {
+                (
+                    s.address.max(section.addr),
+                    s.address.saturating_add(s.size).min(end),
+                )
+            })
+            .collect(),
+    )
+}
+
 /// `(total_flash, total_ram)`: for each region, the number of distinct
 /// addresses covered by at least one row.
-fn region_totals(symbols: &[FineGrainedSymbol]) -> (u64, u64) {
+pub(super) fn region_totals(symbols: &[FineGrainedSymbol]) -> (u64, u64) {
     let of = |region: MemoryRegion| {
         covered(
             symbols
@@ -65,7 +78,7 @@ fn region_totals(symbols: &[FineGrainedSymbol]) -> (u64, u64) {
 }
 
 /// Size of the union of `(start, end)` spans.
-fn covered(mut spans: Vec<(u64, u64)>) -> u64 {
+pub(super) fn covered(mut spans: Vec<(u64, u64)>) -> u64 {
     spans.sort_unstable();
     let mut total = 0u64;
     let mut reached = 0u64;

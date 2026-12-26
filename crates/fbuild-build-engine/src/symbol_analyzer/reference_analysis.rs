@@ -412,4 +412,51 @@ mod tests {
                     || (e.source.address == 0x200 && e.target.address == 0x400))
         );
     }
+
+    #[test]
+    fn merged_string_pool_gets_no_fragment_owner_edge() {
+        // `ld` keeps the first contributor's function name on the row of a
+        // string pool that folded every other object's strings into it
+        // (FastLED/fbuild#2651). That function owns none of those bytes, so
+        // the pool must not become one of its fragments.
+        let ranges = parse_linker_map(
+            "\
+Linker script and memory map
+
+.flash.text     0x3c000100       0x10
+ .text.fa
+                0x3c000100       0x10 a.o
+.flash.rodata   0x3c030000       0x40
+ .rodata.fa.str1.1
+                0x3c030000       0x40 a.o
+                                         0x10 (size before relaxing)
+ .rodata.fb.str1.1
+                0x3c030010        0x0 b.o
+                                         0x30 (size before relaxing)
+",
+        );
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![(0x3c000100, 0x10, 'T', "fa".into())],
+            vec!["fa".into()],
+            ranges,
+        );
+        finalize(&mut map);
+        assert!(
+            map.symbols
+                .iter()
+                .any(|s| s.mangled.starts_with("[merged strings] ")),
+            "the pool must be reported as a pool: {:?}",
+            map.symbols
+        );
+        assert!(
+            map.reference_analysis
+                .edges
+                .iter()
+                .all(|e| e.kind != ReferenceKind::FragmentOwner),
+            "no function may own the merged pool: {:?}",
+            map.reference_analysis.edges
+        );
+    }
 }

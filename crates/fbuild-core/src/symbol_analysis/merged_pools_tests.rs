@@ -1,5 +1,6 @@
 use crate::symbol_analysis::{
-    SectionTable, build_fine_grained_map, parse_linker_map, rollup_sections,
+    ElfSection, PlacementInput, SectionTable, build_fine_grained_map,
+    build_fine_grained_map_with_synth, check_report, parse_linker_map, rollup_sections,
 };
 
 /// From an ESP32-C6 map (GNU ld 2.45): the first row has the whole pool.
@@ -70,6 +71,41 @@ fn a_pool_is_not_named_after_a_function() {
     let pool = &map.symbols[0];
     assert_eq!(pool.mangled, "[merged strings] .flash.rodata");
     assert_eq!((pool.size, pool.object.as_deref()), (0x1000, None));
+}
+
+#[test]
+fn overlapping_pool_checks_each_contributor_even_when_the_total_is_right() {
+    let table = SectionTable::new(
+        vec![ElfSection {
+            name: ".dram0.data".into(),
+            addr: 0x3fc96f20,
+            load_addr: 0x3c000000,
+            size: 0x100,
+            has_contents: true,
+            writable: true,
+            executable: false,
+        }],
+        false,
+    );
+    let mut report = build_fine_grained_map_with_synth(
+        String::new(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        PlacementInput {
+            ranges: parse_linker_map(OLD_LD),
+            table: &table,
+            synth_demangled: &[],
+            cref: &Default::default(),
+        },
+    );
+    assert_eq!(report.output_sections[0].attributed, 0xfc);
+    assert_eq!(check_report(&report), Vec::<String>::new());
+    report.sections[0].bytes += 1;
+    report.sections[1].bytes -= 1;
+    let broken = check_report(&report);
+    assert_eq!(broken.len(), 2, "{broken:?}");
+    assert!(broken.iter().all(|s| s.contains("section contributions")));
 }
 
 #[test]

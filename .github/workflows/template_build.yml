@@ -371,11 +371,19 @@ jobs:
         # `tests/platform/lpc845/` (env `lpc845`) → collapses to
         # `.fbuild/build/quick/firmware.<ext>`; but
         # `tests/platform/giga_r1_m7/` (env `giga_r1`) → stays as
-        # `.fbuild/build/giga_r1/quick/firmware.<ext>`. Find both
-        # layouts so the verify works either way.
+        # `.fbuild/build/giga_r1/quick/firmware.<ext>`. A restored cache
+        # may contain both layouts, so use only the requested one.
+        env:
+          PROJECT: ${{ inputs.test-dir }}
+          BUILD_ENV: ${{ inputs.env-name }}
         run: |
-          firmware=$(find ${{ inputs.test-dir }}/.fbuild/build -type f -name "firmware.${{ inputs.firmware-ext }}" -path "*/quick/*" 2>/dev/null | head -1)
-          test -n "$firmware" && test -f "$firmware"
+          root="$PROJECT/.fbuild/build"
+          if [ "$(basename "$PROJECT")" != "$BUILD_ENV" ]; then
+            root="$root/$BUILD_ENV"
+          fi
+          echo "RELEASE_DIR=$root/release" >> "$GITHUB_ENV"
+          firmware="$root/quick/firmware.${{ inputs.firmware-ext }}"
+          test -f "$firmware"
           echo "Quick build successful - firmware.${{ inputs.firmware-ext }} at $firmware"
 
       - name: Build ${{ inputs.workflow-name }} (release)
@@ -383,16 +391,16 @@ jobs:
 
       - name: Verify release firmware output
         run: |
-          firmware=$(find ${{ inputs.test-dir }}/.fbuild/build -type f -name "firmware.${{ inputs.firmware-ext }}" -path "*/release/*" 2>/dev/null | head -1)
-          test -n "$firmware" && test -f "$firmware"
+          firmware="$RELEASE_DIR/firmware.${{ inputs.firmware-ext }}"
+          test -f "$firmware"
           echo "Release build successful - firmware.${{ inputs.firmware-ext }} at $firmware"
 
       - name: Check the symbol report of the release firmware
         # FastLED/fbuild#2664: every number in the report must agree with the
         # ELF, and two runs must give the same bytes.
         run: |
-          elf=$(find ${{ inputs.test-dir }}/.fbuild/build -type f -name firmware.elf -path "*/release/*" | head -1)
-          test -n "$elf"
+          elf="$RELEASE_DIR/firmware.elf"
+          test -f "$elf"
           fbuild symbols "$elf" --check --json "$RUNNER_TEMP/symbols-1.json"
           fbuild symbols "$elf" --check --json "$RUNNER_TEMP/symbols-2.json"
           cmp "$RUNNER_TEMP/symbols-1.json" "$RUNNER_TEMP/symbols-2.json"

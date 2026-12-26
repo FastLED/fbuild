@@ -1,5 +1,8 @@
 use super::*;
-use crate::symbol_analysis::{build_fine_grained_map, check_report, parse_linker_map};
+use crate::symbol_analysis::{
+    ElfSection, PlacementInput, SectionTable, build_fine_grained_map_with_synth, check_report,
+    parse_linker_map,
+};
 
 const MAP: &str = "\
 Linker script and memory map
@@ -24,7 +27,30 @@ fn report() -> FineGrainedSymbolMap {
         (0x1180, 0x10, 'T', "from_nowhere".to_string()),
     ];
     let names = rows.iter().map(|r| r.3.clone()).collect();
-    build_fine_grained_map(String::new(), None, rows, names, parse_linker_map(MAP))
+    let table = SectionTable::new(
+        vec![ElfSection {
+            name: ".text".into(),
+            addr: 0x1000,
+            load_addr: 0x1000,
+            size: 0x200,
+            has_contents: true,
+            writable: false,
+            executable: true,
+        }],
+        false,
+    );
+    build_fine_grained_map_with_synth(
+        String::new(),
+        None,
+        rows,
+        names,
+        PlacementInput {
+            ranges: parse_linker_map(MAP),
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    )
 }
 
 fn row(name: &str, flash: u64) -> RollupRow {
@@ -87,13 +113,12 @@ fn a_cut_table_still_shows_the_rest_and_the_total() {
 #[test]
 fn the_check_finds_sums_that_are_too_large() {
     let mut map = report();
-    // The map text has no section headers, so other rules are broken already.
-    let before = check_report(&map);
+    assert_eq!(check_report(&map), Vec::<String>::new());
     map.sections[0].bytes += 0x1000;
     map.rollups.by_object[0].flash += 1;
-    let mut broken = check_report(&map);
-    broken.retain(|line| !before.contains(line));
-    assert_eq!(broken.len(), 2, "{broken:?}");
+    let broken = check_report(&map);
+    assert_eq!(broken.len(), 3, "{broken:?}");
+    assert!(broken[2].contains("section contributions"), "{broken:?}");
     assert!(broken[0].contains("its objects have"), "{broken:?}");
     assert!(broken[1].contains("by_object adds up to"), "{broken:?}");
 }

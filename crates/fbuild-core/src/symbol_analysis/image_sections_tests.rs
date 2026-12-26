@@ -30,6 +30,170 @@ fn expect(rows: &[(&str, bool, bool)]) -> Vec<(String, bool, bool)> {
         .collect()
 }
 
+#[test]
+fn esp32s3_external_ram_window_is_not_static_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".flash.text", 0x4200_0020, 0x4200_0020, 1024, X),
+            section(
+                ".ext_ram.dummy",
+                0x3c00_0020,
+                0x3c00_0020,
+                2_097_120,
+                W | NOBITS,
+            ),
+            section(".ext_ram.bss", 0x3c20_0000, 0x3c20_0000, 64, W | NOBITS),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 64);
+}
+
+#[test]
+fn map_only_reports_do_not_invent_physical_totals() {
+    let report = crate::symbol_analysis::build_fine_grained_map(
+        "fw".into(),
+        None,
+        vec![(0, 100, 'T', "entry".into())],
+        vec!["entry".into()],
+        Vec::new(),
+    );
+    assert_eq!(report.total_flash, 100);
+    assert_eq!(report.image_flash, None);
+    assert_eq!(report.static_ram, None);
+}
+
+#[test]
+fn equal_load_and_run_addresses_do_not_hide_writable_data() {
+    let table = SectionTable::new(
+        vec![
+            section(".init_array", 0x29ac, 0x29ac, 4, W),
+            section(".ota", 0x1000_0100, 0x1000_0100, 16, W),
+            section(".partition", 0x1000_28f4, 0x1000_28f4, 8, W),
+            section(".data", 0x2000_0000, 0x2000_0000, 256, W),
+            section(".text.headers", 0x6000_0000, 0x6000_0000, 64, W),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 256);
+    assert_eq!(table.image_bytes(), 348);
+    assert_eq!(
+        table.place_symbol(0x6000_0000, 'D').unwrap().region,
+        MemoryRegion::Flash
+    );
+}
+
+#[test]
+fn elf_section_identity_beats_overlay_size_and_address() {
+    use crate::symbol_analysis::{PlacementInput, build_fine_grained_map_with_synth, check_report};
+    let mut table = SectionTable::new(
+        vec![
+            section(".small", 64, 0, 64, X),
+            section(".large", 64, 256, 256, X),
+        ],
+        false,
+    );
+    let rows = vec![(64, 128, 'T', "wide".into()), (64, 8, 'T', "short".into())];
+    for row in &rows {
+        table.bind_symbol(row, 1);
+    }
+    let report = build_fine_grained_map_with_synth(
+        "fw".into(),
+        None,
+        rows,
+        vec!["wide".into(), "short".into()],
+        PlacementInput {
+            ranges: vec![],
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    assert!(
+        report
+            .symbols
+            .iter()
+            .all(|row| row.output_section.as_deref() == Some(".large"))
+    );
+    assert_eq!(check_report(&report), Vec::<String>::new());
+}
+
+#[test]
+fn flash_config_does_not_turn_xip_code_into_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".flash_config", 0, 0, 16, 0),
+            section(".text", 16, 16, 512, X),
+            section(".task_stacks", 1024, 1024, 64, W | NOBITS),
+            section(".heap_storage", 2048, 2048, 32, W | NOBITS),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 96);
+}
+
+#[test]
+fn discarded_string_at_dram_end_is_not_a_live_contribution() {
+    // ESP32-S3 ld lists a merged-away string at _data_end, outside .dram0.data.
+    let table = SectionTable::new(
+        vec![section(".dram0.data", 0x3fc9_dd00, 0x3fc9_dd00, 0x5c8c, W)],
+        false,
+    );
+    let row = |addr, size| InputSectionRange {
+        addr,
+        size,
+        output_section: ".dram0.data".into(),
+        input_section: ".rodata.spi_flash_os_check_yield.str1.1".into(),
+        merged: Vec::new(),
+        archive: Some("libspi_flash.a".into()),
+        object: "spi_flash_os_func_app.c.obj".into(),
+    };
+    let ranges = [
+        row(0x3fc9_fd9c, 40),
+        row(0x3fc9_fdc4, 20),
+        row(0x3fca_398c, 68),
+    ];
+    let rows = crate::symbol_analysis::rollup_sections(&ranges, &table);
+    assert_eq!(rows[0].bytes, 60);
+}
+
+#[test]
+fn overlapping_tls_map_range_does_not_claim_bss() {
+    use crate::symbol_analysis::{PlacementInput, build_fine_grained_map_with_synth, check_report};
+    let table = SectionTable::new(
+        vec![
+            section(".tbss", 64, 64, 16, W | NOBITS),
+            section(".bss", 64, 64, 32, W | NOBITS),
+            section(".bss", 128, 128, 32, W | NOBITS),
+        ],
+        false,
+    );
+    let range = |name: &str, object: &str| InputSectionRange {
+        addr: 64,
+        size: 4,
+        output_section: name.into(),
+        input_section: name.into(),
+        merged: Vec::new(),
+        archive: None,
+        object: object.into(),
+    };
+    let report = build_fine_grained_map_with_synth(
+        "fw".into(),
+        None,
+        vec![(64, 4, 'B', "a".into()), (128, 4, 'B', "b".into())],
+        vec!["a".into(), "b".into()],
+        PlacementInput {
+            ranges: vec![range(".bss", "a.o"), range(".tbss", "tls.o")],
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    assert_eq!(report.symbols[0].object.as_deref(), Some("a.o"));
+    assert_eq!(report.output_sections[2].attributed, 4);
+    assert_eq!(check_report(&report), Vec::<String>::new());
+}
+
 /// Arduino-Pico marks `.data` executable: functions in it run from RAM.
 #[test]
 fn rp2040_code_and_data_copied_to_ram_count_in_both() {
