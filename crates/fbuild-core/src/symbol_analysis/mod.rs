@@ -26,6 +26,7 @@ pub mod graph;
 mod map_check;
 mod map_rows;
 pub mod markers;
+mod merged_pool;
 pub mod references;
 mod totals;
 pub use references::*;
@@ -34,7 +35,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use map_rows::InputSectionRange;
 use map_rows::{OutputSection, PendingRow, parse_addr_size, push_range, push_row};
+pub use merged_pool::{MergedPool, merged_pool_row_name};
 
 pub use allocated::retain_allocated_ranges;
 pub use cref::{SymbolReference, parse_cref_table};
@@ -320,111 +323,6 @@ impl FineGrainedSymbolMap {
         self.symbols
             .retain(|s| regions.iter().any(|r| r.contains_range(s.address, s.size)));
         self.recompute_totals();
-    }
-}
-
-/// One address range placed by the linker into an output section.
-#[derive(Debug, Clone)]
-pub struct InputSectionRange {
-    pub addr: u64,
-    pub size: u64,
-    pub output_section: String,
-    /// e.g. `".flash.text"`. Inherited from the enclosing output section
-    /// listing in the map file.
-    pub input_section: String,
-    /// e.g. `".text._ZN2fl7ChannelXXX"` — the per-symbol input section
-    /// name. Used as a fallback when `nm`'s symbol address doesn't fall
-    /// neatly inside any range (relaxed sections, weak collapses).
-    pub archive: Option<String>,
-    pub object: String,
-    /// Set when `ld` relaxed this row into a `SHF_MERGE` pool that absorbed
-    /// sibling input sections (FastLED/fbuild#2651). `None` otherwise.
-    pub merged: Option<MergedPool>,
-}
-
-impl InputSectionRange {
-    /// Add one absorbed contributor to this row's merge pool. `ld` always
-    /// prints the row's own `(size before relaxing)` for a relaxed section;
-    /// the synthesised first contribution is only a defensive fallback for
-    /// a map that omitted it.
-    fn absorb(&mut self, contribution: MergedContribution) {
-        match &mut self.merged {
-            Some(pool) => pool.contributions.push(contribution),
-            None => {
-                self.merged = Some(MergedPool {
-                    contributions: vec![
-                        MergedContribution {
-                            addr: self.addr,
-                            size: self.size.saturating_sub(contribution.size),
-                            archive: self.archive.clone(),
-                            object: self.object.clone(),
-                        },
-                        contribution,
-                    ],
-                });
-            }
-        }
-    }
-}
-
-/// One contributor of a linker-merged string/constant pool.
-#[derive(Debug, Clone)]
-pub struct MergedContribution {
-    /// Where the contributor's bytes start: the pool row's own address for
-    /// the first contributor, else the frontier `ld` folded it in at.
-    pub addr: u64,
-    /// The contributor's real size, from `(size before relaxing)`.
-    pub size: u64,
-    pub archive: Option<String>,
-    pub object: String,
-}
-
-/// A `SHF_MERGE` pool: one map row carries every contributor's bytes.
-/// `ld` prints the folded rows at size 0 with their real size on a
-/// `(size before relaxing)` line, so the row's size is the size of the
-/// whole pool, not the bytes of the function named in its section name.
-#[derive(Debug, Clone)]
-pub struct MergedPool {
-    /// Contributors in map order; the first entry is the row itself.
-    pub contributions: Vec<MergedContribution>,
-}
-
-impl MergedPool {
-    /// Split `total` bytes across the contributors in proportion to their
-    /// real sizes, largest remainder first, so the shares sum to `total`
-    /// exactly. The remainder (linker alignment padding) never inflates a
-    /// contributor by more than one byte.
-    pub fn apportion(&self, total: u64) -> Vec<u64> {
-        let weights: Vec<u64> = self.contributions.iter().map(|c| c.size).collect();
-        let sum: u64 = weights.iter().sum();
-        if weights.is_empty() {
-            return Vec::new();
-        }
-        if sum == 0 {
-            let mut shares = vec![0u64; weights.len()];
-            shares[0] = total;
-            return shares;
-        }
-        let mut shares = Vec::with_capacity(weights.len());
-        let mut remainders = Vec::with_capacity(weights.len());
-        let mut assigned = 0u64;
-        for (idx, weight) in weights.iter().enumerate() {
-            let scaled = u128::from(total) * u128::from(*weight);
-            let share = (scaled / u128::from(sum)) as u64;
-            assigned += share;
-            shares.push(share);
-            remainders.push((scaled % u128::from(sum), idx));
-        }
-        let mut leftover = total.saturating_sub(assigned);
-        remainders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (_, idx) in remainders {
-            if leftover == 0 {
-                break;
-            }
-            shares[idx] += 1;
-            leftover -= 1;
-        }
-        shares
     }
 }
 
@@ -1046,14 +944,6 @@ pub fn collect_map_derived_owners(
     out
 }
 
-/// Name of a row apportioned out of a linker-merged string pool.
-/// Deliberately not the function whose section name `ld` kept, so no
-/// function owner is implied for bytes it did not contribute
-/// (FastLED/fbuild#2651).
-pub fn merged_pool_row_name(output_section: &str) -> String {
-    format!("[merged strings] {output_section}")
-}
-
 /// Return true when any nm-listed symbol's address range overlaps
 /// `[addr, addr + size)`.
 fn nm_range_covers(nm_covered: &BTreeMap<u64, u64>, addr: u64, size: u64) -> bool {
@@ -1100,6 +990,8 @@ fn sym_type_for_synth(output_section: &str) -> char {
 
 #[cfg(test)]
 mod merged_pool_tests;
+#[cfg(test)]
+mod owner_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

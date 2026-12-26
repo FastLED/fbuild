@@ -2,7 +2,8 @@
 //! 0x<size>` pair, the output section being read, the rule for which
 //! input rows are kept, and how `ld`'s merged string pools are folded.
 
-use super::{InputSectionRange, MergedContribution, MergedPool, extract_archive_and_object};
+use super::extract_archive_and_object;
+use super::merged_pool::{MergedContribution, MergedPool};
 
 /// Parse the `0x<addr> 0x<size>` pair that follows an input section name.
 /// `None` when either token is missing or lacks the `0x` prefix.
@@ -169,4 +170,48 @@ pub(super) fn push_range(out: &mut Vec<InputSectionRange>, row: PendingRow) {
         object,
         merged,
     });
+}
+
+/// One address range placed by the linker into an output section.
+#[derive(Debug, Clone)]
+pub struct InputSectionRange {
+    pub addr: u64,
+    pub size: u64,
+    pub output_section: String,
+    /// e.g. `".flash.text"`. Inherited from the enclosing output section
+    /// listing in the map file.
+    pub input_section: String,
+    /// e.g. `".text._ZN2fl7ChannelXXX"` — the per-symbol input section
+    /// name. Used as a fallback when `nm`'s symbol address doesn't fall
+    /// neatly inside any range (relaxed sections, weak collapses).
+    pub archive: Option<String>,
+    pub object: String,
+    /// Set when `ld` relaxed this row into a `SHF_MERGE` pool that absorbed
+    /// sibling input sections (FastLED/fbuild#2651). `None` otherwise.
+    pub merged: Option<MergedPool>,
+}
+
+impl InputSectionRange {
+    /// Add one absorbed contributor to this row's merge pool. `ld` always
+    /// prints the row's own `(size before relaxing)` for a relaxed section;
+    /// the synthesised first contribution is only a defensive fallback for
+    /// a map that omitted it.
+    fn absorb(&mut self, contribution: MergedContribution) {
+        match &mut self.merged {
+            Some(pool) => pool.contributions.push(contribution),
+            None => {
+                self.merged = Some(MergedPool {
+                    contributions: vec![
+                        MergedContribution {
+                            addr: self.addr,
+                            size: self.size.saturating_sub(contribution.size),
+                            archive: self.archive.clone(),
+                            object: self.object.clone(),
+                        },
+                        contribution,
+                    ],
+                });
+            }
+        }
+    }
 }
