@@ -33,10 +33,41 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
         ));
     }
     for section in &map.output_sections {
+        // FastLED/fbuild#2652: rows that overlap in the map were added up.
+        let rows = map.sections.iter();
+        let rolled_up: u64 = rows
+            .filter(|row| row.output_section == section.name)
+            .map(|row| row.bytes)
+            .sum();
+        if rolled_up > section.size {
+            broken.push(format!(
+                "{}: its objects have {rolled_up} B, it has {} B",
+                section.name, section.size
+            ));
+        }
         if section.attributed + section.unattributed != section.size {
             broken.push(format!(
                 "{}: {} B attributed + {} B unattributed is not its size, {} B",
                 section.name, section.attributed, section.unattributed, section.size
+            ));
+        }
+    }
+    let attributed = |wanted: fn(&super::ImageSection) -> bool| -> u64 {
+        let sections = map.output_sections.iter().filter(|s| wanted(s));
+        sections.map(|s| s.attributed).sum()
+    };
+    let expected = (attributed(|s| s.in_image), attributed(|s| s.in_ram));
+    for (name, rows) in [
+        ("by_archive", &map.rollups.by_archive),
+        ("by_object", &map.rollups.by_object),
+    ] {
+        let sums = (
+            rows.iter().map(|row| row.flash).sum(),
+            rows.iter().map(|row| row.ram).sum(),
+        );
+        if sums != expected {
+            broken.push(format!(
+                "{name} adds up to {sums:?} B of flash and RAM, the symbols cover {expected:?} B"
             ));
         }
     }

@@ -25,11 +25,14 @@ pub mod check;
 mod cref;
 pub mod graph;
 mod image_sections;
+mod lto;
 mod map_check;
 mod map_rows;
 pub mod markers;
+pub mod merged_pools;
 mod owner;
 pub mod references;
+pub mod rollup;
 mod totals;
 pub use owner::{extract_owner_from_section, pool_name};
 pub use references::*;
@@ -51,6 +54,8 @@ pub use map_check::{
 };
 pub use map_rows::parse_linker_map;
 pub use markers::{parse_linker_script_symbols, strip_linker_markers, strip_unsized_symbols};
+pub use merged_pools::MergedShare;
+pub use rollup::{RollupRow, Rollups};
 
 use crate::MemoryRegion;
 
@@ -89,6 +94,10 @@ pub struct FineGrainedSymbol {
     /// `"fl.channels+.cpp.o"`), or the bare object file when no
     /// archive is involved.
     pub object: Option<String>,
+    /// For a merged string or constant pool, which has no `object`: what each
+    /// object put in (FastLED/fbuild#2651). They add up to `size`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<MergedShare>,
     /// Output section the symbol lives in (e.g. `".flash.text"`).
     pub output_section: Option<String>,
     /// Provenance: `"nm"` for rows produced by parsing nm output,
@@ -190,6 +199,10 @@ pub struct FineGrainedSymbolMap {
     /// bytes they do not (FastLED/fbuild#2666).
     #[serde(default)]
     pub output_sections: Vec<ImageSection>,
+    /// Bytes per archive and per object; each list adds up to the union of the
+    /// rows in `symbols` (FastLED/fbuild#2655).
+    #[serde(default)]
+    pub rollups: Rollups,
     pub symbols: Vec<FineGrainedSymbol>,
     /// Per-`(archive, object, output_section)` byte totals from the map.
     /// Empty when no map file was supplied. Complements `symbols` by
@@ -360,6 +373,9 @@ pub struct InputSectionRange {
     /// neatly inside any range (relaxed sections, weak collapses).
     pub archive: Option<String>,
     pub object: String,
+    /// For a merged string or constant pool: what each object put in. Empty
+    /// for any other range.
+    pub merged: Vec<MergedShare>,
 }
 
 /// Parse one line of `nm --print-size --size-sort --reverse-sort -S` output.
@@ -393,7 +409,8 @@ pub fn parse_nm_output(output: &str) -> Vec<(u64, u64, char, String)> {
 /// Extract `"libFastLED.a"` from a path like
 /// `.pio/build/esp32s3/lib0d9/libFastLED.a(fl.channels+.cpp.o)`. Also
 /// supports bare object files like `.pio/build/esp32s3/src/main.cpp.o`,
-/// in which case the archive is `None` and the object is the basename.
+/// in which case the archive is `None` and the object is the basename. A
+/// temporary file of an LTO link becomes `[LTO partition N]`.
 pub fn extract_archive_and_object(src: &str) -> (Option<String>, String) {
     let trimmed = src.trim();
     // Form A: ".../<archive>.a(<object>)"
@@ -414,12 +431,9 @@ pub fn extract_archive_and_object(src: &str) -> (Option<String>, String) {
         return (Some(archive), object);
     }
     // Form B: ".../<file>.o" — no archive, just an object on disk.
-    let basename = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed)
-        .to_string();
-    (None, basename)
+    let basename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let object = lto::partition_name(basename).unwrap_or_else(|| basename.to_string());
+    (None, object)
 }
 
 /// Build an address-indexed lookup over input section ranges so we can
@@ -468,12 +482,20 @@ pub fn rollup_sections(ranges: &[InputSectionRange], table: &SectionTable) -> Ve
         if !table.contains(&r.output_section) {
             continue;
         }
-        let key = (
-            r.archive.clone(),
-            r.object.clone(),
-            r.output_section.clone(),
-        );
-        *acc.entry(key).or_insert(0) += r.size;
+        let mut add = |archive: &Option<String>, object: &str, bytes: u64| {
+            let key = (
+                archive.clone(),
+                object.to_string(),
+                r.output_section.clone(),
+            );
+            *acc.entry(key).or_insert(0) += bytes;
+        };
+        if r.merged.is_empty() {
+            add(&r.archive, &r.object, r.size);
+        }
+        for share in &r.merged {
+            add(&share.archive, &share.object, share.bytes);
+        }
     }
     let mut out: Vec<SectionBytes> = acc
         .into_iter()
@@ -582,6 +604,7 @@ pub fn build_fine_grained_map_with_synth(
             in_ram: place.in_ram,
             archive: attribution.and_then(|r| r.archive.clone()),
             object: attribution.map(|r| r.object.clone()),
+            shares: Vec::new(),
             output_section: attribution
                 .map(|r| r.output_section.clone())
                 .or(place.section),
@@ -619,8 +642,10 @@ pub fn build_fine_grained_map_with_synth(
             region: place.region,
             in_image: place.in_image,
             in_ram: place.in_ram,
-            archive: r.archive.clone(),
-            object: Some(r.object.clone()),
+            // A merged pool belongs to many objects.
+            archive: r.archive.clone().filter(|_| r.merged.is_empty()),
+            object: r.merged.is_empty().then(|| r.object.clone()),
+            shares: r.merged.clone(),
             output_section: Some(r.output_section.clone()),
             source: "map-derived".to_string(),
             referenced_by,
@@ -638,6 +663,7 @@ pub fn build_fine_grained_map_with_synth(
         image_flash: Some(table.image_bytes()),
         static_ram: Some(table.ram_bytes()),
         output_sections: table.to_report(),
+        rollups: Rollups::default(),
         symbols,
         sections,
     };
@@ -669,7 +695,9 @@ pub fn collect_map_derived_owners(
         if nm_range_covers(nm_covered, r.addr, r.size) {
             continue;
         }
-        let Some(owner) = extract_owner_from_section(&r.input_section)
+        let Some(owner) = r
+            .merged_pool_name()
+            .or_else(|| extract_owner_from_section(&r.input_section))
             .or_else(|| pool_name(&r.input_section, &r.object))
         else {
             continue;

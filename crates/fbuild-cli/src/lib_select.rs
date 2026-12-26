@@ -657,6 +657,8 @@ mod tests {
     fn renesas_diagnostic_uses_the_core_the_build_selects() {
         use fbuild_packages::library::{RenesasCoreKind, RenesasCores};
 
+        // Both sides resolve the cache through HOME.
+        let _guard = crate::cli::link::tests::HOME_LOCK.blocking_lock();
         let tmp = tempfile::TempDir::new().unwrap();
         let env = HashMap::new();
         let board = |id: &str| BoardConfig::from_board_id(id, &HashMap::new()).unwrap();

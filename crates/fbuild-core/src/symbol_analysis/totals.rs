@@ -7,15 +7,16 @@
 //! than the image. The totals are therefore the size of the union of the
 //! rows' address ranges.
 
-use super::{FineGrainedSymbol, FineGrainedSymbolMap};
+use super::{FineGrainedSymbol, FineGrainedSymbolMap, Rollups};
 use crate::MemoryRegion;
 
 impl FineGrainedSymbolMap {
-    /// Set `total_flash` / `total_ram` and the attributed bytes of each output
-    /// section from the current rows. Call after removing rows or changing a
+    /// Set `total_flash` / `total_ram`, the roll-ups and the attributed bytes
+    /// of each output section from the current rows. Call after removing rows or changing a
     /// row's region.
     pub fn recompute_totals(&mut self) {
         (self.total_flash, self.total_ram) = region_totals(&self.symbols);
+        self.rollups = Rollups::of(self);
         for section in &mut self.output_sections {
             let end = section.addr.saturating_add(section.size);
             section.attributed = covered(
@@ -163,7 +164,7 @@ Linker script and memory map
                 0x00002854       0x58 /tc/libc_nano.a(libc_a-nano-vfprintf_i.o)
 ",
         );
-        assert_eq!(map.symbols.len(), 3);
+        assert_eq!(map.symbols.len(), 2);
         assert_eq!(map.total_flash, 0x110 + 0x58);
     }
 

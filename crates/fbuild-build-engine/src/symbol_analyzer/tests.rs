@@ -207,6 +207,7 @@ fn format_markdown_report_emits_tables() {
         image_flash: Some(100),
         static_ram: Some(50),
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
@@ -220,6 +221,7 @@ fn format_markdown_report_emits_tables() {
                 in_ram: false,
                 archive: Some("libA.a".into()),
                 object: Some("foo.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".flash.text".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -237,6 +239,7 @@ fn format_markdown_report_emits_tables() {
                 in_ram: true,
                 archive: Some("libB.a".into()),
                 object: Some("bar.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".dram0.bss".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -255,7 +258,7 @@ fn format_markdown_report_emits_tables() {
     assert!(md.contains("| 100 | libA.a | foo.o | .flash.text | nm | - | `foo(int)` |"));
     assert!(md.contains("## Top 1 ram symbols"));
     assert!(md.contains("| 50 | libB.a | bar.o | .dram0.bss | nm | - | `bar()` |"));
-    assert!(md.contains("## Flash bytes by archive"));
+    assert!(md.contains("## Bytes by archive"));
     assert!(md.contains("| 100 | libA.a |"));
 }
 
@@ -272,6 +275,7 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_ZorRKiS_".into(),
@@ -284,6 +288,7 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
             in_ram: false,
             archive: None,
             object: None,
+            shares: Vec::new(),
             output_section: None,
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -313,6 +318,7 @@ fn format_markdown_report_renders_referenced_by_column() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_vfprintf_r".into(),
@@ -325,6 +331,7 @@ fn format_markdown_report_renders_referenced_by_column() {
             in_ram: false,
             archive: Some("libc.a".into()),
             object: Some("libc_a-vfprintf.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: vec![
@@ -385,6 +392,7 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_vfprintf_r".into(),
@@ -397,6 +405,7 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
             in_ram: false,
             archive: Some("libc.a".into()),
             object: Some("libc_a-vfprintf.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: vec![SymbolReference {
@@ -460,6 +469,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
         in_ram: false,
         archive: Some("libFastLED.a".into()),
         object: Some("clockless_idf5.cpp.o".into()),
+        shares: Vec::new(),
         output_section: Some(".flash.text".into()),
         source: "nm".into(),
         referenced_by: Vec::new(),
@@ -484,6 +494,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             in_ram: false,
             archive: Some("libesp.a".into()),
             object: Some("log.c.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: (0..10)
@@ -506,6 +517,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             in_ram: false,
             archive: Some("libesp.a".into()),
             object: Some("rmt.c.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: vec![SymbolReference {
@@ -526,6 +538,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             in_ram: false,
             archive: Some("libFastLED.a".into()),
             object: Some("math.cpp.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -544,6 +557,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: all,
         sections: Vec::<SectionBytes>::new(),
@@ -591,6 +605,7 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "main".into(),
@@ -603,6 +618,7 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
             in_ram: false,
             archive: None,
             object: Some("main.cpp.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -631,6 +647,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
@@ -644,6 +661,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
                 in_ram: false,
                 archive: None,
                 object: Some("main.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".text".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -661,6 +679,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
                 in_ram: false,
                 archive: None,
                 object: Some("main.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".text".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -711,6 +730,7 @@ fn sidecar_disabled_writes_nothing() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "x".into(),
@@ -723,6 +743,7 @@ fn sidecar_disabled_writes_nothing() {
             in_ram: false,
             archive: None,
             object: Some("x.o".into()),
+            shares: Vec::new(),
             output_section: Some(".text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -758,6 +779,7 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "main".into(),
@@ -770,6 +792,7 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
             in_ram: false,
             archive: None,
             object: Some("main.cpp.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),

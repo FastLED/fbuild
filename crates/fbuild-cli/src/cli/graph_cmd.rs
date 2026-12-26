@@ -247,6 +247,7 @@ mod identity_tests {
             in_ram: false,
             archive: None,
             object: Some("main.o".into()),
+            shares: Vec::new(),
             output_section: None,
             source: source.into(),
             referenced_by: vec![],

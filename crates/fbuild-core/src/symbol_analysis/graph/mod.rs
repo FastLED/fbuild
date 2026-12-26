@@ -304,7 +304,7 @@ impl<'a> TuIndex<'a> {
     /// fan-out ranking (bigger contributors rank higher) and for
     /// node sizing in the rendered graph.
     pub fn bytes_in(&self, tu: &SymbolReference) -> u64 {
-        self.symbols_in(tu).iter().map(|s| s.size).sum()
+        distinct_bytes(self.symbols_in(tu))
     }
 
     /// Aggregate every TU's contributed bytes for callers that want
@@ -312,11 +312,18 @@ impl<'a> TuIndex<'a> {
     pub fn tu_total_bytes(&self) -> BTreeMap<(Option<String>, String), u64> {
         let mut out: BTreeMap<(Option<String>, String), u64> = BTreeMap::new();
         for (key, syms) in &self.by_tu {
-            let total: u64 = syms.iter().map(|s| s.size).sum();
-            out.insert(key.clone(), total);
+            out.insert(key.clone(), distinct_bytes(syms));
         }
         out
     }
+}
+
+/// Bytes the rows cover; aliases and nested rows count once.
+fn distinct_bytes(symbols: &[&super::FineGrainedSymbol]) -> u64 {
+    super::rollup::distinct_bytes(symbols.iter().copied())
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .sum()
 }
 
 impl BackrefGraph {

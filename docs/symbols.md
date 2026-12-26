@@ -53,6 +53,30 @@ tables. In `report.json`:
 
 `region` is `nvm` for AVR EEPROM, fuses and lock bits; they are in no total.
 
+## Bytes by archive
+
+The last table, and `rollups.by_archive` and `rollups.by_object` in
+`report.json`, count every address once, so the parts add up to the total. Two
+names of one function are not counted twice.
+
+| Row | Meaning |
+|---|---|
+| `libfoo.a` | bytes from that archive |
+| `[objects not in an archive]` | the sketch, the core and LTO output; `by_object` names each object |
+| `(unattributed)` | a symbol whose object the map does not tell |
+| `(N more)`, `Total` | the archives that `--top` cut off, and the sum of all |
+
+**Merged strings.** The linker folds equal strings and constants of all objects
+into one pool. A pool of several objects is one symbol,
+`[merged strings] .flash.rodata`, without an object. Its `shares` say how much
+each object put in, in proportion to the sizes before merging, and the tables
+use these shares. `[string pool] main.cpp.o` holds the strings of one object.
+
+**LTO.** With `-flto` GCC compiles the program again at link time, and the map
+names only the partitions it did that in. They are shown as
+`[LTO partition N]`, and the report says how much of the flash is affected.
+Build without `-flto` to get numbers per library.
+
 ## Where toolchain paths come from
 
 The symbols come from the ELF's own symbol table; no `nm` is run unless

@@ -33,7 +33,7 @@ fn first_row_of_a_section_that_starts_at_zero_is_kept() {
     );
     let sym = &map.symbols[0];
     assert_eq!(sym.output_section.as_deref(), Some(".text"));
-    assert_eq!(sym.object.as_deref(), Some("ccqXQeF5.ltrans0.ltrans.o"));
+    assert_eq!(sym.object.as_deref(), Some("[LTO partition 0]"));
 }
 
 #[test]
