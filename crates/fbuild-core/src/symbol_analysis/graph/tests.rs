@@ -60,6 +60,31 @@ pub(super) fn map(symbols: Vec<FineGrainedSymbol>) -> FineGrainedSymbolMap {
 }
 
 #[test]
+fn untyped_graph_keeps_the_selected_local_root() {
+    let global = sym(
+        "root",
+        "root",
+        10,
+        None,
+        "global.o",
+        vec![refr(None, "caller.o")],
+    );
+    let mut local = sym("root", "root", 20, None, "local.o", vec![]);
+    local.address = 0x2000;
+    let report = map(vec![global, local]);
+    let index = TuIndex::build(&report);
+    let graph = BackrefGraph::build_for_symbol_with_index(
+        &report,
+        &index,
+        &report.symbols[1],
+        &GraphConfig::default(),
+    );
+    assert_eq!(graph.root_id, "sym__726f6f74__2000__nm");
+    assert_eq!(graph.nodes[0].object.as_deref(), Some("local.o"));
+    assert!(graph.edges.is_empty());
+}
+
+#[test]
 fn unknown_symbol_yields_single_node_graph() {
     let m = map(vec![sym(
         "main",

@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::{FineGrainedSymbolMap, SymbolReference};
 
 mod typed;
+pub use typed::node_id;
 mod walker;
 pub use walker::{CalleeRanked, CallerRanked, rank_callees_dual, rank_callers_dual};
 use walker::{
@@ -347,14 +348,13 @@ impl BackrefGraph {
         if typed::available(map) {
             typed::build(index, root, config)
         } else {
-            Self::build_with_index(map, index, &root.mangled, config)
+            Self::build_untyped(map, index, root, config)
         }
     }
 
     /// Same as [`Self::build`] but reuses a pre-built index — useful when
     /// emitting graphs for every top-N symbol (the per-symbol index
     /// rebuild would be O(N²)).
-    #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
     pub fn build_with_index(
         map: &FineGrainedSymbolMap,
         index: &TuIndex<'_>,
@@ -367,11 +367,6 @@ impl BackrefGraph {
             .iter()
             .filter(|s| s.mangled == target_mangled || s.demangled == target_mangled)
             .min_by_key(|s| s.source != "nm");
-        if typed::available(map) {
-            if let Some(root) = root {
-                return typed::build(index, root, config);
-            }
-        }
         let Some(root) = root else {
             // Unknown symbol: emit a single isolated node so the
             // caller still gets a renderable .dot, not a parse error.
@@ -393,8 +388,18 @@ impl BackrefGraph {
             };
         };
 
+        Self::build_for_symbol_with_index(map, index, root, config)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+    fn build_untyped(
+        map: &FineGrainedSymbolMap,
+        index: &TuIndex<'_>,
+        root: &super::FineGrainedSymbol,
+        config: &GraphConfig,
+    ) -> Self {
         let root_archive = root.archive.clone();
-        let root_id = format!("sym__{}", sanitize_id(&root.mangled));
+        let root_id = node_id(&super::SymbolIdentity::from(root));
         let mut nodes: Vec<GraphNode> = vec![GraphNode {
             id: root_id.clone(),
             label: format_root_label(&root.demangled, root.size),
