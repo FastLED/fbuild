@@ -438,6 +438,7 @@ not reset, closed or flashed.
 | Command | Purpose |
 |---|---|
 | `fbuild symbols <elf-or-project>` | Per-symbol bloat analysis. See [symbols.md](../symbols.md). |
+| `fbuild bloat <input>` | Shorthand for the per-symbol report (`fbuild symbols <input>`) with its default options. |
 | `fbuild bloat graph <input> --symbol <name>` | Render a Graphviz back-reference graph. |
 | `fbuild bloat lookup <input> --symbol <name>` | Inspect one symbol's size and references. |
 | `fbuild lib-select` | Debug LDF-style library selection. |

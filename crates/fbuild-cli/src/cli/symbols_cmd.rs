@@ -27,8 +27,50 @@ use fbuild_build::symbol_analyzer::{
 use fbuild_core::{FbuildError, Result};
 use serde::Deserialize;
 
+use super::args::{
+    BLOAT_SUBCOMMANDS, SYMBOLS_GRAPH_COLLAPSE_DEFAULT, SYMBOLS_GRAPH_DEPTH_DEFAULT,
+    SYMBOLS_GRAPH_EXCLUDE_DEFAULT, SYMBOLS_GRAPH_FAN_OUT_DEFAULT, SYMBOLS_GRAPH_MIN_BYTES_DEFAULT,
+    SYMBOLS_GRAPH_TOP_DEFAULT, SYMBOLS_TOP_DEFAULT,
+};
 use super::graph_cmd::parse_graph_config;
 use super::map_source::MapSource;
+
+/// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
+///
+/// `docs/symbols.md` calls `fbuild bloat .` the sanctioned command for a
+/// bloat audit, so the parent command has to run the report with no nested
+/// subcommand, not just `graph` / `lookup`. The defaults are the very
+/// constants `fbuild symbols` declares as its clap defaults; the richer
+/// flag surface (`--json`, `--output-dir`, the graph options) stays on
+/// `fbuild symbols`.
+pub async fn run_bloat_report(input: Option<String>) -> Result<()> {
+    let input = input.ok_or_else(|| {
+        FbuildError::BuildFailed(format!(
+            "fbuild bloat: pass an ELF file or project directory (`fbuild bloat .`), \
+             or one of the subcommands: {}",
+            BLOAT_SUBCOMMANDS.join(", ")
+        ))
+    })?;
+    run_symbols(
+        input,
+        MapSource::default(),
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        SYMBOLS_TOP_DEFAULT,
+        false,
+        SYMBOLS_GRAPH_TOP_DEFAULT,
+        SYMBOLS_GRAPH_MIN_BYTES_DEFAULT,
+        SYMBOLS_GRAPH_DEPTH_DEFAULT.to_string(),
+        SYMBOLS_GRAPH_FAN_OUT_DEFAULT,
+        SYMBOLS_GRAPH_COLLAPSE_DEFAULT.to_string(),
+        SYMBOLS_GRAPH_EXCLUDE_DEFAULT.to_string(),
+    )
+    .await
+}
 
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]

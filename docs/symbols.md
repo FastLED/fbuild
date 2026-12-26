@@ -15,6 +15,11 @@ Point it at a project directory:
 fbuild symbols .
 ```
 
+`fbuild bloat .` is the same report under the `bloat` name (the parent
+`bloat` command runs it when no nested subcommand is given); the full
+flag surface — `--json`, `--output-dir`, the graph options — stays on
+`fbuild symbols`. FastLED/fbuild#2654.
+
 Or at an ELF directly:
 
 ```bash
