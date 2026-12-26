@@ -1,8 +1,8 @@
 //! Bytes per archive and per object (FastLED/fbuild#2655).
 //!
-//! Each address counts once, for the row that starts first, so the parts add
-//! up to the union that `total_flash` and `total_ram` report. A plain sum of
-//! row sizes counts aliases and nested symbols once per name.
+//! Each address counts once per column: the union of symbols marked
+//! `in_image` or `in_ram`, respectively. Initialized data counts in both,
+//! unlike the mutually exclusive regions of `total_flash` and `total_ram`.
 
 use std::collections::BTreeMap;
 
@@ -71,15 +71,9 @@ fn roll_up(
             let name = key(symbol.archive.as_deref(), symbol.object.as_deref());
             add(name, flash, ram);
         }
-        // The shares add up to the size of the row; `left` cuts them to the
-        // bytes that are counted here.
-        let (mut flash_left, mut ram_left) = (flash, ram);
-        for share in &symbol.shares {
-            let (flash, ram) = (share.bytes.min(flash_left), share.bytes.min(ram_left));
-            flash_left -= flash;
-            ram_left -= ram;
+        for (share, bytes) in super::merged_pools::apportioned(flash + ram, &symbol.shares) {
             let name = key(share.archive.as_deref(), Some(&share.object));
-            add(name, flash, ram);
+            add(name, bytes.min(flash), bytes.min(ram));
         }
     }
     let mut rows: Vec<_> = rows.into_values().collect();
@@ -93,7 +87,7 @@ pub(super) fn distinct_bytes<'a>(
 ) -> Vec<(&'a FineGrainedSymbol, u64)> {
     let mut symbols: Vec<_> = symbols.collect();
     // The longest of the rows that start together takes the bytes.
-    symbols.sort_by_key(|s| (s.address, std::cmp::Reverse(s.size)));
+    symbols.sort_by_key(|s| (s.address, std::cmp::Reverse(s.size), s.shares.is_empty()));
     let mut reached = 0u64;
     symbols
         .into_iter()

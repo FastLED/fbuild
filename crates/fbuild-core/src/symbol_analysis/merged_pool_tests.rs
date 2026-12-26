@@ -30,6 +30,91 @@ Linker script and memory map
 ";
 
 #[test]
+fn nested_nm_label_does_not_hide_a_pool() {
+    let mut ranges = parse_linker_map(MERGED_STRING_MAP);
+    ranges.truncate(1);
+    let map = build_fine_grained_map(
+        String::new(),
+        None,
+        vec![(0x2000, 4, 'R', "label".into())],
+        vec!["label".into()],
+        ranges,
+    );
+    assert_eq!(map.total_flash, 0x75);
+    assert_eq!(map.rollups.by_object.len(), 2);
+    assert_eq!(map.rollups.by_object[0].flash, 0x3f);
+    assert!(map.symbols.iter().all(|s| s.object.is_none()));
+}
+
+#[test]
+fn graph_counts_pool_shares_including_pool_only_objects() {
+    let map = build_fine_grained_map(
+        String::new(),
+        None,
+        vec![],
+        vec![],
+        parse_linker_map(MERGED_STRING_MAP),
+    );
+    let index = TuIndex::build(&map);
+    let tu = SymbolReference {
+        archive: None,
+        object: "b.o".into(),
+    };
+    assert_eq!(index.bytes_in(&tu), 0x36 + 2);
+    assert_eq!(index.tu_total_bytes()[&(None, "a.o".into())], 0x3f);
+}
+
+#[test]
+fn overlap_scales_both_the_rollup_and_lto_note() {
+    let map = build_fine_grained_map(
+        String::new(),
+        None,
+        vec![(0x1000, 16, 'R', "overlay".into())],
+        vec!["overlay".into()],
+        parse_linker_map(
+            "Linker script and memory map
+.rodata 0x1000 0x18
+ .rodata.overlay 0x1000 0x8 overlay.o
+ .rodata.str1.1 0x1008 0x10 libA.a(a.o)
+  0x8 (size before relaxing)
+ .rodata.str1.1 0x1018 0x0 cc.ltrans0.ltrans.o
+  0x8 (size before relaxing)
+",
+        ),
+    );
+    let bytes = |name: &str| {
+        map.rollups
+            .by_object
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .flash
+    };
+    assert_eq!(bytes("libA.a:a.o"), 4);
+    assert_eq!(bytes("[LTO partition 0]"), 4);
+    assert!(map.lto_note().unwrap().contains("of 4 B"));
+}
+
+#[test]
+fn initialized_data_counts_in_both_rollup_columns() {
+    let map = build_fine_grained_map(
+        String::new(),
+        None,
+        vec![],
+        vec![],
+        parse_linker_map(
+            "Linker script and memory map
+.data 0x2000 0x20
+ .data.value 0x2000 0x20 data.o
+",
+        ),
+    );
+    assert_eq!((map.total_flash, map.total_ram), (0, 32));
+    let row = &map.rollups.by_object[0];
+    assert_eq!((row.flash, row.ram), (32, 32));
+}
+
+#[test]
 fn overlay_coverage_only_suppresses_the_bound_sections_pool() {
     let mut ranges = parse_linker_map(MERGED_STRING_MAP);
     ranges.truncate(1);

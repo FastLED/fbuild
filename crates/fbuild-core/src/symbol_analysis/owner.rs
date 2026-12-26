@@ -36,21 +36,34 @@ pub fn extract_owner_from_section(input_section: &str) -> Option<String> {
     let rest = PREFIXES
         .iter()
         .find_map(|prefix| input_section.strip_prefix(prefix))?;
-    let owner = trim_pool_suffix(strip_placement(rest));
+    let owner = strip_placement(rest);
+    if pool_section(input_section).is_none() {
+        return (!owner.is_empty()).then(|| owner.to_string());
+    }
+    let owner = trim_pool_suffix(owner);
     (!owner.is_empty() && pool_kind(owner).is_none()).then(|| owner.to_string())
 }
 
 /// Name for the string or constant pool an object has without a symbol, such
 /// as `.rodata.str1.4` (FastLED/fbuild#2684). `None` for any other section.
 pub fn pool_name(input_section: &str, object: &str) -> Option<String> {
-    let last = [".rodata.", ".data.rel.ro.", ".data."]
-        .iter()
-        .find_map(|prefix| input_section.strip_prefix(prefix))?;
+    let last = pool_section(input_section)?;
     pool_kind(last).map(|kind| format!("[{kind}] {object}"))
+}
+
+fn pool_section(input_section: &str) -> Option<&str> {
+    [".rodata.", ".data.rel.ro.", ".data."]
+        .iter()
+        .find_map(|prefix| input_section.strip_prefix(prefix))
 }
 
 /// The `str<size>.<align>` or `cst<size>` a mergeable section's name ends in.
 pub(super) fn pool_suffix(input_section: &str) -> Option<&str> {
+    pool_section(input_section)?;
+    suffix_of(input_section)
+}
+
+fn suffix_of(input_section: &str) -> Option<&str> {
     [".str", ".cst"]
         .iter()
         .filter_map(|mark| input_section.rfind(mark))
@@ -91,7 +104,7 @@ pub(super) fn pool_kind(suffix: &str) -> Option<&'static str> {
 /// Trim a single `.str<N>.<M>` or `.cst<N>` suffix if present. Only the last
 /// one: the owner itself may contain dots.
 fn trim_pool_suffix(owner: &str) -> &str {
-    pool_suffix(owner).map_or(owner, |suffix| &owner[..owner.len() - suffix.len() - 1])
+    suffix_of(owner).map_or(owner, |suffix| &owner[..owner.len() - suffix.len() - 1])
 }
 
 #[cfg(test)]

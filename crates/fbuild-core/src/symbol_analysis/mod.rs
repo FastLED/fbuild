@@ -618,7 +618,7 @@ pub fn build_fine_grained_map_with_synth(
             .and_then(|name| index.get(name))
             .and_then(|ranges| ranges.range(..=addr).next_back())
             .map(|(_, &range)| range)
-            .filter(|range| addr - range.addr < range.size);
+            .filter(|range| addr - range.addr < range.size && range.merged.is_empty());
         let referenced_by = cref.get(&mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
             mangled,
@@ -705,7 +705,7 @@ fn report_order(a: &FineGrainedSymbol, b: &FineGrainedSymbol) -> std::cmp::Order
 /// 1. lives in a firmware-image section,
 /// 2. has an extractable owner from its input section name, or is a string or
 ///    constant pool of its object, and
-/// 3. is not covered by any nm-listed symbol's address range.
+/// 3. is a merged pool or does not overlap any nm-listed symbol.
 ///
 /// Sizes are accumulated per `(range_idx, owner)` — when several
 /// input sections share an owner (e.g. `.rodata.foo` and
@@ -721,9 +721,12 @@ pub fn collect_map_derived_owners(
         if !table.contains_range(r) {
             continue;
         }
-        if nm_covered
-            .get(&r.output_section)
-            .is_some_and(|covered| nm_range_covers(covered, r.addr, r.size))
+        // A nested nm label names bytes but cannot identify their contributors.
+        // Keep the merged extent as the canonical row; totals union aliases.
+        if r.merged.is_empty()
+            && nm_covered
+                .get(&r.output_section)
+                .is_some_and(|covered| nm_range_covers(covered, r.addr, r.size))
         {
             continue;
         }

@@ -48,9 +48,9 @@ impl OutputSection {
     /// unless it is the first row of a section that starts at 0 and is large
     /// enough to hold it (FastLED/fbuild#2620): on targets whose flash starts
     /// at 0, the first row of the image is real, and later ones cannot be
-    /// (FastLED/fbuild#2653).
+    /// (FastLED/fbuild#2653). A zero-size pool row can still carry a weight.
     fn push(&mut self, input_section: &str, addr: u64, size: u64, source: &str) -> bool {
-        let fits_at_zero = self.addr == 0 && !self.has_rows && size <= self.size;
+        let fits_at_zero = self.addr == 0 && (size == 0 || (!self.has_rows && size <= self.size));
         if source.is_empty() || (addr == 0 && !fits_at_zero) {
             return false;
         }

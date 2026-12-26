@@ -56,8 +56,10 @@ tables. In `report.json`:
 ## Bytes by archive
 
 The last table, and `rollups.by_archive` and `rollups.by_object` in
-`report.json`, count every address once, so the parts add up to the total. Two
-names of one function are not counted twice.
+`report.json`, count each address once per column across symbols marked
+`in_image` (flash) or `in_ram` (RAM). Two names of one function count once.
+Initialized data counts in both columns, unlike `total_flash` and `total_ram`.
+Unlike `image_flash` and `static_ram`, these sums omit bytes not covered by symbols.
 
 | Row | Meaning |
 |---|---|
