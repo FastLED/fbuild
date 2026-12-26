@@ -287,8 +287,13 @@ mod tests {
     async fn with_home(test: &str, body: impl std::future::Future<Output = ()>) {
         const CHILD_HOME: &str = "FBUILD_TEST_LINK_HOME";
         if let Some(home) = std::env::var_os(CHILD_HOME) {
-            let home = fbuild_core::path::NormalizedPath::new(home);
-            assert!(fbuild_paths::get_tools_dir().starts_with(home.as_path()));
+            use fbuild_core::path::normalize_for_key;
+            let home = normalize_for_key(std::path::Path::new(&home));
+            assert!(
+                fbuild_paths::get_tools_dir()
+                    .ancestors()
+                    .any(|dir| normalize_for_key(dir) == home)
+            );
             std::env::remove_var("FBUILD_LINK_URL");
             std::env::remove_var("FBUILD_LINK_TOKEN");
             body.await;
