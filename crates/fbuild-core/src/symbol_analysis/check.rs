@@ -3,7 +3,69 @@
 //! `fbuild symbols --check` runs them on real firmware, so a wrong number is
 //! a failure instead of something a reader has to notice.
 
-use super::FineGrainedSymbolMap;
+use std::collections::BTreeMap;
+
+use super::{FineGrainedSymbolMap, ImageSection, InputSectionRange};
+use crate::MemoryRegion;
+
+/// Preserve the map evidence while the checked linker input is available.
+/// Unlike the roll-up, require containment in a specific ELF extent, not
+/// just a matching name. Never reread a path from a serialized report.
+pub(super) fn section_evidence(
+    mut sections: Vec<ImageSection>,
+    ranges: &[InputSectionRange],
+) -> Vec<ImageSection> {
+    for section in &mut sections {
+        section.contributions = Some(BTreeMap::new());
+    }
+    for range in ranges {
+        if let Some(section) = sections.iter_mut().find(|s| {
+            s.name == range.output_section
+                && range
+                    .addr
+                    .checked_sub(s.addr)
+                    .and_then(|offset| offset.checked_add(range.size))
+                    .is_some_and(|end| end <= s.size)
+        }) {
+            let key = (range.archive.clone(), range.object.clone());
+            *section
+                .contributions
+                .get_or_insert_default()
+                .entry(key)
+                .or_default() += range.size;
+        }
+    }
+    sections
+}
+
+fn check_contributions(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {
+    let mut expected = BTreeMap::new();
+    for section in &map.output_sections {
+        let Some(inputs) = &section.contributions else {
+            // JSON carries no raw linker evidence.
+            return;
+        };
+        for ((archive, object), bytes) in inputs {
+            *expected
+                .entry((&section.name, archive, object))
+                .or_insert(0u64) += bytes;
+        }
+    }
+    for row in &map.sections {
+        let key = (&row.output_section, &row.archive, &row.object);
+        if expected.remove(&key) != Some(row.bytes) {
+            broken.push(format!(
+                "section contributions for {key:?} disagree with the map ({} B reported)",
+                row.bytes
+            ));
+        }
+    }
+    for (key, bytes) in expected {
+        broken.push(format!(
+            "missing section contributions for {key:?}: {bytes} B"
+        ));
+    }
+}
 
 /// Every rule `map` breaks, one line each; empty for a sound report.
 pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
@@ -40,6 +102,25 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
             ));
         }
     }
+    check_placements(map, &mut broken);
+    check_contributions(map, &mut broken);
+    let attributed_ram: u64 = map
+        .output_sections
+        .iter()
+        .filter(|s| s.in_ram)
+        .map(|s| s.attributed)
+        .sum();
+    if map.total_ram > attributed_ram {
+        broken.push(format!(
+            "total_ram {} B exceeds attributed RAM {attributed_ram} B",
+            map.total_ram
+        ));
+    }
+    check_totals(map, &mut broken);
+    broken
+}
+
+fn check_placements(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {
     for row in &map.symbols {
         let what = format!("{} at 0x{:x}", row.mangled, row.address);
         let mut named = map
@@ -72,7 +153,21 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
                 section.name
             ));
         }
+        let valid = match row.region {
+            MemoryRegion::Flash => section.in_image && !section.in_nvm,
+            MemoryRegion::Ram => section.in_ram && !section.in_nvm,
+            MemoryRegion::Nvm => section.in_nvm && !section.in_image && !section.in_ram,
+        };
+        if !valid {
+            broken.push(format!(
+                "{what} has invalid region {:?} for {}",
+                row.region, section.name
+            ));
+        }
     }
+}
+
+fn check_totals(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {
     let (flash, ram) = super::totals::region_totals(&map.symbols);
     for (name, actual, expected) in [
         ("total_flash", map.total_flash, flash),
@@ -99,5 +194,4 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
     if !map.sections.is_sorted_by(|a, b| a.bytes >= b.bytes) {
         broken.push("sections are not ordered by size".to_string());
     }
-    broken
 }

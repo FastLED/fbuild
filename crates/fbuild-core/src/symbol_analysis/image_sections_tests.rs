@@ -64,6 +64,61 @@ fn map_only_reports_do_not_invent_physical_totals() {
 }
 
 #[test]
+fn equal_load_and_run_addresses_do_not_hide_writable_data() {
+    let table = SectionTable::new(
+        vec![
+            section(".init_array", 0x29ac, 0x29ac, 4, W),
+            section(".ota", 0x1000_0100, 0x1000_0100, 16, W),
+            section(".partition", 0x1000_28f4, 0x1000_28f4, 8, W),
+            section(".data", 0x2000_0000, 0x2000_0000, 256, W),
+            section(".text.headers", 0x6000_0000, 0x6000_0000, 64, W),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 256);
+    assert_eq!(table.image_bytes(), 348);
+    assert_eq!(
+        table.place_symbol(0x6000_0000, 'D').unwrap().region,
+        MemoryRegion::Flash
+    );
+}
+
+#[test]
+fn elf_section_identity_beats_overlay_size_and_address() {
+    use crate::symbol_analysis::{PlacementInput, build_fine_grained_map_with_synth, check_report};
+    let mut table = SectionTable::new(
+        vec![
+            section(".small", 64, 0, 64, X),
+            section(".large", 64, 256, 256, X),
+        ],
+        false,
+    );
+    let rows = vec![(64, 128, 'T', "wide".into()), (64, 8, 'T', "short".into())];
+    for row in &rows {
+        table.bind_symbol(row, 1);
+    }
+    let report = build_fine_grained_map_with_synth(
+        "fw".into(),
+        None,
+        rows,
+        vec!["wide".into(), "short".into()],
+        PlacementInput {
+            ranges: vec![],
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    assert!(
+        report
+            .symbols
+            .iter()
+            .all(|row| row.output_section.as_deref() == Some(".large"))
+    );
+    assert_eq!(check_report(&report), Vec::<String>::new());
+}
+
+#[test]
 fn flash_config_does_not_turn_xip_code_into_ram() {
     let table = SectionTable::new(
         vec![

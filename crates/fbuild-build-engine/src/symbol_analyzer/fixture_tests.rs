@@ -55,7 +55,9 @@ const BOARDS: [Expected; 3] = [
         board: "teensy41",
         image_flash: 46_080,
         static_ram: 49_772,
-        total_ram: 21_708,
+        // Exclude the writable-flagged XIP boot header: FlexSPI_NOR_Config
+        // (512), ImageVectorTable (32) and BootData (12).
+        total_ram: 21_152,
     },
     Expected {
         board: "ch32v003",
@@ -184,7 +186,28 @@ async fn thread_local_symbols_are_placed_in_their_sections() {
 #[tokio::test]
 async fn the_checker_names_what_is_wrong() {
     type Damage = fn(&mut FineGrainedSymbolMap);
-    let cases: [(Damage, &str); 10] = [
+    let cases: [(Damage, &str); 14] = [
+        (|m| m.sections.clear(), "section contributions"),
+        (|m| m.sections[0].bytes *= 2, "section contributions"),
+        (
+            |m| {
+                let row = m
+                    .symbols
+                    .iter_mut()
+                    .find(|s| s.in_image && !s.in_ram)
+                    .unwrap();
+                row.region = fbuild_core::MemoryRegion::Ram;
+                m.recompute_totals();
+            },
+            "invalid region",
+        ),
+        (
+            |m| {
+                m.symbols[0].region = fbuild_core::MemoryRegion::Nvm;
+                m.recompute_totals();
+            },
+            "invalid region",
+        ),
         (|m| m.total_ram = u64::MAX, "total_ram is"),
         (|m| m.total_flash -= 1, "total_flash is"),
         (

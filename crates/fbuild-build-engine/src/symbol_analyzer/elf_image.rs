@@ -98,6 +98,7 @@ impl ElfImage {
         }
 
         let mut sections = Vec::new();
+        let mut ordinals = BTreeMap::new();
         let mut thread_local_base = None;
         for section in elf.sections() {
             let SectionFlags::Elf { sh_flags } = section.flags() else {
@@ -122,6 +123,7 @@ impl ElfImage {
                     })
                 })
                 .map_or(addr, |s| s.phys.wrapping_add(addr.wrapping_sub(s.virt)));
+            ordinals.insert(section.index().0, sections.len());
             sections.push(ElfSection {
                 name: String::from_utf8_lossy(section.name_bytes()?).into_owned(),
                 addr,
@@ -134,10 +136,17 @@ impl ElfImage {
         }
         let avr = elf.architecture() == object::Architecture::Avr;
         let mut tls = TlsAddresses::new();
+        let mut sections = SectionTable::new(sections, avr);
         Ok(Self {
-            symbols: symbol_rows(elf, thread_local_base.unwrap_or(0), &mut tls),
+            symbols: symbol_rows(
+                elf,
+                thread_local_base.unwrap_or(0),
+                &mut tls,
+                &ordinals,
+                &mut sections,
+            ),
             tls,
-            sections: SectionTable::new(sections, avr),
+            sections,
             loaded,
         })
     }
@@ -147,6 +156,8 @@ fn symbol_rows<Elf: FileHeader<Endian = Endianness>>(
     elf: &ElfFile<'_, Elf>,
     thread_local_base: u64,
     tls: &mut TlsAddresses,
+    ordinals: &BTreeMap<usize, usize>,
+    sections: &mut SectionTable,
 ) -> Vec<SymbolRow> {
     let arm = elf.architecture() == object::Architecture::Arm;
     elf.symbols()
@@ -170,7 +181,9 @@ fn symbol_rows<Elf: FileHeader<Endian = Endianness>>(
                 }
                 _ => symbol.address(),
             };
-            Some((address, symbol.size(), letter, name))
+            let row = (address, symbol.size(), letter, name);
+            sections.bind_symbol(&row, *ordinals.get(&section.index().0)?);
+            Some(row)
         })
         .collect()
 }

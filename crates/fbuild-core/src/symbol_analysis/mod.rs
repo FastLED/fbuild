@@ -757,17 +757,17 @@ pub fn build_fine_grained_map_with_synth(
     // Track addresses that nm covers so map-derived rows don't double-
     // count text bytes that nm already enumerated. Map ranges that
     // overlap an nm-covered range are skipped from synthesis.
-    let mut nm_covered: BTreeMap<u64, u64> = BTreeMap::new(); // addr -> size
-    for (addr, size, _, _) in nm_rows.iter() {
-        nm_covered.insert(*addr, *size);
-    }
+    let nm_covered = nm_coverage(&nm_rows);
 
     // TLS and ordinary storage can share the same address. A map object
     // may explain a symbol only within the ELF-selected output section.
     let index = index_ranges_by_section(&ranges);
     let mut symbols = Vec::with_capacity(nm_rows.len());
-    for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
-        let Some(place) = table.place_symbol(addr, sym_type) else {
+    let placements = table.place_rows(&nm_rows);
+    for (((addr, size, sym_type, mangled), demangled), place) in
+        nm_rows.into_iter().zip(demangled).zip(placements)
+    {
+        let Some(place) = place else {
             continue;
         };
         let attribution = place
@@ -842,7 +842,7 @@ pub fn build_fine_grained_map_with_synth(
         total_ram: 0,
         image_flash: Some(table.image_bytes()),
         static_ram: Some(table.ram_bytes()),
-        output_sections: table.to_report(),
+        output_sections: check::section_evidence(table.to_report(), &ranges),
         symbols,
         sections,
     };
@@ -881,6 +881,30 @@ pub fn collect_map_derived_owners(
     out
 }
 
+/// Disjoint start -> length intervals for map owner lookup. Nested symbols
+/// and shorter aliases must never shorten the covered prefix.
+pub fn nm_coverage(rows: &[(u64, u64, char, String)]) -> BTreeMap<u64, u64> {
+    let mut spans: Vec<_> = rows
+        .iter()
+        .filter(|r| r.1 != 0)
+        .map(|r| (r.0, r.0.saturating_add(r.1)))
+        .collect();
+    spans.sort_unstable();
+    let mut covered = BTreeMap::<u64, u64>::new();
+    for (start, end) in spans {
+        if let Some(mut last) = covered.last_entry() {
+            let base = *last.key();
+            if start - base <= *last.get() {
+                let length = (*last.get()).max(end - base);
+                last.insert(length);
+                continue;
+            }
+        }
+        covered.insert(start, end - start);
+    }
+    covered
+}
+
 /// Return true when any nm-listed symbol's address range overlaps
 /// `[addr, addr + size)`.
 fn nm_range_covers(nm_covered: &BTreeMap<u64, u64>, addr: u64, size: u64) -> bool {
@@ -888,22 +912,10 @@ fn nm_range_covers(nm_covered: &BTreeMap<u64, u64>, addr: u64, size: u64) -> boo
         return false;
     }
     let end = addr.saturating_add(size);
-    // Check the largest nm symbol whose start ≤ end-1, then walk back
-    // far enough to catch any whose start+size overlaps.
-    let mut cur = nm_covered.range(..end).next_back();
-    while let Some((&start, &nsize)) = cur {
-        let nend = start.saturating_add(nsize);
-        if nend <= addr {
-            // This symbol ends before our range; earlier symbols only
-            // end even sooner. Done.
-            return false;
-        }
-        if start < end && nend > addr {
-            return true;
-        }
-        cur = nm_covered.range(..start).next_back();
-    }
-    false
+    nm_covered
+        .range(..end)
+        .next_back()
+        .is_some_and(|(&start, &length)| start.saturating_add(length) > addr)
 }
 
 #[cfg(test)]
