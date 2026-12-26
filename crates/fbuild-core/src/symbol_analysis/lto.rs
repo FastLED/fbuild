@@ -29,8 +29,11 @@ impl FineGrainedSymbolMap {
             if symbol.object.as_deref().is_some_and(is_lto) {
                 lost += bytes;
             }
-            let shares = symbol.shares.iter().filter(|s| is_lto(&s.object));
-            lost += shares.map(|s| s.bytes).sum::<u64>().min(bytes);
+            for (share, amount) in super::merged_pools::apportioned(bytes, &symbol.shares) {
+                if is_lto(&share.object) {
+                    lost += amount;
+                }
+            }
         }
         (lost > 0).then(|| {
             // Rounded, but never 0% for a part that exists.

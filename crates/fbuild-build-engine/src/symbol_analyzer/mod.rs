@@ -162,17 +162,18 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     let elf = elf_image::ElfImage::read(cfg.elf_path)?;
     let elf_s = cfg.elf_path.to_string_lossy().to_string();
     let nm_rows = match cfg.nm_path {
-        Some(nm) => rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?,
+        Some(nm) => {
+            let mut rows = rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?;
+            elf.normalize_tls(&mut rows);
+            rows
+        }
         None => elf.symbols,
     };
     let (ranges, cref_map) = read_map_attribution(checked_map.as_ref());
 
     // Owners of map-derived rows (anonymous rodata, string pools) are
     // demangled together with the symbols.
-    let mut nm_covered: BTreeMap<u64, u64> = BTreeMap::new();
-    for (addr, size, _, _) in nm_rows.iter() {
-        nm_covered.insert(*addr, *size);
-    }
+    let nm_covered = fbuild_core::symbol_analysis::nm_coverage(&nm_rows, &elf.sections);
     let synth_owners = collect_map_derived_owners(&ranges, &nm_covered, &elf.sections);
     let names = nm_rows.iter().map(|row| &row.3);
     let names = names.chain(synth_owners.iter().map(|(_, owner, _)| owner));
@@ -205,12 +206,6 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         );
     }
     map.retain_loaded_symbols(&elf.loaded);
-    // Largest first; the other keys only make two runs give the same report
-    // (FastLED/fbuild#2674).
-    map.symbols.sort_by(|a, b| {
-        let key = |s: &FineGrainedSymbol| (s.address, s.mangled.clone(), s.source.clone());
-        b.size.cmp(&a.size).then_with(|| key(a).cmp(&key(b)))
-    });
 
     use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus};
     map.attribution = match &checked_map {
@@ -373,13 +368,9 @@ fn ram_summary(map: &FineGrainedSymbolMap) -> String {
 fn nvm_summary(map: &FineGrainedSymbolMap) -> Option<String> {
     let mut sections: Vec<&str> = Vec::new();
     let mut bytes = 0;
-    for row in map
-        .symbols
-        .iter()
-        .filter(|s| s.region == fbuild_core::MemoryRegion::Nvm)
-    {
-        bytes += row.size;
-        let name = row.output_section.as_deref().unwrap_or("-");
+    for section in map.output_sections.iter().filter(|s| s.in_nvm) {
+        bytes += section.size;
+        let name = section.name.as_str();
         if !sections.contains(&name) {
             sections.push(name);
         }

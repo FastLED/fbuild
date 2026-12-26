@@ -52,8 +52,10 @@ impl FineGrainedSymbolMap {
             hits.retain(|s| s.source == "nm");
         }
         hits.sort_by_key(|s| (s.address, std::cmp::Reverse(s.size)));
-        // Constructor pairs and aliases: several names, the same bytes.
-        hits.dedup_by_key(|s| s.address);
+        // Constructor pairs and aliases share bytes, but .tbss can overlap
+        // ordinary storage at the same address in a different section.
+        let mut seen = std::collections::BTreeSet::new();
+        hits.retain(|s| seen.insert((s.address, s.output_section.as_deref())));
         match hits[..] {
             [] => SymbolLookup::Miss,
             [hit] => SymbolLookup::Hit(hit),

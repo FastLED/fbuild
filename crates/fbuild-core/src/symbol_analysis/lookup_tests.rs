@@ -153,6 +153,19 @@ fn two_names_for_the_same_bytes_are_one_symbol() {
 }
 
 #[test]
+fn overlapping_sections_do_not_make_two_symbols_aliases() {
+    let mut tls = sample_symbol(0x1000, 8, MemoryRegion::Ram, "state");
+    tls.output_section = Some(".tbss".into());
+    let mut ordinary = tls.clone();
+    ordinary.output_section = Some(".bss".into());
+    let map = report(vec![tls, ordinary]);
+    assert!(matches!(
+        map.find_symbol(&SymbolQuery::Exact("state")),
+        SymbolLookup::Ambiguous(hits) if hits.len() == 2
+    ));
+}
+
+#[test]
 fn a_local_symbol_does_not_inherit_the_references_of_a_global_one() {
     let user = SymbolReference {
         archive: None,

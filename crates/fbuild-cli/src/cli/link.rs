@@ -254,7 +254,7 @@ pub async fn run(action: Option<Action>, host: Option<String>) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::super::args::{Cli, Commands};
     use super::Action;
     use clap::Parser;
@@ -282,26 +282,45 @@ pub(crate) mod tests {
         }
     }
 
-    /// Tests that swap HOME serialize on this lock: HOME is process-global and
-    /// the tool paths resolve through it.
-    pub(crate) static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    /// A private HOME per test so the session and selection files never touch
-    /// the developer's real `~/.fbuild`.
-    fn isolated_home(name: &str) -> fbuild_core::path::NormalizedPath {
-        let home = fbuild_core::path::NormalizedPath::new(std::env::temp_dir()).join(name);
-        std::fs::create_dir_all(home.as_path()).unwrap();
-        home
-    }
-
-    fn with_home(home: &fbuild_core::path::NormalizedPath, body: impl FnOnce()) {
-        let previous = std::env::var("HOME");
-        std::env::set_var("HOME", home.as_path());
-        body();
-        match previous {
-            Ok(value) => std::env::set_var("HOME", value),
-            Err(_) => std::env::remove_var("HOME"),
+    /// Run only this test in a child with a private home. A mutex around HOME
+    /// writers cannot protect unrelated cache and rendezvous path readers.
+    async fn with_home(test: &str, body: impl std::future::Future<Output = ()>) {
+        const CHILD_HOME: &str = "FBUILD_TEST_LINK_HOME";
+        if let Some(home) = std::env::var_os(CHILD_HOME) {
+            use fbuild_core::path::normalize_for_key;
+            let home = normalize_for_key(std::path::Path::new(&home));
+            assert!(
+                fbuild_paths::get_tools_dir()
+                    .ancestors()
+                    .any(|dir| normalize_for_key(dir) == home)
+            );
+            std::env::remove_var("FBUILD_LINK_URL");
+            std::env::remove_var("FBUILD_LINK_TOKEN");
+            body.await;
+            return;
         }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let executable = fbuild_core::platform::executable::current_image().unwrap();
+        let name = format!("cli::link::tests::{test}");
+        let args = [executable.to_str().unwrap(), "--exact", &name];
+        let env = [(CHILD_HOME, home), ("HOME", home), ("USERPROFILE", home)];
+        let output = fbuild_core::subprocess::run_command(
+            &args,
+            None,
+            Some(&env),
+            Some(std::time::Duration::from_secs(60)),
+        )
+        .await
+        .unwrap();
+        // libtest also exits successfully when a stale filter selects no tests.
+        assert!(
+            output.success() && output.stdout.contains("1 passed"),
+            "{name}: {}\n{}",
+            output.stdout,
+            output.stderr
+        );
     }
 
     /// A bare host defaults to HTTPS; only a loopback test server may use HTTP,
@@ -382,26 +401,28 @@ pub(crate) mod tests {
     /// successful `fbuild link <host>`, then the built-in default.
     #[tokio::test]
     async fn origin_precedence_is_argument_env_selection_default() {
-        let _guard = HOME_LOCK.lock().await;
-        let home = isolated_home("fbuild-link-precedence");
-        with_home(&home, || {
-            std::fs::create_dir_all(fbuild_paths::get_tools_dir()).unwrap();
-            std::fs::write(super::selection_path().as_path(), "https://saved.example\n").unwrap();
-            assert_eq!(
-                super::resolve_origin(None).unwrap(),
-                "https://saved.example"
-            );
-            std::env::set_var("FBUILD_LINK_URL", "https://env.example");
-            assert_eq!(super::resolve_origin(None).unwrap(), "https://env.example");
-            assert_eq!(
-                super::resolve_origin(Some("explicit.example")).unwrap(),
-                "https://explicit.example"
-            );
-            std::env::remove_var("FBUILD_LINK_URL");
-            std::env::remove_var("FBUILD_LINK_TOKEN");
-            std::fs::remove_file(super::selection_path().as_path()).unwrap();
-            assert_eq!(super::resolve_origin(None).unwrap(), "https://fastled.dev");
-        });
+        with_home(
+            "origin_precedence_is_argument_env_selection_default",
+            async {
+                std::fs::create_dir_all(fbuild_paths::get_tools_dir()).unwrap();
+                std::fs::write(super::selection_path().as_path(), "https://saved.example\n")
+                    .unwrap();
+                assert_eq!(
+                    super::resolve_origin(None).unwrap(),
+                    "https://saved.example"
+                );
+                std::env::set_var("FBUILD_LINK_URL", "https://env.example");
+                assert_eq!(super::resolve_origin(None).unwrap(), "https://env.example");
+                assert_eq!(
+                    super::resolve_origin(Some("explicit.example")).unwrap(),
+                    "https://explicit.example"
+                );
+                std::env::remove_var("FBUILD_LINK_URL");
+                std::fs::remove_file(super::selection_path().as_path()).unwrap();
+                assert_eq!(super::resolve_origin(None).unwrap(), "https://fastled.dev");
+            },
+        )
+        .await;
     }
 
     /// One HTTP response with a JSON body.
@@ -486,8 +507,14 @@ pub(crate) mod tests {
     /// authorization, and never sends the session to another origin.
     #[tokio::test]
     async fn link_host_signs_in_against_a_local_test_server() {
-        let home = isolated_home("fbuild-link-login");
-        let _guard = HOME_LOCK.lock().await;
+        with_home(
+            "link_host_signs_in_against_a_local_test_server",
+            check_sign_in(),
+        )
+        .await;
+    }
+
+    async fn check_sign_in() {
         let server = spawn_link_server();
         // A bare host means HTTPS, so a plain-HTTP test server names its scheme.
         let host = format!("http://{}:{}", std::net::Ipv4Addr::LOCALHOST, server.port());
@@ -497,9 +524,6 @@ pub(crate) mod tests {
             std::net::Ipv4Addr::LOCALHOST,
             rejecting.port()
         );
-        let previous = std::env::var("HOME");
-        std::env::set_var("HOME", home.as_path());
-        std::env::remove_var("FBUILD_LINK_URL");
         super::login(Some(&host)).await.unwrap();
         assert_eq!(super::saved_origin(), Some(host.clone()));
         let session = super::current().await.unwrap();
@@ -514,9 +538,5 @@ pub(crate) mod tests {
         assert!(super::current().await.is_err());
         std::env::remove_var("FBUILD_LINK_URL");
         assert_eq!(super::current().await.unwrap().origin, host);
-        match previous {
-            Ok(value) => std::env::set_var("HOME", value),
-            Err(_) => std::env::remove_var("HOME"),
-        }
     }
 }

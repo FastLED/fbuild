@@ -345,8 +345,15 @@ mod tests {
             403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
             403763fd:\t0008e0        \tcallx8\ta8\n";
         assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
-        assert_eq!(map.symbols[1].called_by, vec!["call_start_cpu0"]);
-        assert_eq!(map.reference_analysis.edges[0].target.source, "nm");
+        let target = map
+            .symbols
+            .iter()
+            .find(|s| s.address == 0x4200cee4 && s.mangled == "system_early_init")
+            .unwrap();
+        assert_eq!(target.called_by, vec!["call_start_cpu0"]);
+        let edge = &map.reference_analysis.edges[0];
+        assert_eq!(edge.target.address, target.address);
+        assert_eq!(edge.target.source, "nm");
     }
     #[test]
     fn a_null_value_is_no_reference_to_the_symbol_at_address_zero() {
@@ -410,6 +417,53 @@ mod tests {
                 .iter()
                 .all(|e| (e.source.address == 0x100 && e.target.address == 0x300)
                     || (e.source.address == 0x200 && e.target.address == 0x400))
+        );
+    }
+
+    #[test]
+    fn merged_string_pool_gets_no_fragment_owner_edge() {
+        // `ld` keeps the first contributor's function name on the row of a
+        // string pool that folded every other object's strings into it
+        // (FastLED/fbuild#2651). That function owns none of those bytes, so
+        // the pool must not become one of its fragments.
+        let ranges = parse_linker_map(
+            "\
+Linker script and memory map
+
+.flash.text     0x3c000100       0x10
+ .text.fa
+                0x3c000100       0x10 a.o
+.flash.rodata   0x3c030000       0x40
+ .rodata.fa.str1.1
+                0x3c030000       0x40 a.o
+                                         0x10 (size before relaxing)
+ .rodata.fb.str1.1
+                0x3c030010        0x0 b.o
+                                         0x30 (size before relaxing)
+",
+        );
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![(0x3c000100, 0x10, 'T', "fa".into())],
+            vec!["fa".into()],
+            ranges,
+        );
+        finalize(&mut map);
+        assert!(
+            map.symbols
+                .iter()
+                .any(|s| s.mangled.starts_with("[merged strings] ")),
+            "the pool must be reported as a pool: {:?}",
+            map.symbols
+        );
+        assert!(
+            map.reference_analysis
+                .edges
+                .iter()
+                .all(|e| e.kind != ReferenceKind::FragmentOwner),
+            "no function may own the merged pool: {:?}",
+            map.reference_analysis.edges
         );
     }
 }

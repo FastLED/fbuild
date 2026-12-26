@@ -56,8 +56,10 @@ tables. In `report.json`:
 ## Bytes by archive
 
 The last table, and `rollups.by_archive` and `rollups.by_object` in
-`report.json`, count every address once, so the parts add up to the total. Two
-names of one function are not counted twice.
+`report.json`, count each address once per column across symbols marked
+`in_image` (flash) or `in_ram` (RAM). Two names of one function count once.
+Initialized data counts in both columns, unlike `total_flash` and `total_ram`.
+Unlike `image_flash` and `static_ram`, these sums omit bytes not covered by symbols.
 
 | Row | Meaning |
 |---|---|
@@ -269,7 +271,11 @@ map-derived literal/string pools cannot be confused. Edge kinds are:
 - `static_data`: an absolute function pointer in an allocated Itanium vtable;
   `offset` is the pointer slot's byte offset from the owning vtable.
 - `fragment_owner`: ownership recorded by the compiler's map input-section
-  name. This is attribution evidence, not proof of a runtime access.
+  name. This is attribution evidence, not proof of a runtime access. A
+  linker-merged string pool is reported as `[merged strings] <output section>`
+  and apportioned across the objects that contributed to it, so the function
+  whose section name the linker kept does not own the pool
+  ([#2651](https://github.com/FastLED/fbuild/issues/2651)).
 
 Allocated `V`/`v` weak objects are included and classified using their ELF
 sections. AVR's two-byte word-addressed function pointers and ARM's Thumb bit

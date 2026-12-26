@@ -22,6 +22,7 @@
 mod allocated;
 pub mod callgraph;
 pub mod check;
+mod coverage;
 mod cref;
 pub mod graph;
 mod image_sections;
@@ -44,6 +45,10 @@ use serde::{Deserialize, Serialize};
 
 pub use allocated::retain_allocated_ranges;
 pub use check::check_report;
+#[cfg(test)]
+use coverage::union_spans;
+pub use coverage::{NmCoverage, nm_coverage};
+use coverage::{nm_range_covers, placed_coverage};
 pub use cref::{SymbolReference, parse_cref_table};
 pub use graph::{
     BackrefGraph, GraphConfig, GraphDepth, GraphEdge, GraphNode, NodeKind, TuIndex,
@@ -400,7 +405,7 @@ impl InputSectionIndex {
 pub fn rollup_sections(ranges: &[InputSectionRange], table: &SectionTable) -> Vec<SectionBytes> {
     let mut acc: BTreeMap<(Option<String>, String, String), u64> = BTreeMap::new();
     for r in ranges {
-        if !table.contains(&r.output_section) {
+        if !table.contains_range(r) {
             continue;
         }
         let mut add = |archive: &Option<String>, object: &str, bytes: u64| {
@@ -442,7 +447,7 @@ pub fn build_fine_grained_map(
     ranges: Vec<InputSectionRange>,
 ) -> FineGrainedSymbolMap {
     let table = SectionTable::from_names(&ranges);
-    build_fine_grained_map_with_synth(
+    let mut report = build_fine_grained_map_with_synth(
         elf_path,
         map_path,
         nm_rows,
@@ -453,7 +458,25 @@ pub fn build_fine_grained_map(
             synth_demangled: &[],
             cref: &BTreeMap::new(),
         },
-    )
+    );
+    // Linker-map ranges support attribution, not physical ELF measurements.
+    report.image_flash = None;
+    report.static_ram = None;
+    report
+}
+
+fn index_ranges_by_section<'a>(
+    ranges: &'a [InputSectionRange],
+    table: &SectionTable,
+) -> BTreeMap<&'a str, BTreeMap<u64, &'a InputSectionRange>> {
+    let mut index: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for range in ranges.iter().filter(|r| table.contains_range(r)) {
+        index
+            .entry(range.output_section.as_str())
+            .or_default()
+            .insert(range.addr, range);
+    }
+    index
 }
 
 /// What [`build_fine_grained_map_with_synth`] knows about the link.
@@ -498,19 +521,16 @@ pub fn build_fine_grained_map_with_synth(
     );
     let sections = rollup_sections(&ranges, table);
 
-    // Track addresses that nm covers so map-derived rows don't double-
-    // count text bytes that nm already enumerated. Map ranges that
-    // overlap an nm-covered range are skipped from synthesis.
-    let mut nm_covered: BTreeMap<u64, u64> = BTreeMap::new(); // addr -> size
-    for (addr, size, _, _) in nm_rows.iter() {
-        nm_covered.insert(*addr, *size);
-    }
-
-    let index = InputSectionIndex::build(ranges.clone());
+    // TLS and ordinary storage can share the same address. Use the same
+    // placement for both map suppression and object attribution.
+    let placements = table.place_rows(&nm_rows);
+    let nm_covered = placed_coverage(&nm_rows, &placements);
+    let index = index_ranges_by_section(&ranges, table);
     let mut symbols = Vec::with_capacity(nm_rows.len());
-    for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
-        let attribution = index.lookup(addr);
-        let Some(place) = table.place_symbol(addr, sym_type) else {
+    for (((addr, size, sym_type, mangled), demangled), place) in
+        nm_rows.into_iter().zip(demangled).zip(placements)
+    {
+        let Some(place) = place else {
             continue;
         };
         // The table lists global symbols only. A local one with the same name
@@ -519,6 +539,13 @@ pub fn build_fine_grained_map_with_synth(
             Some(references) if !sym_type.is_ascii_lowercase() => references.clone(),
             _ => Vec::new(),
         };
+        let attribution = place
+            .section
+            .as_deref()
+            .and_then(|name| index.get(name))
+            .and_then(|ranges| ranges.range(..=addr).next_back())
+            .map(|(_, &range)| range)
+            .filter(|range| addr - range.addr < range.size && range.merged.is_empty());
         symbols.push(FineGrainedSymbol {
             mangled,
             demangled,
@@ -531,9 +558,7 @@ pub fn build_fine_grained_map_with_synth(
             archive: attribution.and_then(|r| r.archive.clone()),
             object: attribution.map(|r| r.object.clone()),
             shares: Vec::new(),
-            output_section: attribution
-                .map(|r| r.output_section.clone())
-                .or(place.section),
+            output_section: place.section,
             source: "nm".to_string(),
             referenced_by,
             references_to: Vec::new(),
@@ -545,17 +570,11 @@ pub fn build_fine_grained_map_with_synth(
     // an extractable owner but where nm produced no symbol covering
     // those bytes (the merged rodata string pool case).
     let owners = collect_map_derived_owners(&ranges, &nm_covered, table);
-    let resolved_synth: Vec<String> = if synth_demangled.len() == owners.len() {
-        synth_demangled.to_vec()
-    } else {
-        owners
-            .iter()
-            .map(|(_, mangled, _)| mangled.clone())
-            .collect()
-    };
-    for ((range_idx, mangled, owner_size), demangled) in owners.iter().zip(resolved_synth.iter()) {
+    let names = (synth_demangled.len() == owners.len()).then_some(synth_demangled);
+    for (i, (range_idx, mangled, owner_size)) in owners.iter().enumerate() {
+        let demangled = names.map_or(mangled, |names| &names[i]);
         let r = &ranges[*range_idx];
-        let Some(place) = table.place_pool(&r.output_section) else {
+        let Some(place) = table.place_pool_at(&r.output_section, r.addr) else {
             continue;
         };
         let referenced_by = cref.get(mangled).cloned().unwrap_or_default();
@@ -579,6 +598,7 @@ pub fn build_fine_grained_map_with_synth(
             called_by: Vec::new(),
         });
     }
+    symbols.sort_by(report_order);
     let mut map = FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
         attribution: AnalysisPass::default(),
@@ -589,7 +609,7 @@ pub fn build_fine_grained_map_with_synth(
         total_ram: 0,
         image_flash: Some(table.image_bytes()),
         static_ram: Some(table.ram_bytes()),
-        output_sections: table.to_report(),
+        output_sections: check::section_evidence(table.to_report(), &ranges),
         rollups: Rollups::default(),
         symbols,
         sections,
@@ -598,12 +618,21 @@ pub fn build_fine_grained_map_with_synth(
     map
 }
 
+/// Largest first, with deterministic tie breakers for repeated reports.
+fn report_order(a: &FineGrainedSymbol, b: &FineGrainedSymbol) -> std::cmp::Ordering {
+    b.size
+        .cmp(&a.size)
+        .then_with(|| a.address.cmp(&b.address))
+        .then_with(|| a.mangled.cmp(&b.mangled))
+        .then_with(|| a.source.cmp(&b.source))
+}
+
 /// Walk map ranges and return `(range_index, mangled_owner, size)` for
 /// every range that:
 /// 1. lives in a firmware-image section,
 /// 2. has an extractable owner from its input section name, or is a string or
 ///    constant pool of its object, and
-/// 3. is not covered by any nm-listed symbol's address range.
+/// 3. is a merged pool or does not overlap any nm-listed symbol.
 ///
 /// Sizes are accumulated per `(range_idx, owner)` — when several
 /// input sections share an owner (e.g. `.rodata.foo` and
@@ -611,15 +640,21 @@ pub fn build_fine_grained_map_with_synth(
 /// is the right granularity because each landed at its own address.
 pub fn collect_map_derived_owners(
     ranges: &[InputSectionRange],
-    nm_covered: &BTreeMap<u64, u64>,
+    nm_covered: &NmCoverage,
     table: &SectionTable,
 ) -> Vec<(usize, String, u64)> {
     let mut out = Vec::new();
     for (idx, r) in ranges.iter().enumerate() {
-        if !table.contains(&r.output_section) {
+        if !table.contains_range(r) {
             continue;
         }
-        if nm_range_covers(nm_covered, r.addr, r.size) {
+        // A nested nm label names bytes but cannot identify their contributors.
+        // Keep the merged extent as the canonical row; totals union aliases.
+        if r.merged.is_empty()
+            && nm_covered
+                .get(&r.output_section)
+                .is_some_and(|covered| nm_range_covers(covered, r.addr, r.size))
+        {
             continue;
         }
         let Some(owner) = r
@@ -633,32 +668,8 @@ pub fn collect_map_derived_owners(
     }
     out
 }
-
-/// Return true when any nm-listed symbol's address range overlaps
-/// `[addr, addr + size)`.
-fn nm_range_covers(nm_covered: &BTreeMap<u64, u64>, addr: u64, size: u64) -> bool {
-    if size == 0 {
-        return false;
-    }
-    let end = addr.saturating_add(size);
-    // Check the largest nm symbol whose start ≤ end-1, then walk back
-    // far enough to catch any whose start+size overlaps.
-    let mut cur = nm_covered.range(..end).next_back();
-    while let Some((&start, &nsize)) = cur {
-        let nend = start.saturating_add(nsize);
-        if nend <= addr {
-            // This symbol ends before our range; earlier symbols only
-            // end even sooner. Done.
-            return false;
-        }
-        if start < end && nend > addr {
-            return true;
-        }
-        cur = nm_covered.range(..start).next_back();
-    }
-    false
-}
-
+#[cfg(test)]
+mod merged_pool_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

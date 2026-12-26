@@ -42,7 +42,9 @@ use crate::log_layer::BroadcastLogLayer;
 use axum::Router;
 use axum::routing::{get, post};
 use clap::Parser;
-use fbuild_build::compile_backend::CompileBackend;
+use fbuild_build::compile_backend::{CompileBackend, WRITER_HANDOVER_BUDGET};
+use fbuild_build::zccache_embedded::EmbeddedServiceError;
+use fbuild_paths::daemon_ownership::RootOwnershipGuard;
 use self_eviction::try_self_evict;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -89,13 +91,23 @@ pub fn run() -> i32 {
         .enable_all()
         .build()
         .expect("failed to build tokio runtime");
-    let code = runtime.block_on(run_async(heap_profile_rate));
+    // FastLED/fbuild#2640: cache-root ownership outlives the async body.
+    // `run_async` installs its guard here rather than owning it, so the root
+    // stays owned until the process itself is gone — past the `finish_runtime`
+    // teardown below, which is exactly how long zccache's own cache-root writer
+    // lock is still held by the exit flush. Releasing the root any earlier
+    // opened a window where a replacement daemon acquired the root, then found
+    // a live writer and died with "cache root already has a live writer".
+    let mut root_ownership: Option<RootOwnershipGuard> = None;
+    let code = runtime.block_on(run_async(heap_profile_rate, &mut root_ownership));
     // FastLED/fbuild#1990: bound the runtime teardown. `Runtime::drop` waits for
     // every `spawn_blocking` task, including a zccache exit flush that
     // `persist_and_clean_up` already gave up on — so the abandoned write kept
     // the process (and its cache-root writer lock) alive after `daemon exiting`,
     // and every replacement daemon refused to start. See `finish_runtime`.
-    finish_runtime(runtime, code)
+    let code = finish_runtime(runtime, code);
+    drop(root_ownership);
+    code
 }
 
 /// Tear the runtime down without waiting on abandoned blocking tasks, and pass
@@ -129,7 +141,10 @@ pub const RUNTIME_TEARDOWN_BUDGET: std::time::Duration = std::time::Duration::fr
     clippy::cognitive_complexity,
     reason = "baseline, zackees/ci.yml#229"
 )]
-async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
+async fn run_async(
+    heap_profile_rate: Option<usize>,
+    root_ownership: &mut Option<RootOwnershipGuard>,
+) -> i32 {
     let args = Args::parse();
 
     if args.dev {
@@ -296,12 +311,15 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
     // deleting it. Poll briefly rather than blocking forever: a wedged
     // holder must produce a clear fatal error, not a silent hang.
     startup.set_phase("root_ownership");
-    let _root_ownership_guard = {
+    // FastLED/fbuild#2640: the guard is handed to `run`, which keeps it until
+    // the process exits. Dropping it here (as a local of this function) gave the
+    // root up while zccache's writer lock was still held by the exit flush.
+    *root_ownership = Some({
         const POLL: std::time::Duration = std::time::Duration::from_millis(100);
         const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
         let deadline = std::time::Instant::now() + WAIT;
         loop {
-            match fbuild_paths::daemon_ownership::RootOwnershipGuard::try_acquire() {
+            match RootOwnershipGuard::try_acquire() {
                 Ok(Some(guard)) => break guard,
                 Ok(None) => {
                     if std::time::Instant::now() >= deadline {
@@ -320,26 +338,23 @@ async fn run_async(heap_profile_rate: Option<usize>) -> i32 {
                 }
             }
         }
-    };
+    });
 
     // FastLED/fbuild#800 (Phase 4 stage 2 of #789): start the embedded
     // zccache service inside this tokio runtime and install the global
     // handle BEFORE any compile work begins. The wrapper-binary path is
     // gone; failing to start here is a hard error — the daemon refuses
-    // to come up rather than silently degrading.
+    // to come up rather than silently degrading. A cache-root writer that is
+    // still releasing is waited out first (FastLED/fbuild#2640).
     startup.set_phase("compile_backend");
-    let compile_backend = match CompileBackend::start().await {
-        Ok(backend) => backend,
-        Err(err) => {
-            eprintln!(
-                "fatal: failed to start embedded zccache service: {err}\n\
-                 fbuild-daemon cannot start without an embedded zccache \
-                 backend. Check {} permissions and disk space.",
-                fbuild_paths::get_fbuild_root().join("zccache").display()
-            );
-            std::process::exit(1);
-        }
-    };
+    let compile_backend =
+        match CompileBackend::start_with_writer_retry(WRITER_HANDOVER_BUDGET).await {
+            Ok(backend) => backend,
+            Err(err) => {
+                report_compile_backend_start_failure(&err).await;
+                std::process::exit(1);
+            }
+        };
     fbuild_build::compile_backend::install_global(compile_backend.clone());
 
     // The handle is held inside `install_global`'s `OnceLock` for the
@@ -728,6 +743,55 @@ fn populate_usb_overlay_best_effort() {
         tracing::info!("usb profiles: verified FastLED/boards transport profiles installed");
     } else {
         tracing::warn!("usb profiles: verified FastLED/boards transport profiles unavailable");
+    }
+}
+
+/// Explain why the embedded zccache backend would not start, naming the process
+/// that still holds the cache root when that is the reason
+/// (FastLED/fbuild#2640).
+///
+/// The generic text sent the reader to permissions and disk space for a
+/// cache-root writer handover, which is neither: another daemon — normally the
+/// one recorded in the PID file, still finishing its exit flush — owns the root.
+async fn report_compile_backend_start_failure(error: &EmbeddedServiceError) {
+    const NO_BACKEND: &str = "fbuild-daemon cannot start without an embedded zccache backend.";
+    match error {
+        EmbeddedServiceError::WriterContended { .. } => eprintln!(
+            "fatal: failed to start embedded zccache service: {error}\n\
+             {NO_BACKEND}\n\
+             {}\n\
+             Waited {} ms for it to let go.",
+            writer_handover_hint().await,
+            WRITER_HANDOVER_BUDGET.as_millis()
+        ),
+        _ => eprintln!(
+            "fatal: failed to start embedded zccache service: {error}\n\
+             {NO_BACKEND} Check {} permissions and disk space.",
+            fbuild_paths::get_fbuild_root().join("zccache").display()
+        ),
+    }
+}
+
+/// Say who still holds the cache root as its writer (FastLED/fbuild#2640).
+///
+/// The PID file is the only holder fbuild records itself, and a handover is
+/// normally exactly that daemon: it was written before the previous daemon
+/// served its first request and is removed only once its exit flush is done.
+async fn writer_handover_hint() -> String {
+    let pid_file = fbuild_paths::get_daemon_pid_file();
+    let recorded = match fbuild_core::fs::read_to_string(&pid_file).await {
+        Ok(raw) => raw.trim().parse::<u32>().ok(),
+        Err(_) => None,
+    };
+    match recorded {
+        Some(pid) if is_pid_alive(pid) => format!(
+            "another live daemon (pid {pid}, recorded in {}) still holds it",
+            pid_file.display()
+        ),
+        _ => format!(
+            "no live fbuild-daemon is recorded in {}: another zccache client (for example soldr) holds it",
+            pid_file.display()
+        ),
     }
 }
 
