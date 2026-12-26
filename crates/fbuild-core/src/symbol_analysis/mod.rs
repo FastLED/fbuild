@@ -678,6 +678,14 @@ pub fn build_fine_grained_map_with_synth(
             called_by: Vec::new(),
         });
     }
+    // All callers need the same largest-first order, including map-only reports.
+    symbols.sort_by(|a, b| {
+        b.size
+            .cmp(&a.size)
+            .then_with(|| a.address.cmp(&b.address))
+            .then_with(|| a.mangled.cmp(&b.mangled))
+            .then_with(|| a.source.cmp(&b.source))
+    });
     let mut map = FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
         attribution: AnalysisPass::default(),

@@ -280,12 +280,6 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         );
     }
     map.retain_loaded_symbols(&elf.loaded);
-    // Largest first; the other keys only make two runs give the same report
-    // (FastLED/fbuild#2674).
-    map.symbols.sort_by(|a, b| {
-        let key = |s: &FineGrainedSymbol| (s.address, s.mangled.clone(), s.source.clone());
-        b.size.cmp(&a.size).then_with(|| key(a).cmp(&key(b)))
-    });
 
     use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus};
     map.attribution = match &checked_map {

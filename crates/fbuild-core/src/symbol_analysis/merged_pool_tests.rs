@@ -66,17 +66,35 @@ fn overlay_coverage_only_suppresses_the_bound_sections_pool() {
         },
     );
     assert_eq!(report.symbols.len(), 2);
-    assert_eq!(report.symbols[0].object.as_deref(), Some("large.o"));
-    assert_eq!(report.symbols[1].output_section.as_deref(), Some(".rodata"));
-    assert_eq!(report.symbols[1].shares.len(), 2);
+    let bound = report
+        .symbols
+        .iter()
+        .find(|s| s.mangled == "bound")
+        .unwrap();
+    assert_eq!(bound.object.as_deref(), Some("large.o"));
+    let pool = report
+        .symbols
+        .iter()
+        .find(|s| s.source == "map-derived")
+        .unwrap();
+    assert_eq!(pool.output_section.as_deref(), Some(".rodata"));
+    assert_eq!(pool.shares.len(), 2);
 }
 
 #[test]
 fn map_only_pool_omits_zero_byte_shares_before_the_next_range() {
     let ranges = parse_linker_map(
-        "Linker script and memory map\n\n\
-.rodata 0x2000 0xe\n\
- .rodata.fa.str1.1 0x2000 0x2 a.o\n  0x1 (size before relaxing)\n .rodata.fb.str1.1 0x2002 0x0 b.o\n  0x1 (size before relaxing)\n .rodata.fc.str1.1 0x2002 0x0 c.o\n  0x1 (size before relaxing)\n .rodata.next 0x2002 0xc next.o\n",
+        "Linker script and memory map
+
+.rodata 0x2000 0xe
+ .rodata.fa.str1.1 0x2000 0x2 a.o
+  0x1 (size before relaxing)
+ .rodata.fb.str1.1 0x2002 0x0 b.o
+  0x1 (size before relaxing)
+ .rodata.fc.str1.1 0x2002 0x0 c.o
+  0x1 (size before relaxing)
+ .rodata.next 0x2002 0xc next.o
+",
     );
     let map = build_fine_grained_map("fw".into(), None, vec![], vec![], ranges);
     assert_eq!(map.symbols.len(), 2);
