@@ -26,6 +26,17 @@ No `--nm`. No `--cppfilt`. No manual ELF / map paths. Toolchain paths
 come from the `build_info.json` fbuild (or PlatformIO) wrote next to
 the ELF.
 
+## The linker map
+
+Archive and object names come from the linker map, `<elf>.map` or
+`firmware.map` beside the ELF, or the file given with `--map`. The map must
+describe the ELF: if the address or size of an output section differs, or the
+file is empty or not a GNU ld map, the command fails and names the difference.
+
+`--no-map` runs without a map. Without one, the report has no archive and
+object names, and `attribution.status` in the JSON is `unavailable`. If no map
+is found, a warning on stderr says so.
+
 ## Where toolchain paths come from
 
 The analyzer needs four binaries: `nm` (lists symbol sizes), `c++filt`

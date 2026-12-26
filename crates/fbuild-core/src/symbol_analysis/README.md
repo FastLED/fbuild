@@ -4,6 +4,7 @@ Pure parsers and aggregators behind `fbuild bloat` (legacy `fbuild symbols`):
 
 - `parse_nm_line` / `parse_nm_output` — `nm --print-size -S` row parsing.
 - `parse_linker_map` — GNU `ld -Map` output → per-input-section ranges.
+- `parse_output_sections` / `find_map_mismatch` — compare the map's output sections with the ELF's, so a map of another build is refused; empty files and lld maps get a named error.
 - `retain_allocated_ranges` — drop ranges of sections that never load (`.debug_*`, `.comment`), whose offsets from 0 would shadow flash that starts at address 0. The caller supplies the ELF's allocated section names.
 - `parse_cref_table` — GNU `ld --cref` `Cross Reference Table` block → mangled-symbol → referencer `(archive, object)` list. See [#459](https://github.com/FastLED/fbuild/issues/459). Empty result when the map lacks a cref block (older `ld`, `-Wl,--no-cref`) — never a hard error.
 - `graph::BackrefGraph` — back-reference graph + Graphviz `.dot` rendering rooted at a target symbol. Consumes the cref `referenced_by` data, applies adaptive depth termination + per-node fan-out caps + collapse-archive rules so dense hubs (`printf` has ~25 mbedTLS referencers on ESP32-P4) stay readable. See [#463](https://github.com/FastLED/fbuild/issues/463).

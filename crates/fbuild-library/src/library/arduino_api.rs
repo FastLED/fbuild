@@ -85,8 +85,9 @@ pub async fn ensure_arduino_api(core_dir: &Path) -> Result<()> {
     // Download to a temp directory rooted under
     // `~/.fbuild/{dev|prod}/tmp/arduino-api/` — FastLED/fbuild#844
     // bridge pair 10.
-    let tmp_dir =
-        tempfile::TempDir::new_in(fbuild_paths::temp_subdir("arduino-api")).map_err(|e| {
+    let tmp_dir = tempfile::TempDir::new_in(fbuild_paths::temp_subdir("arduino-api"))
+        .map(std::sync::Arc::new)
+        .map_err(|e| {
             fbuild_core::FbuildError::PackageError(format!("failed to create temp dir: {}", e))
         })?;
 
@@ -122,7 +123,7 @@ pub async fn ensure_arduino_api(core_dir: &Path) -> Result<()> {
     // Extract
     let extract_dir = tmp_dir.path().join("extracted");
     std::fs::create_dir_all(&extract_dir)?;
-    crate::extractor::extract(&archive_path, &extract_dir)?;
+    crate::unpack_task::extract("ArduinoCore-API", &archive_path, &extract_dir, &tmp_dir).await?;
 
     // Find the api/ directory inside the extracted archive
     // Structure: ArduinoCore-API-1.4.2/api/

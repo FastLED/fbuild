@@ -14,6 +14,8 @@ gate:
   `AnalyzeConfig`), the text-report formatter, and ELF/project
   discovery (`discover_elf_in_project` and friends). Re-exports the
   markdown surface so existing call sites keep resolving.
+- `map_input.rs` — reads the linker map and refuses one whose output
+  sections differ from the ELF's (#2679).
 - `markdown.rs` — `format_markdown_report*`, `MarkdownGraphOptions`,
   `SidecarOptions`, `write_sidecar_dot_files`, plus the internal
   graph-section helpers.

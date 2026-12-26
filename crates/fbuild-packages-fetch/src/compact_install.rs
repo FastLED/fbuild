@@ -6,6 +6,7 @@ use fbuild_core::path::NormalizedPath;
 use fbuild_paths::long_paths::{Resolution, current_resolution};
 use sha2::{Digest, Sha256};
 
+use crate::unpack_task::UnpackMonitor;
 use crate::{PackageBase, disk_cache::Kind, extractor};
 
 const STAGING_PREFIX: &str = "s";
@@ -61,21 +62,26 @@ impl PackageBase {
     }
 
     pub(crate) fn extract_install_archive(
-        &self,
+        compact: bool,
         archive: &Path,
         staging: &Path,
+        monitor: &UnpackMonitor,
     ) -> fbuild_core::Result<()> {
-        if !self.uses_compact_windows_install(current_resolution()) {
-            return extractor::extract(archive, staging);
+        if !compact {
+            return extractor::extract_monitored(archive, staging, monitor);
         }
-        unpack_without_wrapper(archive, staging)?;
+        unpack_without_wrapper(archive, staging, monitor)?;
         extractor::validate_extraction(staging)
     }
 }
 
-fn unpack_without_wrapper(archive: &Path, staging: &Path) -> fbuild_core::Result<()> {
+fn unpack_without_wrapper(
+    archive: &Path,
+    staging: &Path,
+    monitor: &UnpackMonitor,
+) -> fbuild_core::Result<()> {
     let unpacked = tempfile::Builder::new().prefix("u").tempdir_in(staging)?;
-    extractor::unpack(archive, unpacked.path())?;
+    extractor::unpack(archive, unpacked.path(), monitor)?;
     let entries = std::fs::read_dir(unpacked.path())?.collect::<std::io::Result<Vec<_>>>()?;
     let payload = match entries.as_slice() {
         [entry]
@@ -135,7 +141,7 @@ mod tests {
             }
             zip.finish().unwrap();
 
-            unpack_without_wrapper(&archive, &staging).unwrap();
+            unpack_without_wrapper(&archive, &staging, &UnpackMonitor::default()).unwrap();
 
             for path in paths {
                 assert_eq!(std::fs::read(staging.join(path)).unwrap(), path.as_bytes());
@@ -160,7 +166,7 @@ mod tests {
         }
         zip.finish().unwrap();
 
-        unpack_without_wrapper(&archive, &staging).unwrap();
+        unpack_without_wrapper(&archive, &staging, &UnpackMonitor::default()).unwrap();
 
         assert_eq!(
             std::fs::read(staging.join("bin/cc.exe")).unwrap(),

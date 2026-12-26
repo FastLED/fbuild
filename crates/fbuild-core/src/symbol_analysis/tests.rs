@@ -593,6 +593,7 @@ fn retain_loaded_symbols_drops_boundary_markers() {
         total_flash: 0,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols,
         sections: Vec::new(),
     };
@@ -780,6 +781,7 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
         total_flash: 0x40,
         total_ram: 0x80,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![
             sample_symbol(0x00026100, 0x40, MemoryRegion::Flash, "real_text"),
             sample_symbol(0x20006000, 0x80, MemoryRegion::Ram, "real_bss"),
@@ -809,6 +811,7 @@ fn find_symbol_dispatches_correctly() {
         total_flash: 175,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![foo, foo_bar, other],
         sections: Vec::new(),
     };

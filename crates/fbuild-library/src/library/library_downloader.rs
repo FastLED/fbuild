@@ -4,6 +4,7 @@
 //! extracting them into the build directory's libs/ folder.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fbuild_core::{FbuildError, Result};
 
@@ -102,6 +103,17 @@ fn patch_dir_recursive(dir: &Path, patterns: &[(&str, &str)]) {
     }
 }
 
+/// A private directory for one extraction, on the same filesystem as `lib_dir`
+/// so that the result can be renamed into place. The unpacking thread shares
+/// it, so a cancelled install cannot write into the next one's files.
+fn private_extract_dir(lib_dir: &Path) -> Result<Arc<tempfile::TempDir>> {
+    Ok(Arc::new(
+        tempfile::Builder::new()
+            .prefix("_extract")
+            .tempdir_in(lib_dir)?,
+    ))
+}
+
 /// Download a library from GitHub's archive of its ref.
 async fn download_github_library(github: &GitHubSource, name: &str, lib_dir: &Path) -> Result<()> {
     let archive_url = github.archive_url();
@@ -114,12 +126,11 @@ async fn download_github_library(github: &GitHubSource, name: &str, lib_dir: &Pa
     ensure_zip_archive(&archive_path, &archive_url)?;
 
     // Extract
-    let extract_dir = lib_dir.join("_extract");
-    std::fs::create_dir_all(&extract_dir)?;
-    crate::extractor::extract(&archive_path, &extract_dir)?;
+    let extract_dir = private_extract_dir(lib_dir)?;
+    crate::unpack_task::extract(name, &archive_path, extract_dir.path(), &extract_dir).await?;
 
     // Find the actual source directory (GitHub archives have a top-level dir)
-    let src_dir = find_extracted_root(&extract_dir);
+    let src_dir = find_extracted_root(extract_dir.path());
 
     // Move to final location
     let final_src = lib_dir.join("src");
@@ -131,7 +142,7 @@ async fn download_github_library(github: &GitHubSource, name: &str, lib_dir: &Pa
 
     // Clean up
     let _ = std::fs::remove_dir_all(&download_dir);
-    let _ = std::fs::remove_dir_all(&extract_dir);
+    drop(extract_dir);
 
     // Write library.json metadata
     write_library_json(
@@ -166,12 +177,12 @@ async fn download_registry_library(spec: &LibrarySpec, lib_dir: &Path) -> Result
         crate::downloader::download_file(&resolved.download_url, &download_dir).await?;
 
     // Extract
-    let extract_dir = lib_dir.join("_extract");
-    std::fs::create_dir_all(&extract_dir)?;
-    crate::extractor::extract(&archive_path, &extract_dir)?;
+    let extract_dir = private_extract_dir(lib_dir)?;
+    crate::unpack_task::extract(&spec.name, &archive_path, extract_dir.path(), &extract_dir)
+        .await?;
 
     // Find the actual source directory
-    let src_dir = find_extracted_root(&extract_dir);
+    let src_dir = find_extracted_root(extract_dir.path());
 
     // Move to final location
     let final_src = lib_dir.join("src");
@@ -183,7 +194,7 @@ async fn download_registry_library(spec: &LibrarySpec, lib_dir: &Path) -> Result
 
     // Clean up
     let _ = std::fs::remove_dir_all(&download_dir);
-    let _ = std::fs::remove_dir_all(&extract_dir);
+    drop(extract_dir);
 
     // Write library.json metadata
     write_library_json(
