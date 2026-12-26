@@ -23,6 +23,8 @@ gate:
 
 `elf_references.rs` reads absolute method pointers from allocated Itanium
 vtables, including AVR word addresses and ARM Thumb pointers.
+It also reads function pointers from other sized objects, except on AVR and
+except for addresses below 64 KiB, which could be plain numbers.
 `reference_analysis.rs` attributes disassembly by address and name, classifies
 weak objects from their ELF sections, and records confirmed entry roots and
 unexplained retention without guessing linker `KEEP` rules.

@@ -1,10 +1,15 @@
-//! Verified static function pointers in allocated Itanium C++ vtables.
-//! This deliberately does not scan arbitrary data for address-shaped integers.
+//! Verified static function pointers in allocated data: the slots of Itanium
+//! C++ vtables, and words of other sized objects that equal the entry address
+//! of a function. Nothing else that looks like an address is taken.
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use fbuild_core::symbol_analysis::ReferenceKind;
 use fbuild_core::{FbuildError, Result};
 use object::{Object, ObjectSection, ObjectSymbol};
+
+/// Below this, a word in ordinary data is as likely a number as an address.
+const MIN_DATA_POINTER: u64 = 0x1_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticDataReference {
@@ -13,6 +18,7 @@ pub struct StaticDataReference {
     pub target_name: String,
     pub target_address: u64,
     pub offset: u64,
+    pub kind: ReferenceKind,
 }
 
 pub fn read_vtable_references(elf_path: &Path) -> Result<Vec<StaticDataReference>> {
@@ -60,7 +66,15 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
     let mut edges = Vec::new();
     for symbol in file.symbols() {
         let Ok(name) = symbol.name() else { continue };
-        if !name.starts_with("_ZTV") || !symbol.is_definition() || symbol.size() == 0 {
+        if !symbol.is_definition() || symbol.size() == 0 {
+            continue;
+        }
+        let is_vtable = name.starts_with("_ZTV");
+        // AVR's 16-bit word addresses cannot be told from numbers.
+        let is_table = symbol.kind() == object::SymbolKind::Data
+            && file.architecture() != object::Architecture::Avr
+            && symbol.address() % width as u64 == 0;
+        if !is_vtable && !is_table {
             continue;
         }
         let Some(index) = symbol.section_index() else {
@@ -89,9 +103,15 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
             continue;
         };
         // Itanium ABI: the first slots are offset-to-top and RTTI, not methods.
-        for (slot, word) in table.chunks_exact(width).enumerate().skip(2) {
+        let header = if is_vtable { 2 } else { 0 };
+        for (slot, word) in table.chunks_exact(width).enumerate().skip(header) {
             let pointer = read_pointer(word, file.is_little_endian());
             if pointer == 0 {
+                continue;
+            }
+            let is_not_thumb_code =
+                file.architecture() == object::Architecture::Arm && pointer & 1 == 0;
+            if !is_vtable && (pointer < MIN_DATA_POINTER || is_not_thumb_code) {
                 continue;
             }
             // AVR program pointers address words; ELF function symbols address bytes.
@@ -111,6 +131,11 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
                         target_name: target.clone(),
                         target_address: address,
                         offset: (slot * width) as u64,
+                        kind: if is_vtable {
+                            ReferenceKind::StaticData
+                        } else {
+                            ReferenceKind::DataPointer
+                        },
                     });
                 }
             }
@@ -250,6 +275,57 @@ mod tests {
                 && edge.target_address == 16
                 && edge.offset == 2 * width as u64));
         }
+    }
+
+    /// One table in `.rodata` holding `words`, and `callback` at 0x42000010.
+    fn table_fixture(architecture: Architecture, words: &[u32]) -> Vec<StaticDataReference> {
+        let mut elf = WriteObject::new(BinaryFormat::Elf, architecture, Endianness::Little);
+        let text = elf.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+        elf.append_section_data(text, &[0; 32], 4);
+        let data = elf.add_section(Vec::new(), b".rodata".to_vec(), SectionKind::ReadOnlyData);
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        elf.append_section_data(data, &bytes, 4);
+        for (name, value, size, kind, section) in [
+            ("callback", 0x4200_0010, 8, SymbolKind::Text, text),
+            ("low", 0x200, 8, SymbolKind::Text, text),
+            ("driver", 0, bytes.len() as u64, SymbolKind::Data, data),
+        ] {
+            elf.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value,
+                size,
+                kind,
+                scope: SymbolScope::Linkage,
+                weak: false,
+                section: SymbolSection::Section(section),
+                flags: SymbolFlags::None,
+            });
+        }
+        let mut image = elf.write().unwrap();
+        image[16..18].copy_from_slice(&[2, 0]);
+        references_from_bytes(&image).unwrap()
+    }
+
+    #[test]
+    fn a_function_pointer_table_references_its_functions() {
+        // Third word: inside the function. Last: a small number that is
+        // also the address of a function (FastLED/fbuild#2670).
+        let edges = table_fixture(
+            Architecture::Riscv32,
+            &[7, 0x4200_0010, 0x4200_0014, 0, 0x200],
+        );
+        assert_eq!(edges.len(), 1, "{edges:?}");
+        assert_eq!(edges[0].source_name, "driver");
+        assert_eq!(edges[0].target_name, "callback");
+        assert_eq!(edges[0].offset, 4);
+        assert_eq!(edges[0].kind, ReferenceKind::DataPointer);
+    }
+
+    #[test]
+    fn an_arm_function_pointer_has_the_thumb_bit() {
+        let edges = table_fixture(Architecture::Arm, &[0x4200_0010, 0x4200_0011]);
+        assert_eq!(edges.len(), 1, "{edges:?}");
+        assert_eq!(edges[0].offset, 4);
     }
 
     #[test]

@@ -385,3 +385,50 @@ fn a_store_does_not_reference_code() {
     assert_eq!(attribute_disassembly(&mut map, text, false), 1);
     assert_eq!(map.reference_analysis.edges[0].target.source, "external");
 }
+
+#[test]
+fn arm_literal_pool_words_are_references() {
+    // `ldr` names the pool slot only; the value follows as a `.word` in the
+    // same function (FastLED/fbuild#2670). Bit 0 marks a Thumb function.
+    let text = "\
+60001600 <user>:
+60001600:\tldr\tr3, [pc, #8]\t; (6000160c <user+0xc>)
+60001602:\tldr\tr2, [pc, #12]\t; (60001610 <user+0x10>)
+60001604:\tbx\tlr
+6000160c:\t.word\t0x60001701
+60001610:\t.word\t0x60002008
+60001614:\t.word\t0x60001700
+60001618:\t.word\t0x60001703
+6000161c:\t.word\t0x400d8000
+60001620:\t.word\t0x00000000
+";
+    let mut map = map_of(&[
+        (0x6000_1601, 36, "user"),
+        (0x6000_1701, 32, "isr"),
+        (0x6000_2000, 20, "_ZTV1A"),
+    ]);
+    attribute_disassembly(&mut map, text, true);
+    let edges: Vec<_> = map
+        .reference_analysis
+        .edges
+        .iter()
+        .map(|e| (e.target.name.as_str(), e.kind, e.offset))
+        .collect();
+    assert_eq!(
+        edges,
+        vec![
+            ("isr", ReferenceKind::LiteralPool, None),
+            ("_ZTV1A", ReferenceKind::LiteralPool, Some(8)),
+        ]
+    );
+    assert_eq!(map.symbols[1].called_by, vec!["user"]);
+}
+
+#[test]
+fn words_outside_arm_code_are_not_read_as_pools() {
+    let text = "\
+00000100 <table>:
+ 100:\t.word\t0x00000200
+";
+    assert!(edges_of(&[(0x100, 4, "table"), (0x200, 4, "callee")], false, text).is_empty());
+}

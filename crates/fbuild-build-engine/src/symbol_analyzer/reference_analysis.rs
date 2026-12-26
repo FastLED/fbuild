@@ -21,6 +21,53 @@ fn identity(map: &FineGrainedSymbolMap, name: &str, address: u64, arm: bool) -> 
         })
 }
 
+/// A sized symbol of the ELF.
+struct Row {
+    id: SymbolIdentity,
+    size: u64,
+    is_code: bool,
+}
+
+/// The value of a `.word` line, which is how objdump prints a literal pool.
+fn pool_word(instruction: &str) -> Option<u64> {
+    let mut tokens = instruction.split_whitespace();
+    if tokens.next()? != ".word" {
+        return None;
+    }
+    u64::from_str_radix(tokens.next()?.trim_start_matches("0x"), 16).ok()
+}
+
+/// What an ARM pool word points to: the Thumb functions that start there, or
+/// the object that contains the address, with the offset into it.
+///
+/// With section anchors GCC loads the address of the first object of a block
+/// and reaches its neighbours by offset; the edge then names that first object.
+fn pool_targets(
+    by_address: &std::collections::BTreeMap<u64, Vec<&Row>>,
+    value: u64,
+) -> Vec<(SymbolIdentity, u64)> {
+    if value & 1 == 1 {
+        let functions: Vec<_> = by_address
+            .get(&(value & !1))
+            .into_iter()
+            .flatten()
+            .filter(|row| row.is_code)
+            .map(|row| (row.id.clone(), 0))
+            .collect();
+        if !functions.is_empty() {
+            return functions;
+        }
+    }
+    let Some((start, rows)) = by_address.range(..=value).next_back() else {
+        return Vec::new();
+    };
+    let offset = value - start;
+    rows.iter()
+        .filter(|row| !row.is_code && offset < row.size)
+        .map(|row| (row.id.clone(), offset))
+        .collect()
+}
+
 /// The symbol objdump names at the end of an instruction line.
 struct Annotation<'a> {
     name: &'a str,
@@ -86,11 +133,6 @@ pub(super) fn attribute_disassembly(
     text: &str,
     arm: bool,
 ) -> usize {
-    struct Row {
-        id: SymbolIdentity,
-        size: u64,
-        is_code: bool,
-    }
     let index: std::collections::BTreeMap<_, _> = map
         .symbols
         .iter()
@@ -107,6 +149,10 @@ pub(super) fn attribute_disassembly(
         })
         .collect();
     let row_at = |name: &str, address: u64| index.get(&(name.to_string(), address));
+    let mut by_address = std::collections::BTreeMap::<u64, Vec<&Row>>::new();
+    for ((_, address), row) in &index {
+        by_address.entry(*address).or_default().push(row);
+    }
     // The function being read, and the first address behind it.
     let mut current: Option<(&Row, u64)> = None;
     let mut seen = BTreeSet::new();
@@ -134,6 +180,19 @@ pub(super) fn attribute_disassembly(
         };
         // Code behind the function has no sized symbol of its own.
         if u64::from_str_radix(at, 16).is_ok_and(|at| at >= end) {
+            continue;
+        }
+        if let Some(value) = arm.then(|| pool_word(instruction)).flatten() {
+            for (target, offset) in pool_targets(&by_address, value) {
+                if source.id != target && seen.insert((source.id.clone(), target.clone())) {
+                    map.reference_analysis.edges.push(ReferenceEdge {
+                        source: source.id.clone(),
+                        target,
+                        kind: ReferenceKind::LiteralPool,
+                        offset: (offset != 0).then_some(offset),
+                    });
+                }
+            }
             continue;
         }
         let Some(annotation) = annotation(instruction) else {
@@ -191,7 +250,10 @@ fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
     let mut forward = std::collections::BTreeMap::<SymbolIdentity, BTreeSet<String>>::new();
     let mut backward = std::collections::BTreeMap::<SymbolIdentity, BTreeSet<String>>::new();
     for edge in &map.reference_analysis.edges {
-        if edge.kind != ReferenceKind::Disassembly {
+        if !matches!(
+            edge.kind,
+            ReferenceKind::Disassembly | ReferenceKind::LiteralPool
+        ) {
             continue;
         }
         forward
@@ -305,7 +367,7 @@ pub(super) fn static_edges(map: &mut FineGrainedSymbolMap, path: &Path, arm: boo
                 map.reference_analysis.edges.push(ReferenceEdge {
                     source,
                     target,
-                    kind: ReferenceKind::StaticData,
+                    kind: edge.kind,
                     offset: Some(edge.offset),
                 });
             }

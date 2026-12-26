@@ -9,11 +9,16 @@ pub struct SymbolIdentity {
     pub source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReferenceKind {
     Disassembly,
+    /// A method pointer in a vtable.
     StaticData,
+    /// An address in the literal pool of an ARM function.
+    LiteralPool,
+    /// A function pointer in any other initialised object.
+    DataPointer,
     FragmentOwner,
 }
 
