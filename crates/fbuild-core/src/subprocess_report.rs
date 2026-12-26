@@ -10,7 +10,7 @@
 //!
 //! This module adds that variant rather than changing the default: the
 //! streams are drained by tasks that own their pipe and write into shared
-//! buffers, the deadline applies to the child's exit, and each stream is
+//! buffers, the deadline covers the spawn and the child's exit, and each stream is
 //! retained as a bounded tail so a chatty child cannot exhaust memory. The
 //! process tree is stopped with the same containment as
 //! [`super::run_command`] (FastLED/fbuild#1867), so a timed-out build leaves
@@ -28,9 +28,10 @@ use std::time::Duration;
 
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
+use tokio::time::Instant;
 
 use super::{
-    build_planned, bytes_to_lines_string, exit_code_from, spawn_built, spawn_err,
+    Child, build_planned, bytes_to_lines_string, exit_code_from, spawn_built, spawn_err,
     stop_timed_out_command,
 };
 use crate::{FbuildError, Result};
@@ -45,6 +46,9 @@ const DRAIN_SETTLE_BUDGET: Duration = Duration::from_millis(500);
 /// A finished-or-stopped child, with the streams a timeout would discard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandReport {
+    /// How long the host took to start the child, which counts against the
+    /// deadline. `None` when the deadline passed first and nothing ran.
+    pub spawn_elapsed: Option<Duration>,
     /// Retained tail of standard output (at most `limit` bytes).
     pub stdout: String,
     /// Retained tail of standard error (at most `limit` bytes).
@@ -62,6 +66,21 @@ pub struct CommandReport {
 }
 
 impl CommandReport {
+    /// The deadline passed before the host had started the child.
+    fn never_started() -> Self {
+        Self {
+            spawn_elapsed: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: None,
+            timed_out: true,
+            stdout_bytes: 0,
+            stderr_bytes: 0,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+
     /// True only for a child that exited 0 within its budget.
     pub fn success(&self) -> bool {
         !self.timed_out && self.exit_code == Some(0)
@@ -98,7 +117,36 @@ pub async fn run_command_reporting_with_limit(
     let mut built = build_planned(
         args, cwd, env, /*capture=*/ true, /*stdin_piped=*/ false,
     )?;
-    let mut child = spawn_built(&mut built).map_err(|e| spawn_err(args, e))?;
+    report_child(move || spawn_built(&mut built), args, timeout, limit).await
+}
+
+/// Spawn a child and report on it, all within `timeout`.
+///
+/// The spawn is a blocking host call that cannot be interrupted, so it runs off
+/// the async task and races the deadline. A child that starts after its caller
+/// gave up is killed when the unclaimed handle drops (FastLED/fbuild#2609).
+async fn report_child(
+    spawn: impl FnOnce() -> std::io::Result<Child> + Send + 'static,
+    args: &[&str],
+    timeout: Duration,
+    limit: usize,
+) -> Result<CommandReport> {
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let spawned = tokio::task::spawn_blocking(spawn);
+    let Ok(spawned) = tokio::time::timeout_at(deadline, spawned).await else {
+        tracing::warn!(
+            limit_ms = timeout.as_millis() as u64,
+            argv = ?args,
+            "command timed out before the host started it"
+        );
+        return Ok(CommandReport::never_started());
+    };
+    let mut child = spawned
+        .map_err(std::io::Error::other)
+        .and_then(|child| child)
+        .map_err(|e| spawn_err(args, e))?;
+    let spawn_elapsed = started.elapsed();
     let pid = child.id().unwrap_or(0);
 
     // The drain tasks own their pipes, so a deadline that fires below cannot
@@ -116,8 +164,8 @@ pub async fn run_command_reporting_with_limit(
         Arc::clone(&stderr_sink),
     ));
 
-    let deadline = tokio::time::timeout(timeout, child.wait()).await;
-    let (exit_code, timed_out) = match deadline {
+    let exit = tokio::time::timeout_at(deadline, child.wait()).await;
+    let (exit_code, timed_out) = match exit {
         Ok(Ok(status)) => (Some(exit_code_from(status)), false),
         Ok(Err(error)) => {
             stdout_task.abort();
@@ -136,6 +184,7 @@ pub async fn run_command_reporting_with_limit(
     let (stderr, stderr_bytes) = settle_stream(stderr_task, &stderr_sink).await;
 
     Ok(CommandReport {
+        spawn_elapsed: Some(spawn_elapsed),
         stdout: bytes_to_lines_string(&stdout),
         stderr: bytes_to_lines_string(&stderr),
         exit_code,
