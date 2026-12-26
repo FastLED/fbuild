@@ -90,7 +90,11 @@ pub(super) fn attribute_disassembly(
         let Some(address_text) = instruction[..open].split_whitespace().last() else {
             continue;
         };
-        let Ok(address) = u64::from_str_radix(address_text.trim_start_matches("0x"), 16) else {
+        // Xtensa prints an `l32r` literal's value as `(4200cee4 <name>)`.
+        let address_text = address_text
+            .trim_start_matches('(')
+            .trim_start_matches("0x");
+        let Ok(address) = u64::from_str_radix(address_text, 16) else {
             continue;
         };
         let target = resolve(name, normalized(address, arm));
