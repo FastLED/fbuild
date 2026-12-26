@@ -347,29 +347,6 @@ fn riscv_operands_without_spaces_are_read() {
 }
 
 #[test]
-fn code_past_the_end_of_a_function_is_not_its_code() {
-    // `call main` belongs to crt's .init9, not to the function before it
-    // (FastLED/fbuild#2673).
-    let text = "\
-000000b6 <__do_global_ctors>:
-  b6:\tcall\t0xdc6\t; 0xdc6 <__tablejump2__>
-  cc:\tcall\t0xb6a\t; 0xb6a <main>
-";
-    assert_eq!(
-        edges_of(
-            &[
-                (0xb6, 22, "__do_global_ctors"),
-                (0xb6a, 700, "main"),
-                (0xdc6, 12, "__tablejump2__"),
-            ],
-            false,
-            text
-        ),
-        pairs(&[("__do_global_ctors", "__tablejump2__")])
-    );
-}
-
-#[test]
 fn a_store_does_not_reference_code() {
     // objdump keeps the last address it saw in a register: s4 holds the RAM
     // base here, not the vector table (FastLED/fbuild#2673).
@@ -431,4 +408,78 @@ fn words_outside_arm_code_are_not_read_as_pools() {
  100:\t.word\t0x00000200
 ";
     assert!(edges_of(&[(0x100, 4, "table"), (0x200, 4, "callee")], false, text).is_empty());
+}
+
+/// `(source, source kind, target)` of every edge.
+fn sources_of(rows: &[(u64, u64, &str)], arm: bool, text: &str) -> Vec<(String, String, String)> {
+    let mut map = map_of(rows);
+    attribute_disassembly(&mut map, text, arm);
+    map.reference_analysis
+        .edges
+        .iter()
+        .map(|e| {
+            (
+                e.source.name.clone(),
+                e.source.source.clone(),
+                e.target.name.clone(),
+            )
+        })
+        .collect()
+}
+
+fn owned(expected: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    expected
+        .iter()
+        .map(|(a, b, c)| ((*a).into(), (*b).into(), (*c).into()))
+        .collect()
+}
+
+#[test]
+fn an_unsized_vector_table_references_its_handlers() {
+    // Assembly labels have no size and therefore no row (FastLED/fbuild#2669).
+    let avr = "\
+00000000 <__vectors>:
+   0:\tjmp\t0x6a\t; 0x6a <__ctors_end>
+  40:\tjmp\t0xaae\t; 0xaae <__vector_16>
+";
+    assert_eq!(
+        sources_of(&[(0xaae, 148, "__vector_16")], false, avr),
+        owned(&[
+            ("__vectors", "external", "__ctors_end"),
+            ("__vectors", "external", "__vector_16"),
+        ])
+    );
+    let riscv = "\
+00000004 <_vector_base>:
+   4:\t.word\t0x00000000
+   8:\t.word\t0x00000200
+   c:\t.word\t0x00000202
+";
+    assert_eq!(
+        sources_of(&[(0x200, 8, "SysTick_Handler")], false, riscv),
+        owned(&[("_vector_base", "external", "SysTick_Handler")])
+    );
+}
+
+#[test]
+fn startup_code_behind_a_function_references_main() {
+    // crt's .init9 has no symbol of its own; it follows __do_global_ctors.
+    let text = "\
+000000b6 <__do_global_ctors>:
+  b6:\tcall\t0xdc6\t; 0xdc6 <__tablejump2__>
+  cc:\tcall\t0xb6a\t; 0xb6a <main>
+  d0:\tjmp\t0xddc\t; 0xddc <_exit>
+";
+    assert_eq!(
+        sources_of(
+            &[(0xb6, 22, "__do_global_ctors"), (0xb6a, 700, "main")],
+            false,
+            text
+        ),
+        owned(&[
+            ("__do_global_ctors", "nm", "__tablejump2__"),
+            ("__do_global_ctors+0x16", "external", "main"),
+            ("__do_global_ctors+0x16", "external", "_exit"),
+        ])
+    );
 }

@@ -21,6 +21,32 @@ fn identity(map: &FineGrainedSymbolMap, name: &str, address: u64, arm: bool) -> 
         })
 }
 
+/// A symbol without a sized `nm` row, such as an assembly label.
+fn external(name: String, address: u64) -> SymbolIdentity {
+    SymbolIdentity {
+        name,
+        address,
+        source: "external".into(),
+    }
+}
+
+/// The code below one disassembly header.
+struct Block {
+    source: SymbolIdentity,
+    /// First address behind the symbol; `None` for a label without a size.
+    end: Option<u64>,
+}
+
+impl Block {
+    /// Code behind a function, such as crt's `.init9`, has no symbol. Name it
+    /// the way objdump would, so that it does not count as that function's.
+    fn leave_symbol(&mut self, end: u64) {
+        let offset = end - (self.source.address.min(end));
+        self.source = external(format!("{}+{offset:#x}", self.source.name), end);
+        self.end = None;
+    }
+}
+
 /// A sized symbol of the ELF.
 struct Row {
     id: SymbolIdentity,
@@ -37,6 +63,19 @@ fn pool_word(instruction: &str) -> Option<u64> {
     u64::from_str_radix(tokens.next()?.trim_start_matches("0x"), 16).ok()
 }
 
+fn functions_at(
+    by_address: &std::collections::BTreeMap<u64, Vec<&Row>>,
+    address: u64,
+) -> Vec<(SymbolIdentity, u64)> {
+    by_address
+        .get(&address)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.is_code)
+        .map(|row| (row.id.clone(), 0))
+        .collect()
+}
+
 /// What an ARM pool word points to: the Thumb functions that start there, or
 /// the object that contains the address, with the offset into it.
 ///
@@ -47,13 +86,7 @@ fn pool_targets(
     value: u64,
 ) -> Vec<(SymbolIdentity, u64)> {
     if value & 1 == 1 {
-        let functions: Vec<_> = by_address
-            .get(&(value & !1))
-            .into_iter()
-            .flatten()
-            .filter(|row| row.is_code)
-            .map(|row| (row.id.clone(), 0))
-            .collect();
+        let functions = functions_at(by_address, value & !1);
         if !functions.is_empty() {
             return functions;
         }
@@ -153,8 +186,7 @@ pub(super) fn attribute_disassembly(
     for ((_, address), row) in &index {
         by_address.entry(*address).or_default().push(row);
     }
-    // The function being read, and the first address behind it.
-    let mut current: Option<(&Row, u64)> = None;
+    let mut current: Option<Block> = None;
     let mut seen = BTreeSet::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -162,33 +194,51 @@ pub(super) fn attribute_disassembly(
             current = None;
             continue;
         }
-        if let Some(header) = trimmed.strip_suffix(":").and_then(|h| h.split_once(" <")) {
-            if let (Ok(address), Some(name)) = (
-                u64::from_str_radix(header.0.trim_start_matches("0x"), 16),
-                header.1.strip_suffix('>'),
-            ) {
-                let address = normalized(address, arm);
-                current = row_at(name, address).map(|row| (row, address + row.size));
-                continue;
-            }
+        if let Some((address, name)) = header(trimmed) {
+            let address = normalized(address, arm);
+            current = Some(match row_at(name, address) {
+                Some(row) => Block {
+                    source: row.id.clone(),
+                    end: Some(address + row.size),
+                },
+                None => Block {
+                    source: external(name.into(), address),
+                    end: None,
+                },
+            });
+            continue;
         }
-        let Some((source, end)) = current else {
+        let Some(block) = &mut current else {
             continue;
         };
         let Some((at, instruction)) = trimmed.split_once(':') else {
             continue;
         };
-        // Code behind the function has no sized symbol of its own.
-        if u64::from_str_radix(at, 16).is_ok_and(|at| at >= end) {
-            continue;
+        if let (Some(end), Ok(at)) = (block.end, u64::from_str_radix(at, 16)) {
+            if at >= end {
+                block.leave_symbol(end);
+            }
         }
-        if let Some(value) = arm.then(|| pool_word(instruction)).flatten() {
-            for (target, offset) in pool_targets(&by_address, value) {
-                if source.id != target && seen.insert((source.id.clone(), target.clone())) {
+        let source = &block.source;
+        let is_label = block.end.is_none();
+        if let Some(value) = pool_word(instruction) {
+            let targets = if arm {
+                pool_targets(&by_address, value)
+            } else if is_label {
+                functions_at(&by_address, value)
+            } else {
+                Vec::new()
+            };
+            for (target, offset) in targets {
+                if *source != target && seen.insert((source.clone(), target.clone())) {
                     map.reference_analysis.edges.push(ReferenceEdge {
-                        source: source.id.clone(),
+                        source: source.clone(),
                         target,
-                        kind: ReferenceKind::LiteralPool,
+                        kind: if is_label {
+                            ReferenceKind::DataPointer
+                        } else {
+                            ReferenceKind::LiteralPool
+                        },
                         offset: (offset != 0).then_some(offset),
                     });
                 }
@@ -200,33 +250,14 @@ pub(super) fn attribute_disassembly(
         };
         let base = normalized(annotation.base, arm);
         let row = row_at(annotation.name, base);
-        let target = match row {
-            Some(row) => {
-                // objdump names the nearest symbol below, however far away.
-                if annotation.offset != 0 && annotation.offset >= row.size {
-                    continue;
-                }
-                // A store cannot target code: objdump printed the address a
-                // base register held earlier.
-                if row.is_code && is_store(instruction) {
-                    continue;
-                }
-                row.id.clone()
-            }
-            // An offset from a label without a size says nothing. Address 0
-            // is a null pointer with the name of a symbol whose value is 0.
-            None if annotation.offset != 0 || base == 0 => continue,
-            None => SymbolIdentity {
-                name: annotation.name.into(),
-                address: base,
-                source: "external".into(),
-            },
+        let Some(target) = annotated_target(&annotation, base, row, instruction) else {
+            continue;
         };
-        if source.id == target || !seen.insert((source.id.clone(), target.clone())) {
+        if *source == target || !seen.insert((source.clone(), target.clone())) {
             continue;
         }
         map.reference_analysis.edges.push(ReferenceEdge {
-            source: source.id.clone(),
+            source: source.clone(),
             target,
             kind: ReferenceKind::Disassembly,
             offset: (annotation.offset != 0).then_some(annotation.offset),
@@ -234,6 +265,34 @@ pub(super) fn attribute_disassembly(
     }
     populate_legacy_lists(map);
     seen.len()
+}
+
+/// Parse `<address> <name>:`, the line above the code of a symbol.
+fn header(line: &str) -> Option<(u64, &str)> {
+    let (address, name) = line.strip_suffix(':')?.split_once(" <")?;
+    let address = u64::from_str_radix(address.trim_start_matches("0x"), 16).ok()?;
+    Some((address, name.strip_suffix('>')?))
+}
+
+/// The symbol an annotation refers to, or `None` if it only looks like one.
+fn annotated_target(
+    annotation: &Annotation<'_>,
+    base: u64,
+    row: Option<&Row>,
+    instruction: &str,
+) -> Option<SymbolIdentity> {
+    let Some(row) = row else {
+        // An offset from a label without a size says nothing. Address 0 is a
+        // null pointer with the name of a symbol whose value is 0.
+        let is_reference = annotation.offset == 0 && base != 0;
+        return is_reference.then(|| external(annotation.name.into(), base));
+    };
+    // objdump names the nearest symbol below, however far away.
+    let is_behind = annotation.offset != 0 && annotation.offset >= row.size;
+    // A store cannot target code: objdump printed the address a base register
+    // held earlier.
+    let is_stale = row.is_code && is_store(instruction);
+    (!is_behind && !is_stale).then(|| row.id.clone())
 }
 
 /// RISC-V stores, the ones objdump annotates from a tracked register.
@@ -340,19 +399,12 @@ pub(super) fn probe_elf(map: &mut FineGrainedSymbolMap, path: &Path) -> Result<b
         true
     });
     map.recompute_totals();
-    let entry = normalized(file.entry(), arm);
-    for symbol in file.symbols() {
-        if symbol.is_definition()
-            && symbol.kind() == object::SymbolKind::Text
-            && normalized(symbol.address(), arm) == entry
-        {
-            if let Ok(name) = symbol.name() {
-                map.reference_analysis.roots.push(RetentionRoot {
-                    symbol: identity(map, name, entry, arm),
-                    kind: "entry_point".into(),
-                });
-            }
-        }
+    for root in super::retention_roots::read_roots(&file) {
+        let symbol = identity(map, &root.name, normalized(root.address, arm), arm);
+        map.reference_analysis.roots.push(RetentionRoot {
+            symbol,
+            kind: root.kind.into(),
+        });
     }
     Ok(arm)
 }
@@ -444,7 +496,7 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
         .reference_analysis
         .edges
         .iter()
-        .flat_map(|e| [&e.source, &e.target])
+        .map(|e| &e.target)
         .filter(|id| id.source == "external")
         .map(|id| (id.name.clone(), id.address))
         .collect();

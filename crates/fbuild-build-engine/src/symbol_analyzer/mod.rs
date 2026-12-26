@@ -25,6 +25,7 @@ pub mod elf_references;
 mod map_input;
 pub mod markdown;
 mod reference_analysis;
+mod retention_roots;
 
 #[cfg(test)]
 mod tests;

@@ -77,29 +77,7 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
         if !is_vtable && !is_table {
             continue;
         }
-        let Some(index) = symbol.section_index() else {
-            continue;
-        };
-        let section = file
-            .section_by_index(index)
-            .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
-        if !matches!(section.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & u64::from(object::elf::SHF_ALLOC) != 0)
-        {
-            continue;
-        }
-        let Some(start) = symbol.address().checked_sub(section.address()) else {
-            continue;
-        };
-        let data = section
-            .data()
-            .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
-        let Some(end) = start.checked_add(symbol.size()) else {
-            continue;
-        };
-        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
-            continue;
-        };
-        let Some(table) = data.get(start..end) else {
+        let Some(table) = allocated_bytes(&file, &symbol)? else {
             continue;
         };
         // Itanium ABI: the first slots are offset-to-top and RTTI, not methods.
@@ -151,6 +129,32 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
     });
     edges.dedup();
     Ok(edges)
+}
+
+/// The bytes of a symbol in an allocated section, `None` if it has none.
+fn allocated_bytes<'data>(
+    file: &object::File<'data>,
+    symbol: &object::Symbol<'data, '_>,
+) -> Result<Option<&'data [u8]>> {
+    let Some(index) = symbol.section_index() else {
+        return Ok(None);
+    };
+    let section = file
+        .section_by_index(index)
+        .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
+    if !matches!(section.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & u64::from(object::elf::SHF_ALLOC) != 0)
+    {
+        return Ok(None);
+    }
+    let data = section
+        .data()
+        .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
+    let range = || {
+        let start = symbol.address().checked_sub(section.address())?;
+        let end = start.checked_add(symbol.size())?;
+        Some(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+    };
+    Ok(range().and_then(|range| data.get(range)))
 }
 
 fn function_symbols(
