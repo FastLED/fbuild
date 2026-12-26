@@ -200,6 +200,7 @@ fn format_markdown_report_emits_tables() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: Some("fw.map".into()),
         total_flash: 100,
@@ -268,6 +269,7 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
     // operator|| is a real C++ name shape that demangles with pipes.
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 10,
@@ -311,6 +313,7 @@ fn format_markdown_report_renders_referenced_by_column() {
     };
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 11309,
@@ -385,6 +388,7 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
     };
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 11_309,
@@ -550,6 +554,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
     all.extend(callees);
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "test.elf".into(),
         map_path: None,
         total_flash: 12_860,
@@ -598,6 +603,7 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 10,
@@ -640,6 +646,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 1_200,
@@ -723,6 +730,7 @@ fn sidecar_disabled_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 1_000,
@@ -772,6 +780,7 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 10,

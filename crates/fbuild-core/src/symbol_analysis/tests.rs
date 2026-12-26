@@ -461,6 +461,7 @@ fn retain_loaded_symbols_drops_boundary_markers() {
     ];
     let mut map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fixture.elf".into(),
         map_path: None,
         total_flash: 0,
@@ -660,6 +661,7 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
     // non-ELF input), leave the map untouched rather than empty it.
     let mut map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fixture.elf".into(),
         map_path: None,
         total_flash: 0x40,
@@ -693,6 +695,7 @@ fn find_symbol_dispatches_correctly() {
     other.mangled = "_ZN2ns5otherEv".to_string();
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "x.elf".into(),
         map_path: None,
         total_flash: 175,

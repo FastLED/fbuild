@@ -44,6 +44,7 @@ pub(super) fn refr(archive: Option<&str>, object: &str) -> SymbolReference {
 pub(super) fn map(symbols: Vec<FineGrainedSymbol>) -> FineGrainedSymbolMap {
     FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "test.elf".to_string(),
         map_path: None,
         total_flash: symbols.iter().map(|s| s.size).sum(),

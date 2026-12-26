@@ -172,6 +172,10 @@ pub struct FineGrainedSymbolMap {
     /// checked against the ELF (FastLED/fbuild#2679).
     #[serde(default)]
     pub attribution: AnalysisPass,
+    /// What made the readable names: the path of a `c++filt`, or `built-in`
+    /// (FastLED/fbuild#2687).
+    #[serde(default)]
+    pub demangler: Option<String>,
     pub elf_path: String,
     pub map_path: Option<String>,
     pub total_flash: u64,
@@ -656,6 +660,7 @@ pub fn build_fine_grained_map_with_synth(
     let mut map = FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
         attribution: AnalysisPass::default(),
+        demangler: None,
         elf_path,
         map_path,
         total_flash: 0,

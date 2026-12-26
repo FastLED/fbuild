@@ -765,12 +765,18 @@ fn node_width(n: &GraphNode) -> Option<f64> {
     Some((base * 0.7).clamp(1.0, 4.5))
 }
 
+/// At most 64 characters, for a node label. Cuts between characters: a name
+/// may contain any Unicode text (FastLED/fbuild#2687).
+fn shorten(name: &str) -> String {
+    if name.chars().count() <= 64 {
+        return name.to_string();
+    }
+    let kept: String = name.chars().take(63).collect();
+    format!("{kept}…")
+}
+
 fn format_root_label(demangled: &str, size: u64) -> String {
-    let truncated = if demangled.len() > 64 {
-        format!("{}…", &demangled[..63])
-    } else {
-        demangled.to_string()
-    };
+    let truncated = shorten(demangled);
     format!("{truncated}\n{size} B")
 }
 
