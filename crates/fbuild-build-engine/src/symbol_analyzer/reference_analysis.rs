@@ -366,6 +366,27 @@ mod tests {
         assert_eq!(edge.target.address, 0x400);
     }
     #[test]
+    fn xtensa_l32r_literal_value_is_a_reference() {
+        // -mlongcalls: objdump prints the literal's value in parentheses,
+        // and `callx8` itself has no annotation (FastLED/fbuild#2667).
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x403763f4, 32, 'T', "call_start_cpu0".into()),
+                (0x4200cee4, 619, 'T', "system_early_init".into()),
+            ],
+            vec!["call_start_cpu0".into(), "system_early_init".into()],
+            vec![],
+        );
+        let disassembly = "403763f4 <call_start_cpu0>:\n\
+            403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
+            403763fd:\t0008e0        \tcallx8\ta8\n";
+        assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
+        assert_eq!(map.symbols[1].called_by, vec!["call_start_cpu0"]);
+        assert_eq!(map.reference_analysis.edges[0].target.source, "nm");
+    }
+    #[test]
     fn same_name_local_fragment_owners_require_matching_object_provenance() {
         let mut map = build_fine_grained_map(
             "x".into(),
