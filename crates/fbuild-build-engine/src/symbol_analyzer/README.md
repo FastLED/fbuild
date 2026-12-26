@@ -26,3 +26,4 @@ vtables, including AVR word addresses and ARM Thumb pointers.
 `reference_analysis.rs` attributes disassembly by address and name, classifies
 weak objects from their ELF sections, and records confirmed entry roots and
 unexplained retention without guessing linker `KEEP` rules.
+`disassembly_tests.rs` holds its per-architecture objdump fixtures.

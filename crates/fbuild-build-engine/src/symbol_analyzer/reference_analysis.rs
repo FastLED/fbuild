@@ -21,11 +21,76 @@ fn identity(map: &FineGrainedSymbolMap, name: &str, address: u64, arm: bool) -> 
         })
 }
 
+/// The symbol objdump names at the end of an instruction line.
+struct Annotation<'a> {
+    name: &'a str,
+    /// Address of the symbol itself, without the printed offset.
+    base: u64,
+    offset: u64,
+}
+
+/// Parse an instruction (mnemonic and operands) into the reference it makes.
+///
+/// `None` for everything that names a symbol without referring to it: mapping
+/// symbols, PLT stubs, bare addresses, literal-pool slots, and branches to the
+/// inside of a function.
+fn annotation(instruction: &str) -> Option<Annotation<'_>> {
+    let instruction = instruction.trim();
+    let mnemonic = instruction.split_whitespace().next()?;
+    let close = instruction.rfind('>')?;
+    let open = instruction[..close].rfind('<')?;
+    let label = &instruction[open + 1..close];
+    if label.contains("-0x")
+        || label.ends_with("@plt")
+        || label.starts_with('$')
+        || label.starts_with("0x")
+    {
+        return None;
+    }
+    // The address stands before the label: after a space (`# 4200f008 <`),
+    // a comma (`beqz a5,42000100 <`), or, for the value of an Xtensa `l32r`,
+    // a parenthesis (`(4200cee4 <`).
+    let address = instruction[..open]
+        .trim_end()
+        .rsplit([' ', '\t', ',', '('])
+        .next()?;
+    let address = u64::from_str_radix(address.trim_start_matches("0x"), 16).ok()?;
+    let (name, offset) = match label.split_once("+0x") {
+        Some((name, offset)) => (name, u64::from_str_radix(offset, 16).ok()?),
+        None => (label, 0),
+    };
+    // The only label of a PC-relative load is the pool slot, not its value.
+    let is_l32r_value = instruction[..open].contains("> (");
+    if mnemonic.starts_with("l32r") && !is_l32r_value
+        || mnemonic.starts_with("ldr") && instruction.contains("[pc")
+    {
+        return None;
+    }
+    // Only an operand can point into an object; a jump to an offset is a
+    // branch inside a function, or data read as code.
+    let is_data_operand = is_l32r_value
+        || instruction[..open].contains(" # ") && !mnemonic.starts_with('j')
+        || matches!(mnemonic, "lds" | "sts");
+    if offset != 0 && !is_data_operand {
+        return None;
+    }
+    Some(Annotation {
+        name,
+        base: address.checked_sub(offset)?,
+        offset,
+    })
+}
+
 pub(super) fn attribute_disassembly(
     map: &mut FineGrainedSymbolMap,
     text: &str,
     arm: bool,
 ) -> usize {
+    struct Row {
+        id: SymbolIdentity,
+        size: u64,
+        is_code: bool,
+    }
     let index: std::collections::BTreeMap<_, _> = map
         .symbols
         .iter()
@@ -33,21 +98,17 @@ pub(super) fn attribute_disassembly(
         .map(|s| {
             (
                 (s.mangled.clone(), normalized(s.address, arm)),
-                SymbolIdentity::from(s),
+                Row {
+                    id: SymbolIdentity::from(s),
+                    size: s.size,
+                    is_code: matches!(s.sym_type, 'T' | 't' | 'W' | 'w'),
+                },
             )
         })
         .collect();
-    let resolve = |name: &str, address: u64| {
-        index
-            .get(&(name.to_string(), address))
-            .cloned()
-            .unwrap_or_else(|| SymbolIdentity {
-                name: name.into(),
-                address,
-                source: "external".into(),
-            })
-    };
-    let mut current: Option<SymbolIdentity> = None;
+    let row_at = |name: &str, address: u64| index.get(&(name.to_string(), address));
+    // The function being read, and the first address behind it.
+    let mut current: Option<(&Row, u64)> = None;
     let mut seen = BTreeSet::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -60,60 +121,68 @@ pub(super) fn attribute_disassembly(
                 u64::from_str_radix(header.0.trim_start_matches("0x"), 16),
                 header.1.strip_suffix('>'),
             ) {
-                current = Some(resolve(name, normalized(address, arm)));
+                let address = normalized(address, arm);
+                current = row_at(name, address).map(|row| (row, address + row.size));
                 continue;
             }
         }
-        let Some(source) = current.as_ref() else {
+        let Some((source, end)) = current else {
             continue;
         };
-        if source.source == "external" {
+        let Some((at, instruction)) = trimmed.split_once(':') else {
+            continue;
+        };
+        // Code behind the function has no sized symbol of its own.
+        if u64::from_str_radix(at, 16).is_ok_and(|at| at >= end) {
             continue;
         }
-        let Some((_, instruction)) = trimmed.split_once(':') else {
+        let Some(annotation) = annotation(instruction) else {
             continue;
         };
-        let Some(close) = instruction.rfind('>') else {
-            continue;
+        let base = normalized(annotation.base, arm);
+        let row = row_at(annotation.name, base);
+        let target = match row {
+            Some(row) => {
+                // objdump names the nearest symbol below, however far away.
+                if annotation.offset != 0 && annotation.offset >= row.size {
+                    continue;
+                }
+                // A store cannot target code: objdump printed the address a
+                // base register held earlier.
+                if row.is_code && is_store(instruction) {
+                    continue;
+                }
+                row.id.clone()
+            }
+            // An offset from a label without a size says nothing. Address 0
+            // is a null pointer with the name of a symbol whose value is 0.
+            None if annotation.offset != 0 || base == 0 => continue,
+            None => SymbolIdentity {
+                name: annotation.name.into(),
+                address: base,
+                source: "external".into(),
+            },
         };
-        let Some(open) = instruction[..close].rfind('<') else {
-            continue;
-        };
-        let name = &instruction[open + 1..close];
-        if name.contains("+0x")
-            || name.contains("-0x")
-            || name.ends_with("@plt")
-            || name.starts_with('$')
-        {
-            continue;
-        }
-        let Some(address_text) = instruction[..open].split_whitespace().last() else {
-            continue;
-        };
-        // Xtensa prints an `l32r` literal's value as `(4200cee4 <name>)`.
-        let address_text = address_text
-            .trim_start_matches('(')
-            .trim_start_matches("0x");
-        let Ok(address) = u64::from_str_radix(address_text, 16) else {
-            continue;
-        };
-        let target = resolve(name, normalized(address, arm));
-        // A null pointer, printed with the name of a symbol whose value is 0.
-        if target.address == 0 && target.source == "external" {
-            continue;
-        }
-        if source == &target || !seen.insert((source.clone(), target.clone())) {
+        if source.id == target || !seen.insert((source.id.clone(), target.clone())) {
             continue;
         }
         map.reference_analysis.edges.push(ReferenceEdge {
-            source: source.clone(),
+            source: source.id.clone(),
             target,
             kind: ReferenceKind::Disassembly,
-            offset: None,
+            offset: (annotation.offset != 0).then_some(annotation.offset),
         });
     }
     populate_legacy_lists(map);
     seen.len()
+}
+
+/// RISC-V stores, the ones objdump annotates from a tracked register.
+fn is_store(instruction: &str) -> bool {
+    matches!(
+        instruction.split_whitespace().next(),
+        Some("sb" | "sh" | "sw" | "sd" | "fsw" | "fsd")
+    )
 }
 
 fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
@@ -324,6 +393,10 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
 }
 
 #[cfg(test)]
+#[path = "disassembly_tests.rs"]
+mod disassembly_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -388,8 +461,8 @@ mod tests {
             vec![],
         );
         let disassembly = "403763f4 <call_start_cpu0>:\n\
-            403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
-            403763fd:\t0008e0        \tcallx8\ta8\n";
+            403763fa:\tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
+            403763fd:\tcallx8\ta8\n";
         assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
         assert_eq!(map.symbols[1].called_by, vec!["call_start_cpu0"]);
         assert_eq!(map.reference_analysis.edges[0].target.source, "nm");
