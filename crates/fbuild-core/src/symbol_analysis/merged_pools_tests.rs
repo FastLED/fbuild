@@ -34,7 +34,7 @@ Linker script and memory map
                 0x3fc96f20       0x52 /b/libx.a(b.o)
  .rodata.__func__$0
                 0x3fc96f20       0x20 /b/libx.a(b.o)
- *fill*         0x3fc96f40        0x4 
+ *fill*         0x3fc96f40        0x4
  .rodata.c.str1.1
                 0x3fc96f44       0xdc /b/liby.a(c.o)
                                  0x18 (size before relaxing)
