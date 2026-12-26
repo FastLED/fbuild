@@ -16,6 +16,7 @@ mod identity;
 mod liveness;
 mod ndjson;
 mod restart_diag;
+mod spawn_watch;
 mod startup_log;
 mod types;
 pub use identity::warn_if_daemon_identity_mismatch;
@@ -1293,6 +1294,161 @@ async fn probe_running_daemon(
     DaemonProbe::NotRunning
 }
 
+/// Spawn one daemon for [`spawn_attempts`].
+///
+/// A spawn failure is reported and handed back as `None` while a later attempt
+/// may still work; it only ends the retry as an error on the last attempt.
+async fn spawn_one<F, Fut>(
+    spawn: &mut F,
+    attempt: usize,
+    attempts: usize,
+) -> fbuild_core::Result<Option<u32>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = fbuild_core::Result<u32>>,
+{
+    match spawn().await {
+        Ok(pid) => Ok(Some(pid)),
+        Err(error) => {
+            tracing::warn!("daemon spawn attempt {} failed: {}", attempt + 1, error);
+            if attempt + 1 >= attempts {
+                Err(error)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Wait out one attempt and interpret what happened to the daemon it spawned.
+///
+/// `Some(pid)` when this call's daemon answers (`pid` is the one it spawned).
+/// `None` when the attempt is over and the caller should retry: the spawned
+/// daemon either never answered within its budget, or it exited before that
+/// (FastLED/fbuild#2640), which `died_early` records so the final error can
+/// say so.
+async fn await_spawned(
+    client: &DaemonClient,
+    spawned_pid: u32,
+    died_early: &mut bool,
+) -> fbuild_core::Result<Option<u32>> {
+    let readiness = startup_log::readiness_timeout_secs();
+    match spawn_watch::wait_for_spawned_daemon(
+        client,
+        spawned_pid,
+        std::time::Duration::from_secs(readiness),
+    )
+    .await?
+    {
+        spawn_watch::SpawnWait::Healthy => {
+            tracing::info!("daemon started successfully (spawned pid {spawned_pid})");
+            Ok(Some(spawned_pid))
+        }
+        spawn_watch::SpawnWait::Exited => {
+            // FastLED/fbuild#2640: the daemon this CLI spawned is gone within
+            // its readiness budget (it gave up on the cache-root writer lock,
+            // or crashed on start). Waiting on a silent endpoint for the rest
+            // of the budget cannot help, so the caller starts the next daemon
+            // instead of reporting this one after ~10 s per attempt.
+            *died_early = true;
+            tracing::warn!("spawned daemon (pid {spawned_pid}) exited before it became healthy");
+            Ok(None)
+        }
+        spawn_watch::SpawnWait::TimedOut => {
+            tracing::warn!(
+                "daemon did not become healthy within {}s after spawn",
+                readiness
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// What the three spawn attempts of [`start_daemon`] produced.
+#[derive(Debug, Default)]
+struct SpawnAttempts {
+    /// The pid of a daemon that became healthy, when one did.
+    healthy: Option<u32>,
+    /// Whether a spawned daemon exited before its readiness budget ran out
+    /// instead of answering (FastLED/fbuild#2640).
+    died_early: bool,
+}
+
+/// Run the three spawn attempts of [`start_daemon`] with exponential backoff
+/// (matching the Python behavior: `[0.0s, 0.5s, 2.0s]` between attempts).
+///
+/// `spawn` is a parameter so the retry loop can be driven by a spawner a test
+/// controls: the recovery path below it retires the daemon named by the pid
+/// file, which no test may do on a machine where a real daemon is running.
+async fn spawn_attempts<F, Fut>(
+    client: &DaemonClient,
+    mut spawn: F,
+) -> fbuild_core::Result<SpawnAttempts>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = fbuild_core::Result<u32>>,
+{
+    let backoff_delays = [0.0, 0.5, 2.0];
+    let mut died_early = false;
+
+    for (attempt, &delay) in backoff_delays.iter().enumerate() {
+        if attempt > 0 {
+            tracing::info!(
+                "spawn attempt {}/{} (backoff {:.1}s)",
+                attempt + 1,
+                backoff_delays.len(),
+                delay
+            );
+            tokio::time::sleep(std::time::Duration::from_secs_f64(delay)).await;
+        }
+
+        // FastLED/fbuild#1010 single-flight: a concurrent `fbuild` invocation
+        // may have started the daemon in the interim (common in CI / parallel
+        // builds). Re-check health before spawning so we adopt the existing
+        // daemon instead of piling on a redundant spawn. The daemon side
+        // (bind-before-heavy-init + fast yield) makes any duplicate that does
+        // slip through cheap.
+        if client.health().await {
+            tracing::info!("adopted concurrently-started daemon");
+            return Ok(SpawnAttempts::default());
+        }
+
+        let Some(spawned_pid) = spawn_one(&mut spawn, attempt, backoff_delays.len()).await? else {
+            continue;
+        };
+
+        // Poll health until the readiness deadline.
+        //
+        // FastLED/fbuild#1208: this budget must be wall-clock, not
+        // iteration-count. The previous `for _ in 0..100` with a 100ms sleep
+        // was documented as "up to 10 seconds", which only holds when
+        // `health()` returns immediately — true when the port is *refused*.
+        // When the endpoint instead *times out* (the CLI polling a port no
+        // daemon of its own version owns — e.g. a locally-built 2.5.4 CLI
+        // that spawned a PATH-resolved 2.5.2 `fbuild-daemon`, since
+        // `daemon_endpoint_key` hashes the crate version), each `health()`
+        // burns its own ~2s request timeout. 100 iterations then took ~3.5
+        // minutes per attempt and ~10 minutes across all three, with no
+        // output — indistinguishable from a wedged build.
+        //
+        // FastLED/fbuild#1480: the budget stretches while the daemon reports
+        // `starting`, so a spawned daemon that is initializing slowly (40+ s
+        // of embedded zccache bring-up in #1462) is waited on instead of being
+        // respawned and then reported as failed.
+        if let Some(pid) = await_spawned(client, spawned_pid, &mut died_early).await? {
+            return Ok(SpawnAttempts {
+                healthy: Some(pid),
+                died_early,
+            });
+        }
+    }
+
+    Ok(SpawnAttempts {
+        healthy: None,
+        died_early,
+    })
+}
+
 /// Spawn the daemon (or adopt one a concurrent caller started). Returns the
 /// pid this call spawned, or `None` when it adopted an existing daemon.
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
@@ -1318,78 +1474,11 @@ async fn start_daemon(client: &DaemonClient) -> fbuild_core::Result<Option<u32>>
     // Winner: `_spawn_guard` is held alive through the spawn + readiness poll
     // below so no other caller starts a redundant daemon while we're mid-spawn.
 
-    // Retry daemon spawn up to 3 times with exponential backoff
-    // (matches Python behavior: [0.0s, 0.5s, 2.0s] delays between attempts)
-    let backoff_delays = [0.0, 0.5, 2.0];
     // Daemon-log lines from here on explain a failure below (#1627).
     let spawn_started = startup_log::log_timestamp(std::time::SystemTime::now());
-
-    for (attempt, &delay) in backoff_delays.iter().enumerate() {
-        if attempt > 0 {
-            tracing::info!(
-                "spawn attempt {}/{} (backoff {:.1}s)",
-                attempt + 1,
-                backoff_delays.len(),
-                delay
-            );
-            tokio::time::sleep(std::time::Duration::from_secs_f64(delay)).await;
-        }
-
-        // FastLED/fbuild#1010 single-flight: a concurrent `fbuild` invocation
-        // may have started the daemon in the interim (common in CI / parallel
-        // builds). Re-check health before spawning so we adopt the existing
-        // daemon instead of piling on a redundant spawn. The daemon side
-        // (bind-before-heavy-init + fast yield) makes any duplicate that does
-        // slip through cheap.
-        if client.health().await {
-            tracing::info!("adopted concurrently-started daemon");
-            return Ok(None);
-        }
-
-        let spawned_pid = match spawn_daemon_process().await {
-            Ok(pid) => pid,
-            Err(e) => {
-                tracing::warn!("daemon spawn attempt {} failed: {}", attempt + 1, e);
-                if attempt + 1 >= backoff_delays.len() {
-                    return Err(e);
-                }
-                continue;
-            }
-        };
-
-        // Poll health until the readiness deadline.
-        //
-        // FastLED/fbuild#1208: this budget must be wall-clock, not
-        // iteration-count. The previous `for _ in 0..100` with a 100ms sleep
-        // was documented as "up to 10 seconds", which only holds when
-        // `health()` returns immediately — true when the port is *refused*.
-        // When the endpoint instead *times out* (the CLI polling a port no
-        // daemon of its own version owns — e.g. a locally-built 2.5.4 CLI
-        // that spawned a PATH-resolved 2.5.2 `fbuild-daemon`, since
-        // `daemon_endpoint_key` hashes the crate version), each `health()`
-        // burns its own ~2s request timeout. 100 iterations then took ~3.5
-        // minutes per attempt and ~10 minutes across all three, with no
-        // output — indistinguishable from a wedged build.
-        //
-        // FastLED/fbuild#1480: the budget stretches while the daemon reports
-        // `starting`, so a spawned daemon that is initializing slowly (40+ s
-        // of embedded zccache bring-up in #1462) is waited on instead of being
-        // respawned and then reported as failed.
-        if client
-            .wait_until_healthy(std::time::Duration::from_secs(
-                startup_log::readiness_timeout_secs(),
-            ))
-            .await?
-        {
-            tracing::info!("daemon started successfully (spawned pid {spawned_pid})");
-            return Ok(Some(spawned_pid));
-        }
-
-        tracing::warn!(
-            "daemon did not become healthy within {}s after spawn attempt {}",
-            startup_log::readiness_timeout_secs(),
-            attempt + 1
-        );
+    let attempts = spawn_attempts(client, spawn_daemon_process).await?;
+    if let Some(pid) = attempts.healthy {
+        return Ok(Some(pid));
     }
 
     // FastLED/fbuild#1627: three failed attempts are not the end when the
@@ -1429,10 +1518,17 @@ async fn start_daemon(client: &DaemonClient) -> fbuild_core::Result<Option<u32>>
     }
 
     let readiness_secs = startup_log::readiness_timeout_secs();
+    let early_exit_note = if attempts.died_early {
+        "\n\nAt least one spawned daemon exited before its readiness budget ran out \
+         (its own log lines above name why), so the next attempt started earlier \
+         instead of waiting on an endpoint nobody owned (FastLED/fbuild#2640)."
+    } else {
+        ""
+    };
     Err(fbuild_core::FbuildError::DaemonError(format!(
         "daemon did not become healthy after 3 spawn attempts \
          ({readiness_secs}s each). This is a daemon problem, not a defect in the code \
-         being built — no compilation was attempted.\n{}{}\n\nIf the daemon executable above is \
+         being built — no compilation was attempted.\n{}{}{}\n\nIf the daemon executable above is \
          not the one \
          you expect, that is the likely cause: the endpoint port is derived from the daemon \
          version (FastLED/fbuild#1009), so a version-mismatched daemon listens on a different \
@@ -1441,6 +1537,7 @@ async fn start_daemon(client: &DaemonClient) -> fbuild_core::Result<Option<u32>>
          instead of resolving `fbuild-daemon` from PATH.{}{}",
         runtime_diagnostic(),
         wedged_daemon_hint(),
+        early_exit_note,
         leftover_note,
         startup_log::startup_problems_note(&spawn_started)
     )))
