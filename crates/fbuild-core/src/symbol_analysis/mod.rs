@@ -22,6 +22,7 @@
 mod allocated;
 pub mod callgraph;
 pub mod check;
+mod coverage;
 mod cref;
 pub mod graph;
 mod image_sections;
@@ -43,6 +44,10 @@ use serde::{Deserialize, Serialize};
 
 pub use allocated::retain_allocated_ranges;
 pub use check::check_report;
+#[cfg(test)]
+use coverage::union_spans;
+pub use coverage::{NmCoverage, nm_coverage};
+use coverage::{nm_range_covers, placed_coverage};
 pub use cref::{SymbolReference, parse_cref_table};
 pub use graph::{
     BackrefGraph, GraphConfig, GraphDepth, GraphEdge, GraphNode, NodeKind, TuIndex,
@@ -595,16 +600,12 @@ pub fn build_fine_grained_map_with_synth(
     );
     let sections = rollup_sections(&ranges, table);
 
-    // Track addresses that nm covers so map-derived rows don't double-
-    // count text bytes that nm already enumerated. Map ranges that
-    // overlap an nm-covered range are skipped from synthesis.
-    let nm_covered = nm_coverage(&nm_rows);
-
-    // TLS and ordinary storage can share the same address. A map object
-    // may explain a symbol only within the ELF-selected output section.
+    // TLS and ordinary storage can share the same address. Use the same
+    // placement for both map suppression and object attribution.
+    let placements = table.place_rows(&nm_rows);
+    let nm_covered = placed_coverage(&nm_rows, &placements);
     let index = index_ranges_by_section(&ranges, table);
     let mut symbols = Vec::with_capacity(nm_rows.len());
-    let placements = table.place_rows(&nm_rows);
     for (((addr, size, sym_type, mangled), demangled), place) in
         nm_rows.into_iter().zip(demangled).zip(placements)
     {
@@ -708,7 +709,7 @@ pub fn build_fine_grained_map_with_synth(
 /// is the right granularity because each landed at its own address.
 pub fn collect_map_derived_owners(
     ranges: &[InputSectionRange],
-    nm_covered: &BTreeMap<u64, u64>,
+    nm_covered: &NmCoverage,
     table: &SectionTable,
 ) -> Vec<(usize, String, u64)> {
     let mut out = Vec::new();
@@ -716,7 +717,10 @@ pub fn collect_map_derived_owners(
         if !table.contains_range(r) {
             continue;
         }
-        if nm_range_covers(nm_covered, r.addr, r.size) {
+        if nm_covered
+            .get(&r.output_section)
+            .is_some_and(|covered| nm_range_covers(covered, r.addr, r.size))
+        {
             continue;
         }
         let Some(owner) = r
@@ -730,44 +734,6 @@ pub fn collect_map_derived_owners(
     }
     out
 }
-
-/// Disjoint start -> length intervals for map owner lookup. Nested symbols
-/// and shorter aliases must never shorten the covered prefix.
-pub fn nm_coverage(rows: &[(u64, u64, char, String)]) -> BTreeMap<u64, u64> {
-    let mut spans: Vec<_> = rows
-        .iter()
-        .filter(|r| r.1 != 0)
-        .map(|r| (r.0, r.0.saturating_add(r.1)))
-        .collect();
-    spans.sort_unstable();
-    let mut covered = BTreeMap::<u64, u64>::new();
-    for (start, end) in spans {
-        if let Some(mut last) = covered.last_entry() {
-            let base = *last.key();
-            if start - base <= *last.get() {
-                let length = (*last.get()).max(end - base);
-                last.insert(length);
-                continue;
-            }
-        }
-        covered.insert(start, end - start);
-    }
-    covered
-}
-
-/// Return true when any nm-listed symbol's address range overlaps
-/// `[addr, addr + size)`.
-fn nm_range_covers(nm_covered: &BTreeMap<u64, u64>, addr: u64, size: u64) -> bool {
-    if size == 0 {
-        return false;
-    }
-    let end = addr.saturating_add(size);
-    nm_covered
-        .range(..end)
-        .next_back()
-        .is_some_and(|(&start, &length)| start.saturating_add(length) > addr)
-}
-
 #[cfg(test)]
 mod merged_pool_tests;
 #[cfg(test)]

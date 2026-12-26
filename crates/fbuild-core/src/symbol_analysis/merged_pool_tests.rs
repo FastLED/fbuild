@@ -30,6 +30,63 @@ Linker script and memory map
 ";
 
 #[test]
+fn overlay_coverage_only_suppresses_the_bound_sections_pool() {
+    let mut ranges = parse_linker_map(MERGED_STRING_MAP);
+    ranges.truncate(1);
+    let mut other = ranges[0].clone();
+    other.output_section = ".large".into();
+    other.object = "large.o".into();
+    other.merged.clear();
+    ranges.push(other);
+    let section = |name: &str, size| ElfSection {
+        name: name.into(),
+        addr: 0x2000,
+        load_addr: 0x2000,
+        size,
+        has_contents: true,
+        writable: false,
+        executable: false,
+    };
+    let mut table = SectionTable::new(
+        vec![section(".rodata", 0x75), section(".large", 0x100)],
+        false,
+    );
+    let row = (0x2000, 0x75, 'R', "bound".into());
+    table.bind_symbol(&row, 1);
+    let report = build_fine_grained_map_with_synth(
+        "fw".into(),
+        None,
+        vec![row],
+        vec!["bound".into()],
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    assert_eq!(report.symbols.len(), 2);
+    assert_eq!(report.symbols[0].object.as_deref(), Some("large.o"));
+    assert_eq!(report.symbols[1].output_section.as_deref(), Some(".rodata"));
+    assert_eq!(report.symbols[1].shares.len(), 2);
+}
+
+#[test]
+fn map_only_pool_omits_zero_byte_shares_before_the_next_range() {
+    let ranges = parse_linker_map(
+        "Linker script and memory map\n\n\
+.rodata 0x2000 0xe\n\
+ .rodata.fa.str1.1 0x2000 0x2 a.o\n  0x1 (size before relaxing)\n .rodata.fb.str1.1 0x2002 0x0 b.o\n  0x1 (size before relaxing)\n .rodata.fc.str1.1 0x2002 0x0 c.o\n  0x1 (size before relaxing)\n .rodata.next 0x2002 0xc next.o\n",
+    );
+    let map = build_fine_grained_map("fw".into(), None, vec![], vec![], ranges);
+    assert_eq!(map.symbols.len(), 2);
+    let pool = map.symbols.iter().find(|s| s.address == 0x2000).unwrap();
+    assert_eq!(pool.shares.len(), 2);
+    assert!(pool.shares.iter().all(|s| s.bytes == 1));
+    assert_eq!(map.total_flash, 14);
+}
+
+#[test]
 fn merged_string_pool_is_apportioned_across_its_contributors() {
     let ranges = parse_linker_map(MERGED_STRING_MAP);
     let map = build_fine_grained_map(

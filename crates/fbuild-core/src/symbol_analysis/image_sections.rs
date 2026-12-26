@@ -134,15 +134,15 @@ impl SectionTable {
                 } else {
                     // Teensy and Pico boot metadata and CH32 constructor
                     // tables carry SHF_WRITE even when linked in place in flash.
-                    let flash_metadata = matches!(
-                        section.name.as_str(),
-                        ".text.headers"
-                            | ".ota"
-                            | ".partition"
-                            | ".init_array"
-                            | ".preinit_array"
-                            | ".fini_array"
-                    );
+                    // Limit the constructor exception to the CH32 low flash
+                    // alias. RAM-linked images also have matching LMAs and VMAs.
+                    let flash_metadata = match section.name.as_str() {
+                        ".text.headers" | ".ota" | ".partition" => true,
+                        ".init_array" | ".preinit_array" | ".fini_array" => {
+                            section.addr < 0x0010_0000
+                        }
+                        _ => false,
+                    };
                     !section.has_contents
                         || section.load_addr != section.addr
                         || (section.writable && !flash_metadata)
@@ -188,10 +188,11 @@ impl SectionTable {
                     let key = (*addr, *size, name.clone());
                     if let Some(indices) = self.bindings.get(&key) {
                         let next = used.entry(key).or_insert(0usize);
-                        let ordinal = *indices.get(*next)?;
-                        *next += 1;
-                        let entry = self.entries.iter().find(|e| e.ordinal == ordinal)?;
-                        return Self::place_entry(Some(entry), *letter);
+                        if let Some(&ordinal) = indices.get(*next) {
+                            *next += 1;
+                            let entry = self.entries.iter().find(|e| e.ordinal == ordinal)?;
+                            return Self::place_entry(Some(entry), *letter);
+                        }
                     }
                 }
                 self.place_symbol(*addr, *letter)

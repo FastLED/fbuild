@@ -84,6 +84,43 @@ fn equal_load_and_run_addresses_do_not_hide_writable_data() {
 }
 
 #[test]
+fn writable_constructor_tables_in_sram_count_as_static_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".data", 0x2000_0000, 0x2000_0000, 256, W),
+            section(".init_array", 0x2000_0100, 0x2000_0100, 4, W),
+            section(".preinit_array", 0x2000_0104, 0x2000_0104, 4, W),
+            section(".fini_array", 0x2000_0108, 0x2000_0108, 4, W),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 268);
+    assert!(table.place_pool(".init_array").unwrap().in_ram);
+}
+
+#[test]
+fn exhausted_overlay_binding_falls_back_to_address_placement() {
+    let mut table = SectionTable::new(
+        vec![
+            section(".small", 64, 0, 64, X),
+            section(".large", 64, 256, 256, X),
+        ],
+        false,
+    );
+    let row = (64, 8, 'T', "duplicate".into());
+    table.bind_symbol(&row, 1);
+    let placed = table.place_rows(&[row.clone(), row]);
+    assert_eq!(
+        placed[0].as_ref().unwrap().section.as_deref(),
+        Some(".large")
+    );
+    assert_eq!(
+        placed[1].as_ref().unwrap().section.as_deref(),
+        Some(".small")
+    );
+}
+
+#[test]
 fn elf_section_identity_beats_overlay_size_and_address() {
     use crate::symbol_analysis::{PlacementInput, build_fine_grained_map_with_synth, check_report};
     let mut table = SectionTable::new(
