@@ -90,10 +90,18 @@ pub(super) fn attribute_disassembly(
         let Some(address_text) = instruction[..open].split_whitespace().last() else {
             continue;
         };
-        let Ok(address) = u64::from_str_radix(address_text.trim_start_matches("0x"), 16) else {
+        // Xtensa prints an `l32r` literal's value as `(4200cee4 <name>)`.
+        let address_text = address_text
+            .trim_start_matches('(')
+            .trim_start_matches("0x");
+        let Ok(address) = u64::from_str_radix(address_text, 16) else {
             continue;
         };
         let target = resolve(name, normalized(address, arm));
+        // A null pointer, printed with the name of a symbol whose value is 0.
+        if target.address == 0 && target.source == "external" {
+            continue;
+        }
         if source == &target || !seen.insert((source.clone(), target.clone())) {
             continue;
         }
@@ -364,6 +372,61 @@ mod tests {
         let edge = &map.reference_analysis.edges[0];
         assert_eq!(edge.target.source, "external");
         assert_eq!(edge.target.address, 0x400);
+    }
+    #[test]
+    fn xtensa_l32r_literal_value_is_a_reference() {
+        // -mlongcalls: objdump prints the literal's value in parentheses,
+        // and `callx8` itself has no annotation (FastLED/fbuild#2667).
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x403763f4, 32, 'T', "call_start_cpu0".into()),
+                (0x4200cee4, 619, 'T', "system_early_init".into()),
+            ],
+            vec!["call_start_cpu0".into(), "system_early_init".into()],
+            vec![],
+        );
+        let disassembly = "403763f4 <call_start_cpu0>:\n\
+            403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
+            403763fd:\t0008e0        \tcallx8\ta8\n";
+        assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
+        assert_eq!(map.symbols[1].called_by, vec!["call_start_cpu0"]);
+        assert_eq!(map.reference_analysis.edges[0].target.source, "nm");
+    }
+    #[test]
+    fn a_null_value_is_no_reference_to_the_symbol_at_address_zero() {
+        // An l32r of the constant 0, and an AVR call to an undefined weak
+        // function: objdump names whatever symbol has the value 0.
+        for line in [
+            "l32r\ta8, 40375164 <_iram_text_start+0xd60> (0 <IDF_TARGET_ESP32S3>)",
+            "call\t0\t; 0x0 <__vectors>",
+        ] {
+            let mut map = build_fine_grained_map(
+                "x".into(),
+                None,
+                vec![(0x100, 16, 'T', "caller".into())],
+                vec!["caller".into()],
+                vec![],
+            );
+            let text = format!("00000100 <caller>:\n 100:\t{line}\n");
+            assert_eq!(attribute_disassembly(&mut map, &text, false), 0, "{line}");
+        }
+    }
+    #[test]
+    fn a_sized_function_at_address_zero_is_still_a_target() {
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x0, 16, 'T', "itcm_first".into()),
+                (0x100, 16, 'T', "caller".into()),
+            ],
+            vec!["itcm_first".into(), "caller".into()],
+            vec![],
+        );
+        let text = "00000100 <caller>:\n 100:\tbl\t0 <itcm_first>\n";
+        assert_eq!(attribute_disassembly(&mut map, text, true), 1);
     }
     #[test]
     fn same_name_local_fragment_owners_require_matching_object_provenance() {
