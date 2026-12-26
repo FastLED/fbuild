@@ -19,7 +19,7 @@ use super::manifest::{
 };
 use super::{
     DownloadProgress, RetryTiming, download_file_with_progress_named, get_with_retry_timed,
-    hex_encode, sha256_file_streaming_async, verify_checksum,
+    hex_encode, host_cache, sha256_file_streaming_async, verify_checksum,
 };
 
 /// Env var that moves the configured mirrors ahead of the primary URL.
@@ -232,6 +232,12 @@ pub(crate) fn manifest_enabled(url: &str) -> bool {
 }
 
 pub(super) async fn resolve_candidates(url: &str) -> Candidates {
+    let mut candidates = resolve_sources(url).await;
+    host_cache::prepend(&mut candidates);
+    candidates
+}
+
+async fn resolve_sources(url: &str) -> Candidates {
     let manifest = if manifest_enabled(url) {
         manifest::current().await
     } else {
@@ -632,7 +638,7 @@ pub(super) async fn get_from_candidates_with_breaker(
         if index != 0 {
             tried_mirrors.push(url.clone());
         }
-        match get_with_retry_timed(client, url, timing).await {
+        match get_with_retry_timed(client, url, host_cache::timing_for(url, timing, timing)).await {
             Ok(bytes) => {
                 if index != 0 {
                     if !accept_mirror_bytes(candidates, url, &bytes) {
@@ -706,7 +712,7 @@ pub(super) async fn download_from_candidates_with_breaker(
             &filename,
             dest_dir,
             on_progress,
-            timing,
+            host_cache::timing_for(url, timing, timing),
         )
         .await
         {
@@ -773,7 +779,7 @@ pub(crate) async fn download_verified_candidates_with_progress(
     let timing = RetryTiming::from_env();
     download_streaming_candidates_with(
         client,
-        urls,
+        &host_cache::prepend_urls(urls),
         filename,
         dest_dir,
         Some(expected_size),
@@ -799,7 +805,7 @@ pub(crate) async fn download_whole_streaming_candidates(
     let mut noop = |_p: &DownloadProgress| {};
     download_streaming_candidates_with(
         client,
-        urls,
+        &host_cache::prepend_urls(urls),
         filename,
         dest_dir,
         None,
@@ -878,6 +884,7 @@ pub(super) async fn download_streaming_candidates_with(
         if let Some(size) = expected_size {
             candidate_timing = candidate_timing.with_max_bytes(size);
         }
+        candidate_timing = host_cache::timing_for(url, candidate_timing, timing);
         match try_streaming_candidate(
             client,
             url,

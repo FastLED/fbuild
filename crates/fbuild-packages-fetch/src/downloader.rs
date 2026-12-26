@@ -891,6 +891,8 @@ pub(crate) use manifest::{
     CACHE_TTL, MirrorManifest, ShardLookup, current as published_manifest, decode_component,
     encode_component, load_with, names_key, names_keys, owner_key,
 };
+#[path = "downloader_host_cache.rs"]
+mod host_cache;
 #[cfg(test)]
 #[path = "downloader_mirror_manifest_tests.rs"]
 mod manifest_tests;

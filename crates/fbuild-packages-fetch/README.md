@@ -202,3 +202,21 @@ to proxied downloads.
 Fleet-side prerequisite: the proxy must have a route that serves the mirror
 key space (`<prefix>/<bucket-key>`) on the runner. Without that route the
 mirror 404s and the downloader falls back to the next URL.
+
+## Host cache in front of every source (forge-ci/gh-runner#1957)
+
+`FBUILD_HOST_CACHE=<base>` names a read-through cache on this machine. It is
+off by default. When set, fbuild first asks for `<base>/<host>/<path>` of the
+source it would try first, GitHub releases included, and then goes on as
+without it. The base must pass the mirror test above, so
+`http://172.17.0.1:7879/<prefix>` also needs `FBUILD_ALLOW_LOCAL_MIRROR_PROXY=1`.
+
+- The cache gets one attempt. A failure, or 60 s without data, moves on to the
+  normal sources.
+- Checksum tests do not change. A download with a known SHA-256 is refused when
+  the cache sends other bytes, and the next source is tried. Where the caller
+  checks only after the download, wrong bytes fail the install, as with any
+  mirror today.
+- URLs with a query are never sent to the cache.
+- The cache must not keep files whose URL can get new content, such as a
+  release tagged `stable`.
