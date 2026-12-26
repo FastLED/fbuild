@@ -391,6 +391,40 @@ mod tests {
         assert_eq!(map.reference_analysis.edges[0].target.source, "nm");
     }
     #[test]
+    fn a_null_value_is_no_reference_to_the_symbol_at_address_zero() {
+        // An l32r of the constant 0, and an AVR call to an undefined weak
+        // function: objdump names whatever symbol has the value 0.
+        for line in [
+            "l32r\ta8, 40375164 <_iram_text_start+0xd60> (0 <IDF_TARGET_ESP32S3>)",
+            "call\t0\t; 0x0 <__vectors>",
+        ] {
+            let mut map = build_fine_grained_map(
+                "x".into(),
+                None,
+                vec![(0x100, 16, 'T', "caller".into())],
+                vec!["caller".into()],
+                vec![],
+            );
+            let text = format!("00000100 <caller>:\n 100:\t{line}\n");
+            assert_eq!(attribute_disassembly(&mut map, &text, false), 0, "{line}");
+        }
+    }
+    #[test]
+    fn a_sized_function_at_address_zero_is_still_a_target() {
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x0, 16, 'T', "itcm_first".into()),
+                (0x100, 16, 'T', "caller".into()),
+            ],
+            vec!["itcm_first".into(), "caller".into()],
+            vec![],
+        );
+        let text = "00000100 <caller>:\n 100:\tbl\t0 <itcm_first>\n";
+        assert_eq!(attribute_disassembly(&mut map, text, true), 1);
+    }
+    #[test]
     fn same_name_local_fragment_owners_require_matching_object_provenance() {
         let mut map = build_fine_grained_map(
             "x".into(),
