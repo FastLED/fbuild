@@ -238,7 +238,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     // synthetic symbols (anonymous rodata pools, etc.) and demangle
     // them in the same c++filt batch as the nm names — single
     // subprocess, single threaded-stdin pass.
-    let nm_covered = fbuild_core::symbol_analysis::nm_coverage(&nm_rows);
+    let nm_covered = fbuild_core::symbol_analysis::nm_coverage(&nm_rows, &elf.sections);
     let synth_owners = collect_map_derived_owners(&ranges, &nm_covered, &elf.sections);
     let synth_mangled: Vec<String> = synth_owners.iter().map(|row| row.mangled.clone()).collect();
     let synth_demangled = if synth_mangled.is_empty() {

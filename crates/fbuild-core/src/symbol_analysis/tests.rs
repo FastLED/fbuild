@@ -369,11 +369,7 @@ fn synthesised_rows_skip_nm_covered_text() {
 
 #[test]
 fn nested_symbols_and_short_aliases_do_not_hide_outer_coverage() {
-    let covered = nm_coverage(&[
-        (0, 100, 'T', "outer".into()),
-        (0, 8, 'T', "alias".into()),
-        (20, 4, 'T', "inner".into()),
-    ]);
+    let covered = union_spans(vec![(0, 100), (0, 8), (20, 24)]);
     assert!(nm_range_covers(&covered, 40, 8));
     assert!(!nm_range_covers(&covered, 100, 8));
 }

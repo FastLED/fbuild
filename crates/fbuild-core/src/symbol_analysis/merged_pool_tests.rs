@@ -30,6 +30,70 @@ Linker script and memory map
 ";
 
 #[test]
+fn overlay_coverage_only_suppresses_the_bound_sections_pool() {
+    let mut ranges = parse_linker_map(MERGED_STRING_MAP);
+    ranges.truncate(1);
+    let mut other = ranges[0].clone();
+    other.output_section = ".large".into();
+    other.object = "large.o".into();
+    other.merged = None;
+    ranges.push(other);
+    let section = |name: &str, size| ElfSection {
+        name: name.into(),
+        addr: 0x2000,
+        load_addr: 0x2000,
+        size,
+        has_contents: true,
+        writable: false,
+        executable: false,
+    };
+    let mut table = SectionTable::new(
+        vec![section(".rodata", 0x75), section(".large", 0x100)],
+        false,
+    );
+    let row = (0x2000, 0x75, 'R', "bound".into());
+    table.bind_symbol(&row, 1);
+    let report = build_fine_grained_map_with_synth(
+        "fw".into(),
+        None,
+        vec![row],
+        vec!["bound".into()],
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &BTreeMap::new(),
+        },
+    );
+    assert_eq!(report.symbols.len(), 3);
+    assert_eq!(report.symbols[0].object.as_deref(), Some("large.o"));
+    for symbol in &report.symbols[1..] {
+        assert_eq!(symbol.output_section.as_deref(), Some(".rodata"));
+    }
+}
+
+#[test]
+fn map_only_pool_omits_zero_byte_shares_before_the_next_range() {
+    let mut ranges = parse_linker_map(MERGED_STRING_MAP);
+    ranges[0].size = 2;
+    let pool = ranges[0].merged.as_mut().unwrap();
+    for contributor in &mut pool.contributions {
+        contributor.size = 1;
+    }
+    pool.contributions.push(merged_pool::MergedContribution {
+        addr: 0x2002,
+        size: 1,
+        archive: None,
+        object: "third.o".into(),
+    });
+    ranges[1].addr = 0x2002;
+    let map = build_fine_grained_map("fw".into(), None, vec![], vec![], ranges);
+    assert_eq!(map.symbols.len(), 4);
+    assert!(map.symbols.iter().all(|s| s.size > 0));
+    assert_eq!(map.total_flash, 14);
+}
+
+#[test]
 fn merged_string_pool_is_apportioned_across_its_contributors() {
     let ranges = parse_linker_map(MERGED_STRING_MAP);
     let map = build_fine_grained_map(
