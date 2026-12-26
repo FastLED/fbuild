@@ -27,6 +27,7 @@ fn ambiguous_lookup_keeps_json_stdout_clean() {
     }
     std::fs::write(&elf, obj.write().unwrap()).unwrap();
 
+    // allow-direct-spawn: CLI test driver checks raw JSON stdout separately from stderr and exit status.
     let output = Command::new(env!("CARGO_BIN_EXE_fbuild"))
         .args(["bloat", "lookup"])
         .arg(&elf)
