@@ -74,3 +74,22 @@ Linker script and memory map
 ";
     assert!(parse_linker_map(text).is_empty());
 }
+
+/// Some linkers list discarded rows in place. One that is smaller than the
+/// section is told by its position: address 0 is taken (FastLED/fbuild#2653).
+#[test]
+fn discarded_row_after_the_first_one_is_dropped() {
+    let text = "\
+Linker script and memory map
+
+.text           0x00000000     0x1000
+ .vectors       0x00000000       0x68 crt.o
+ .text.dead     0x00000000       0x20 path/libFastLED.a(dead.cpp.o)
+ .text.live     0x00000068       0x40 path/libFastLED.a(live.cpp.o)
+";
+    let kept: Vec<_> = parse_linker_map(text)
+        .into_iter()
+        .map(|r| r.input_section)
+        .collect();
+    assert_eq!(kept, [".vectors", ".text.live"]);
+}
