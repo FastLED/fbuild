@@ -94,7 +94,10 @@ def test_only_path(path: str) -> bool:
         "tests" in parts
         or name.startswith(("test_", "tests_"))
         or name in {"test.rs", "tests.rs"}
-        or name.endswith("_test.rs")
+        # The daemon's test modules are `<module>_tests.rs` (a `#[path = ...]`
+        # include exempts them from `ban_std_fs_in_async`), so the plural form
+        # is the repo convention and must be recognised here too.
+        or name.endswith(("_test.rs", "_tests.rs"))
     )
 
 
