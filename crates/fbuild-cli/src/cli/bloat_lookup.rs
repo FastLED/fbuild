@@ -9,16 +9,14 @@
 
 use std::path::PathBuf;
 
-use fbuild_build::symbol_analyzer::{
-    AnalyzeConfig, analyze_elf, default_map_path, discover_elf_in_project,
-};
+use crate::output;
+use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
 use fbuild_core::symbol_analysis::{
     FineGrainedSymbol, FineGrainedSymbolMap, SymbolLookup, SymbolQuery,
 };
 use fbuild_core::{FbuildError, Result};
 
-use crate::output;
-
+use super::map_source::MapSource;
 use super::symbols_cmd::resolve_tool_paths_public;
 
 #[allow(clippy::too_many_arguments)]
@@ -27,7 +25,7 @@ pub async fn run_bloat_lookup(
     symbol: Option<String>,
     symbol_mangled: Option<String>,
     json: bool,
-    map: Option<String>,
+    map: MapSource,
     nm: Option<String>,
     cppfilt: Option<String>,
     build_info: Option<String>,
@@ -61,9 +59,7 @@ pub async fn run_bloat_lookup(
     )
     .await?;
 
-    let map_path_owned = map
-        .map(PathBuf::from)
-        .or_else(|| default_map_path(&elf_path));
+    let map_path_owned = map.resolve(&elf_path);
 
     let cfg = AnalyzeConfig {
         elf_path: &elf_path,

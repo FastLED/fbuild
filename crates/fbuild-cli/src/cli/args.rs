@@ -185,9 +185,8 @@ pub enum Commands {
     Symbols {
         /// ELF file OR project directory.
         input: String,
-        /// Path to the linker map (auto-detected if omitted).
-        #[arg(long)]
-        map: Option<String>,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
         /// Path to `nm` (highest precedence; pass the cross-tool, e.g.
         /// `xtensa-esp32s3-elf-nm`). When omitted, fbuild reads
         /// `nm_path` from `build_info.json` (auto-located near the ELF
@@ -1279,9 +1278,8 @@ pub enum BloatCmd {
         /// either).
         #[arg(long, short = 's')]
         symbol: String,
-        /// Path to the linker map (auto-detected if omitted).
-        #[arg(long)]
-        map: Option<String>,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
         /// Cross-toolchain `nm` (auto-resolved when omitted).
         #[arg(long)]
         nm: Option<String>,
@@ -1339,9 +1337,8 @@ pub enum BloatCmd {
         /// Emit the result as JSON instead of the human text block.
         #[arg(long)]
         json: bool,
-        /// Path to the linker map (auto-detected if omitted).
-        #[arg(long)]
-        map: Option<String>,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
         /// Cross-toolchain `nm` (auto-resolved when omitted).
         #[arg(long)]
         nm: Option<String>,

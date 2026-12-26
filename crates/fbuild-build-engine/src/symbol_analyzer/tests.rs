@@ -205,6 +205,7 @@ fn format_markdown_report_emits_tables() {
         total_flash: 100,
         total_ram: 50,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
                 mangled: "_Z3fooi".into(),
@@ -263,6 +264,7 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
         total_flash: 10,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_ZorRKiS_".into(),
             demangled: "operator|(int const&, int const&)".into(),
@@ -299,6 +301,7 @@ fn format_markdown_report_renders_referenced_by_column() {
         total_flash: 11309,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_vfprintf_r".into(),
             demangled: "_vfprintf_r".into(),
@@ -366,6 +369,7 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
         total_flash: 11_309,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_vfprintf_r".into(),
             demangled: "_vfprintf_r".into(),
@@ -512,6 +516,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
         total_flash: 12_860,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: all,
         sections: Vec::<SectionBytes>::new(),
     };
@@ -556,6 +561,7 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
         total_flash: 10,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "main".into(),
             demangled: "main".into(),
@@ -591,6 +597,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
         total_flash: 1_200,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
                 mangled: "big".into(),
@@ -664,6 +671,7 @@ fn sidecar_disabled_writes_nothing() {
         total_flash: 1_000,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "x".into(),
             demangled: "x".into(),
@@ -706,6 +714,7 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
         total_flash: 10,
         total_ram: 0,
         image_flash: None,
+        attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "main".into(),
             demangled: "main".into(),

@@ -23,6 +23,7 @@ mod allocated;
 pub mod callgraph;
 pub mod cref;
 pub mod graph;
+mod map_check;
 mod map_rows;
 pub mod markers;
 pub mod references;
@@ -40,6 +41,9 @@ pub use cref::{SymbolReference, parse_cref_table};
 pub use graph::{
     BackrefGraph, GraphConfig, GraphDepth, GraphEdge, GraphNode, NodeKind, TuIndex,
     sanitize_filename, sanitize_id,
+};
+pub use map_check::{
+    MapFormatError, MapMismatch, SectionExtent, find_map_mismatch, parse_output_sections,
 };
 pub use markers::{parse_linker_script_symbols, strip_linker_markers, strip_unsized_symbols};
 
@@ -142,6 +146,10 @@ pub struct FineGrainedSymbolMap {
     /// Versioned, address-qualified final-image reference evidence (#1661).
     #[serde(default)]
     pub reference_analysis: ReferenceAnalysis,
+    /// Whether archive and object names come from a linker map that was
+    /// checked against the ELF (FastLED/fbuild#2679).
+    #[serde(default)]
+    pub attribution: AnalysisPass,
     pub elf_path: String,
     pub map_path: Option<String>,
     pub total_flash: u64,
@@ -844,6 +852,7 @@ pub fn build_fine_grained_map_with_synth(
     let (total_flash, total_ram) = totals::region_totals(&symbols);
     FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
+        attribution: AnalysisPass::default(),
         elf_path,
         map_path,
         total_flash,

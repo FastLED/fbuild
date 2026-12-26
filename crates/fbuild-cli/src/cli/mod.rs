@@ -42,6 +42,7 @@ pub mod libraries;
 pub mod link;
 pub mod lnk;
 mod lnk_materialize;
+pub mod map_source;
 pub mod monitor_parse;
 mod ota;
 pub mod pio;
