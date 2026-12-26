@@ -200,11 +200,15 @@ fn format_markdown_report_emits_tables() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: Some("fw.map".into()),
         total_flash: 100,
         total_ram: 50,
-        image_flash: None,
+        image_flash: Some(100),
+        static_ram: Some(50),
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
@@ -214,8 +218,11 @@ fn format_markdown_report_emits_tables() {
                 size: 100,
                 sym_type: 'T',
                 region: fbuild_core::MemoryRegion::Flash,
+                in_image: true,
+                in_ram: false,
                 archive: Some("libA.a".into()),
                 object: Some("foo.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".flash.text".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -229,8 +236,11 @@ fn format_markdown_report_emits_tables() {
                 size: 50,
                 sym_type: 'B',
                 region: fbuild_core::MemoryRegion::Ram,
+                in_image: false,
+                in_ram: true,
                 archive: Some("libB.a".into()),
                 object: Some("bar.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".dram0.bss".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -243,13 +253,13 @@ fn format_markdown_report_emits_tables() {
     let md = format_markdown_report(&map, 5);
     assert!(md.contains("# Symbol analysis: `fw.elf`"));
     assert!(md.contains("**Map file**: `fw.map`"));
-    assert!(md.contains("**Flash**: 100 B"));
-    assert!(md.contains("**RAM**: 50 B"));
+    assert!(md.contains("- Flash: 100 B, 100 B in 1 symbols"), "{md}");
+    assert!(md.contains("- Static RAM: 50 B, 50 B in 1 symbols"), "{md}");
     assert!(md.contains("## Top 1 flash symbols"));
     assert!(md.contains("| 100 | libA.a | foo.o | .flash.text | nm | - | `foo(int)` |"));
     assert!(md.contains("## Top 1 ram symbols"));
     assert!(md.contains("| 50 | libB.a | bar.o | .dram0.bss | nm | - | `bar()` |"));
-    assert!(md.contains("## Flash bytes by archive"));
+    assert!(md.contains("## Bytes by archive"));
     assert!(md.contains("| 100 | libA.a |"));
 }
 
@@ -259,11 +269,15 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
     // operator|| is a real C++ name shape that demangles with pipes.
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 10,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_ZorRKiS_".into(),
@@ -272,8 +286,11 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
             size: 10,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: None,
             object: None,
+            shares: Vec::new(),
             output_section: None,
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -296,11 +313,15 @@ fn format_markdown_report_renders_referenced_by_column() {
     };
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 11309,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_vfprintf_r".into(),
@@ -309,8 +330,11 @@ fn format_markdown_report_renders_referenced_by_column() {
             size: 11309,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: Some("libc.a".into()),
             object: Some("libc_a-vfprintf.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: vec![
@@ -364,11 +388,15 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
     };
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 11_309,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "_vfprintf_r".into(),
@@ -377,8 +405,11 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
             size: 11_309,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: Some("libc.a".into()),
             object: Some("libc_a-vfprintf.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: vec![SymbolReference {
@@ -438,8 +469,11 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
         size: 10_000,
         sym_type: 'T',
         region: fbuild_core::MemoryRegion::Flash,
+        in_image: true,
+        in_ram: false,
         archive: Some("libFastLED.a".into()),
         object: Some("clockless_idf5.cpp.o".into()),
+        shares: Vec::new(),
         output_section: Some(".flash.text".into()),
         source: "nm".into(),
         referenced_by: Vec::new(),
@@ -460,8 +494,11 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             size: 2_000,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: Some("libesp.a".into()),
             object: Some("log.c.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: (0..10)
@@ -480,8 +517,11 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             size: 800,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: Some("libesp.a".into()),
             object: Some("rmt.c.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: vec![SymbolReference {
@@ -498,8 +538,11 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             size: 60,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: Some("libFastLED.a".into()),
             object: Some("math.cpp.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -511,11 +554,15 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
     all.extend(callees);
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "test.elf".into(),
         map_path: None,
         total_flash: 12_860,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: all,
         sections: Vec::<SectionBytes>::new(),
@@ -556,11 +603,15 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 10,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "main".into(),
@@ -569,8 +620,11 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
             size: 10,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: None,
             object: Some("main.cpp.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -592,11 +646,15 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 1_200,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
@@ -606,8 +664,11 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
                 size: 1_000,
                 sym_type: 'T',
                 region: fbuild_core::MemoryRegion::Flash,
+                in_image: true,
+                in_ram: false,
                 archive: None,
                 object: Some("main.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".text".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -621,8 +682,11 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
                 size: 100,
                 sym_type: 'T',
                 region: fbuild_core::MemoryRegion::Flash,
+                in_image: true,
+                in_ram: false,
                 archive: None,
                 object: Some("main.o".into()),
+                shares: Vec::new(),
                 output_section: Some(".text".into()),
                 source: "nm".into(),
                 referenced_by: Vec::new(),
@@ -666,11 +730,15 @@ fn sidecar_disabled_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 1_000,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "x".into(),
@@ -679,8 +747,11 @@ fn sidecar_disabled_writes_nothing() {
             size: 1_000,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: None,
             object: Some("x.o".into()),
+            shares: Vec::new(),
             output_section: Some(".text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -709,11 +780,15 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fw.elf".into(),
         map_path: None,
         total_flash: 10,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
             mangled: "main".into(),
@@ -722,8 +797,11 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
             size: 10,
             sym_type: 'T',
             region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
             archive: None,
             object: Some("main.cpp.o".into()),
+            shares: Vec::new(),
             output_section: Some(".flash.text".into()),
             source: "nm".into(),
             referenced_by: Vec::new(),
@@ -770,19 +848,22 @@ fn write_sectioned_elf(path: &Path) {
 }
 
 #[test]
-fn read_image_flash_bytes_sums_allocated_progbits_only() {
+fn elf_image_sums_allocated_sections_with_contents() {
     let tmp = tempfile::tempdir().unwrap();
     let elf = tmp.path().join("fw.elf");
     write_sectioned_elf(&elf);
-    assert_eq!(read_image_flash_bytes(&elf).unwrap(), 0x100 + 0x30 + 0x10);
+    let image = elf_image::ElfImage::read(&elf).unwrap();
+    assert_eq!(image.sections.image_bytes(), 0x100 + 0x30 + 0x10);
+    assert_eq!(image.sections.ram_bytes(), 0x10 + 0x400);
 }
 
 #[test]
-fn read_image_flash_bytes_rejects_non_elf() {
+fn elf_image_rejects_other_files_and_says_so() {
     let tmp = tempfile::tempdir().unwrap();
-    let bogus = tmp.path().join("fw.elf");
-    std::fs::write(&bogus, b"not an elf").unwrap();
-    assert!(read_image_flash_bytes(&bogus).is_err());
+    let hex = tmp.path().join("fw.hex");
+    std::fs::write(&hex, b":100000000C9462000C948A00\n").unwrap();
+    let error = elf_image::ElfImage::read(&hex).err().unwrap().to_string();
+    assert!(error.contains("an ELF file is needed"), "{error}");
 }
 
 #[test]

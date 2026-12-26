@@ -11,7 +11,7 @@ use std::path::Path;
 
 use fbuild_core::symbol_analysis::graph::{Direction, rank_callees_dual, rank_callers_dual};
 use fbuild_core::symbol_analysis::{
-    BackrefGraph, FineGrainedSymbolMap, GraphConfig, TuIndex, sanitize_filename,
+    BackrefGraph, FineGrainedSymbolMap, GraphConfig, Rollups, TuIndex, rollup, sanitize_filename,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -73,42 +73,30 @@ pub fn format_markdown_report_with_graphs(
 ) -> String {
     let mut out = String::new();
     use std::fmt::Write as _;
-    let flash_count = map
-        .symbols
-        .iter()
-        .filter(|s| s.region == fbuild_core::MemoryRegion::Flash)
-        .count();
-    let ram_count = map
-        .symbols
-        .iter()
-        .filter(|s| s.region == fbuild_core::MemoryRegion::Ram)
-        .count();
     let _ = writeln!(out, "# Symbol analysis: `{}`", map.elf_path);
     let _ = writeln!(out);
     if let Some(ref m) = map.map_path {
         let _ = writeln!(out, "- **Map file**: `{m}`");
     }
-    let _ = writeln!(
-        out,
-        "- **Flash**: {} B across {} sized symbols",
-        map.total_flash, flash_count
-    );
-    let _ = writeln!(
-        out,
-        "- **RAM**: {} B across {} sized symbols",
-        map.total_ram, ram_count
-    );
+    let _ = writeln!(out, "- {}", super::flash_summary(map));
+    let _ = writeln!(out, "- {}", super::ram_summary(map));
+    if let Some(line) = super::nvm_summary(map) {
+        let _ = writeln!(out, "- {line}");
+    }
+    if let Some(note) = map.lto_note() {
+        let _ = writeln!(out, "- {note}");
+    }
     let _ = writeln!(out);
 
     fn emit_md_table(
         out: &mut String,
         map: &FineGrainedSymbolMap,
-        region: fbuild_core::MemoryRegion,
+        wanted: fn(&fbuild_core::symbol_analysis::FineGrainedSymbol) -> bool,
         top_n: usize,
         title: &str,
     ) {
         use std::fmt::Write as _;
-        let mut syms: Vec<_> = map.symbols.iter().filter(|s| s.region == region).collect();
+        let mut syms: Vec<_> = map.symbols.iter().filter(|s| wanted(s)).collect();
         syms.sort_by_key(|symbol| std::cmp::Reverse(symbol.size));
         let _ = writeln!(
             out,
@@ -139,36 +127,19 @@ pub fn format_markdown_report_with_graphs(
         let _ = writeln!(out);
     }
 
-    emit_md_table(
-        &mut out,
-        map,
-        fbuild_core::MemoryRegion::Flash,
-        top_n,
-        "FLASH",
-    );
-    emit_md_table(&mut out, map, fbuild_core::MemoryRegion::Ram, top_n, "RAM");
+    emit_md_table(&mut out, map, |s| s.in_image, top_n, "FLASH");
+    emit_md_table(&mut out, map, |s| s.in_ram, top_n, "RAM");
 
     if graph_opts.enabled && graph_opts.graph_top > 0 {
         emit_backref_graph_section(&mut out, map, top_n, graph_opts);
     }
 
-    // Per-archive flash roll-up.
-    let mut by_archive: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-    for s in &map.symbols {
-        if s.region != fbuild_core::MemoryRegion::Flash {
-            continue;
-        }
-        let key = s.archive.clone().unwrap_or_else(|| "(unattributed)".into());
-        *by_archive.entry(key).or_insert(0) += s.size;
-    }
-    let mut rows: Vec<(String, u64)> = by_archive.into_iter().collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
-    let _ = writeln!(out, "## Flash bytes by archive");
+    let _ = writeln!(out, "## Bytes by archive");
     let _ = writeln!(out);
-    let _ = writeln!(out, "| Bytes | Archive |");
-    let _ = writeln!(out, "|---:|---|");
-    for (archive, bytes) in rows.into_iter().take(top_n) {
-        let _ = writeln!(out, "| {bytes} | {archive} |");
+    let _ = writeln!(out, "| Flash | RAM | Archive |");
+    let _ = writeln!(out, "|---:|---:|---|");
+    for row in rollup::table(&Rollups::of(map).by_archive, top_n) {
+        let _ = writeln!(out, "| {} | {} | {} |", row.flash, row.ram, row.name);
     }
 
     out

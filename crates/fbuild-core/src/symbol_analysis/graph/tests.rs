@@ -21,8 +21,11 @@ pub(super) fn sym(
         size,
         sym_type: 'T',
         region: MemoryRegion::Flash,
+        in_image: true,
+        in_ram: false,
         archive: archive.map(|s| s.to_string()),
         object: Some(object.to_string()),
+        shares: Vec::new(),
         output_section: Some(".flash.text".to_string()),
         source: "nm".to_string(),
         referenced_by: refs,
@@ -41,15 +44,44 @@ pub(super) fn refr(archive: Option<&str>, object: &str) -> SymbolReference {
 pub(super) fn map(symbols: Vec<FineGrainedSymbol>) -> FineGrainedSymbolMap {
     FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "test.elf".to_string(),
         map_path: None,
         total_flash: symbols.iter().map(|s| s.size).sum(),
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols,
         sections: Vec::<SectionBytes>::new(),
     }
+}
+
+#[test]
+fn untyped_graph_keeps_the_selected_local_root() {
+    let global = sym(
+        "root",
+        "root",
+        10,
+        None,
+        "global.o",
+        vec![refr(None, "caller.o")],
+    );
+    let mut local = sym("root", "root", 20, None, "local.o", vec![]);
+    local.address = 0x2000;
+    let report = map(vec![global, local]);
+    let index = TuIndex::build(&report);
+    let graph = BackrefGraph::build_for_symbol_with_index(
+        &report,
+        &index,
+        &report.symbols[1],
+        &GraphConfig::default(),
+    );
+    assert_eq!(graph.root_id, "sym__726f6f74__2000__nm");
+    assert_eq!(graph.nodes[0].object.as_deref(), Some("local.o"));
+    assert!(graph.edges.is_empty());
 }
 
 #[test]

@@ -155,7 +155,7 @@ fn input_section_index_lookup_inside_range() {
             input_section: ".text.foo".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x2000,
@@ -164,7 +164,7 @@ fn input_section_index_lookup_inside_range() {
             input_section: ".text.bar".into(),
             archive: Some("libB.a".into()),
             object: "bar.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
     ];
     let idx = InputSectionIndex::build(ranges);
@@ -184,7 +184,7 @@ fn build_fine_grained_map_attributes_symbols() {
         input_section: ".text.show".into(),
         archive: Some("libFastLED.a".into()),
         object: "fl.channels.cpp.o".into(),
-        merged: None,
+        merged: Vec::new(),
     }];
     let nm = vec![(
         0x42000020u64,
@@ -230,7 +230,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".rodata.__func__.0".into(),
             archive: Some("libesp_common.a".into()),
             object: "esp_err_to_name.c.obj".into(),
-            merged: None,
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x3fc80000,
@@ -239,7 +239,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".data.counter".into(),
             archive: Some("libFastLED.a".into()),
             object: "blink.cpp.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x40080000,
@@ -248,7 +248,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".data.hot".into(),
             archive: Some("libFastLED.a".into()),
             object: "isr.cpp.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
     ];
     let nm = vec![
@@ -284,6 +284,8 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
     assert_eq!(map.total_ram, 0x28);
 }
 
+// ---------------- Issue #425: map-derived owner extraction ----------------
+
 #[test]
 fn build_fine_grained_map_synthesises_rodata_pool() {
     // Two ranges in libFastLED.a:
@@ -298,7 +300,7 @@ fn build_fine_grained_map_synthesises_rodata_pool() {
             input_section: ".text.foo".into(),
             archive: Some("libFastLED.a".into()),
             object: "fl.foo.cpp.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x3c050000,
@@ -307,7 +309,7 @@ fn build_fine_grained_map_synthesises_rodata_pool() {
             input_section: ".rodata.foo.str1.1".into(),
             archive: Some("libFastLED.a".into()),
             object: "fl.foo.cpp.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
     ];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
@@ -352,7 +354,7 @@ fn synthesised_rows_skip_nm_covered_text() {
         input_section: ".text._ZN3foo3barEv".into(),
         archive: Some("libA.a".into()),
         object: "foo.o".into(),
-        merged: None,
+        merged: Vec::new(),
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "_ZN3foo3barEv".to_string())];
     let demangled = vec!["foo::bar()".to_string()];
@@ -368,28 +370,10 @@ fn synthesised_rows_skip_nm_covered_text() {
 }
 
 #[test]
-fn region_from_output_section_classifies_correctly() {
-    assert_eq!(
-        region_from_output_section(".flash.text"),
-        Some(MemoryRegion::Flash)
-    );
-    assert_eq!(
-        region_from_output_section(".flash.rodata"),
-        Some(MemoryRegion::Flash)
-    );
-    assert_eq!(
-        region_from_output_section(".iram0.text"),
-        Some(MemoryRegion::Flash)
-    );
-    assert_eq!(
-        region_from_output_section(".dram0.data"),
-        Some(MemoryRegion::Ram)
-    );
-    assert_eq!(
-        region_from_output_section(".bss.foo"),
-        Some(MemoryRegion::Ram)
-    );
-    assert!(region_from_output_section(".debug_info").is_none());
+fn nested_symbols_and_short_aliases_do_not_hide_outer_coverage() {
+    let covered = union_spans(vec![(0, 100), (0, 8), (20, 24)]);
+    assert!(nm_range_covers(&covered, 40, 8));
+    assert!(!nm_range_covers(&covered, 100, 8));
 }
 
 #[test]
@@ -421,11 +405,14 @@ fn sample_symbol(addr: u64, size: u64, region: MemoryRegion, name: &str) -> Fine
         size,
         sym_type: match region {
             MemoryRegion::Flash => 'T',
-            MemoryRegion::Ram => 'B',
+            MemoryRegion::Ram | MemoryRegion::Nvm => 'B',
         },
         region,
+        in_image: region == MemoryRegion::Flash,
+        in_ram: region == MemoryRegion::Ram,
         archive: None,
         object: None,
+        shares: Vec::new(),
         output_section: None,
         source: "nm".to_string(),
         referenced_by: Vec::new(),
@@ -481,11 +468,15 @@ fn retain_loaded_symbols_drops_boundary_markers() {
     ];
     let mut map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fixture.elf".into(),
         map_path: None,
         total_flash: 0,
         total_ram: 0,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols,
         sections: Vec::new(),
@@ -522,7 +513,7 @@ fn build_fine_grained_map_populates_referenced_by_from_cref() {
         input_section: ".text._vfprintf_r".into(),
         archive: Some("libc.a".into()),
         object: "libc_a-vfprintf.o".into(),
-        merged: None,
+        merged: Vec::new(),
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "_vfprintf_r".to_string())];
     let demangled = vec!["_vfprintf_r".to_string()];
@@ -540,14 +531,18 @@ fn build_fine_grained_map_populates_referenced_by_from_cref() {
             },
         ],
     );
+    let table = SectionTable::from_names(&ranges);
     let map = build_fine_grained_map_with_synth(
         "fw.elf".into(),
         Some("fw.map".into()),
         nm,
         demangled,
-        ranges,
-        &[],
-        &cref,
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &cref,
+        },
     );
     assert_eq!(map.symbols.len(), 1);
     assert_eq!(
@@ -577,7 +572,7 @@ fn build_fine_grained_map_referenced_by_empty_when_no_cref() {
         input_section: ".text.foo".into(),
         archive: Some("libA.a".into()),
         object: "foo.o".into(),
-        merged: None,
+        merged: Vec::new(),
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
     let demangled = vec!["foo".to_string()];
@@ -602,7 +597,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             input_section: ".text.foo".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x3c050000,
@@ -611,7 +606,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             input_section: ".rodata.foo.str1.1".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
-            merged: None,
+            merged: Vec::new(),
         },
     ];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
@@ -624,14 +619,18 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             object: "main.cpp.o".into(),
         }],
     );
+    let table = SectionTable::from_names(&ranges);
     let map = build_fine_grained_map_with_synth(
         "fw.elf".into(),
         Some("fw.map".into()),
         nm,
         demangled,
-        ranges,
-        &[],
-        &cref,
+        PlacementInput {
+            ranges,
+            table: &table,
+            synth_demangled: &[],
+            cref: &cref,
+        },
     );
     // Both the nm row and the synthetic rodata row carry the same
     // referenced_by since they share a mangled owner.
@@ -669,11 +668,15 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
     // non-ELF input), leave the map untouched rather than empty it.
     let mut map = FineGrainedSymbolMap {
         reference_analysis: Default::default(),
+        demangler: None,
         elf_path: "fixture.elf".into(),
         map_path: None,
         total_flash: 0x40,
         total_ram: 0x80,
         image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![
             sample_symbol(0x00026100, 0x40, MemoryRegion::Flash, "real_text"),
@@ -685,73 +688,6 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
     assert_eq!(map.symbols.len(), 2);
     assert_eq!(map.total_flash, 0x40);
     assert_eq!(map.total_ram, 0x80);
-}
-
-/// #478: single-symbol lookup must distinguish exact, substring,
-/// ambiguous-substring, and miss outcomes.
-#[test]
-fn find_symbol_dispatches_correctly() {
-    let mut foo = sample_symbol(0x1000, 100, MemoryRegion::Flash, "fl::foo()");
-    foo.mangled = "_ZN2fl3fooEv".to_string();
-    let mut foo_bar = sample_symbol(0x2000, 50, MemoryRegion::Flash, "fl::foo_bar()");
-    foo_bar.mangled = "_ZN2fl7foo_barEv".to_string();
-    let mut other = sample_symbol(0x3000, 25, MemoryRegion::Flash, "ns::other()");
-    other.mangled = "_ZN2ns5otherEv".to_string();
-    let map = FineGrainedSymbolMap {
-        reference_analysis: Default::default(),
-        elf_path: "x.elf".into(),
-        map_path: None,
-        total_flash: 175,
-        total_ram: 0,
-        image_flash: None,
-        attribution: Default::default(),
-        symbols: vec![foo, foo_bar, other],
-        sections: Vec::new(),
-    };
-
-    // Exact demangled wins.
-    match map.find_symbol(&SymbolQuery::ExactDemangled("fl::foo()")) {
-        SymbolLookup::Hit(s) => assert_eq!(s.size, 100),
-        other => panic!("expected Hit, got {other:?}"),
-    }
-    // Exact demangled miss is a miss, not a substring fallback.
-    assert!(matches!(
-        map.find_symbol(&SymbolQuery::ExactDemangled("fl::foo")),
-        SymbolLookup::Miss
-    ));
-
-    // Substring: exact-demangled match still wins even when the same
-    // string is a substring of another row's demangled name.
-    match map.find_symbol(&SymbolQuery::SubstringDemangled("fl::foo()")) {
-        SymbolLookup::Hit(s) => assert_eq!(s.demangled, "fl::foo()"),
-        other => panic!("expected exact-wins Hit, got {other:?}"),
-    }
-    // Substring: ambiguous returns all candidates.
-    match map.find_symbol(&SymbolQuery::SubstringDemangled("fl::foo")) {
-        SymbolLookup::Ambiguous(hits) => {
-            assert_eq!(hits.len(), 2);
-            let names: Vec<&str> = hits.iter().map(|s| s.demangled.as_str()).collect();
-            assert!(names.contains(&"fl::foo()"));
-            assert!(names.contains(&"fl::foo_bar()"));
-        }
-        other => panic!("expected Ambiguous, got {other:?}"),
-    }
-    // Substring: unique substring is a Hit.
-    match map.find_symbol(&SymbolQuery::SubstringDemangled("other")) {
-        SymbolLookup::Hit(s) => assert_eq!(s.demangled, "ns::other()"),
-        other => panic!("expected unique-substring Hit, got {other:?}"),
-    }
-    // Substring miss.
-    assert!(matches!(
-        map.find_symbol(&SymbolQuery::SubstringDemangled("not_present")),
-        SymbolLookup::Miss
-    ));
-
-    // Exact mangled.
-    match map.find_symbol(&SymbolQuery::ExactMangled("_ZN2fl3fooEv")) {
-        SymbolLookup::Hit(s) => assert_eq!(s.demangled, "fl::foo()"),
-        other => panic!("expected mangled Hit, got {other:?}"),
-    }
 }
 
 /// #478: called_by survives the FineGrainedSymbol JSON round-trip.

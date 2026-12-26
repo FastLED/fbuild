@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::{FineGrainedSymbolMap, SymbolReference};
 
 mod typed;
+pub use typed::node_id;
 mod walker;
 pub use walker::{CalleeRanked, CallerRanked, rank_callees_dual, rank_callers_dual};
 use walker::{
@@ -245,8 +246,10 @@ pub struct TuIndex<'a> {
     /// `(archive, object) -> Vec<&FineGrainedSymbol>`. `archive: None`
     /// keeps bare-object TUs separate (`main.cpp.o` has no archive).
     by_identity: BTreeMap<super::SymbolIdentity, &'a super::FineGrainedSymbol>,
+    ambiguous: BTreeSet<super::SymbolIdentity>,
     incoming: BTreeMap<super::SymbolIdentity, Vec<&'a super::ReferenceEdge>>,
     outgoing: BTreeMap<super::SymbolIdentity, Vec<&'a super::ReferenceEdge>>,
+    pool_bytes: BTreeMap<(Option<String>, String), u64>,
     by_tu: BTreeMap<(Option<String>, String), Vec<&'a super::FineGrainedSymbol>>,
 }
 
@@ -263,23 +266,52 @@ impl<'a> TuIndex<'a> {
                 .or_default()
                 .push(s);
         }
+        let mut pool_bytes = BTreeMap::new();
+        for (symbol, bytes) in super::rollup::distinct_bytes(map.symbols.iter()) {
+            for (share, amount) in super::merged_pools::apportioned(bytes, &symbol.shares) {
+                let key = (share.archive.clone(), share.object.clone());
+                *pool_bytes.entry(key).or_default() += amount;
+            }
+        }
+        let ambiguous = map.ambiguous_identities();
         let by_identity = map
             .symbols
             .iter()
             .map(|s| (super::SymbolIdentity::from(s), s))
+            .filter(|(id, _)| !ambiguous.contains(id))
             .collect();
         let mut incoming = BTreeMap::<_, Vec<_>>::new();
         let mut outgoing = BTreeMap::<_, Vec<_>>::new();
         for edge in &map.reference_analysis.edges {
-            incoming.entry(edge.target.clone()).or_default().push(edge);
-            outgoing.entry(edge.source.clone()).or_default().push(edge);
+            if !ambiguous.contains(&edge.target) {
+                incoming.entry(edge.target.clone()).or_default().push(edge);
+            }
+            if !ambiguous.contains(&edge.source) {
+                outgoing.entry(edge.source.clone()).or_default().push(edge);
+            }
         }
         Self {
             by_tu,
+            pool_bytes,
             by_identity,
+            ambiguous,
             incoming,
             outgoing,
         }
+    }
+
+    /// Keep existing node IDs unless the schema-1 key is ambiguous.
+    pub fn symbol_node_id(&self, symbol: &super::FineGrainedSymbol) -> String {
+        let identity = super::SymbolIdentity::from(symbol);
+        let mut id = node_id(&identity);
+        if self.ambiguous.contains(&identity) {
+            use std::fmt::Write as _;
+            let _ = write!(id, "__{}__", symbol.size);
+            for byte in symbol.output_section.as_deref().unwrap_or_default().bytes() {
+                let _ = write!(id, "{byte:02x}");
+            }
+        }
+        id
     }
 
     pub fn symbol(&self, identity: &super::SymbolIdentity) -> Option<&'a super::FineGrainedSymbol> {
@@ -304,19 +336,27 @@ impl<'a> TuIndex<'a> {
     /// fan-out ranking (bigger contributors rank higher) and for
     /// node sizing in the rendered graph.
     pub fn bytes_in(&self, tu: &SymbolReference) -> u64 {
-        self.symbols_in(tu).iter().map(|s| s.size).sum()
+        let key = (tu.archive.clone(), tu.object.clone());
+        distinct_bytes(self.symbols_in(tu)) + self.pool_bytes.get(&key).copied().unwrap_or_default()
     }
 
     /// Aggregate every TU's contributed bytes for callers that want
     /// a global ranking (e.g. sidecar-file selection).
     pub fn tu_total_bytes(&self) -> BTreeMap<(Option<String>, String), u64> {
-        let mut out: BTreeMap<(Option<String>, String), u64> = BTreeMap::new();
+        let mut out = self.pool_bytes.clone();
         for (key, syms) in &self.by_tu {
-            let total: u64 = syms.iter().map(|s| s.size).sum();
-            out.insert(key.clone(), total);
+            *out.entry(key.clone()).or_default() += distinct_bytes(syms);
         }
         out
     }
+}
+
+/// Bytes the rows cover; aliases and nested rows count once.
+fn distinct_bytes(symbols: &[&super::FineGrainedSymbol]) -> u64 {
+    super::rollup::distinct_bytes(symbols.iter().copied())
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .sum()
 }
 
 impl BackrefGraph {
@@ -340,14 +380,13 @@ impl BackrefGraph {
         if typed::available(map) {
             typed::build(index, root, config)
         } else {
-            Self::build_with_index(map, index, &root.mangled, config)
+            Self::build_untyped(map, index, root, config)
         }
     }
 
     /// Same as [`Self::build`] but reuses a pre-built index — useful when
     /// emitting graphs for every top-N symbol (the per-symbol index
     /// rebuild would be O(N²)).
-    #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
     pub fn build_with_index(
         map: &FineGrainedSymbolMap,
         index: &TuIndex<'_>,
@@ -360,11 +399,6 @@ impl BackrefGraph {
             .iter()
             .filter(|s| s.mangled == target_mangled || s.demangled == target_mangled)
             .min_by_key(|s| s.source != "nm");
-        if typed::available(map) {
-            if let Some(root) = root {
-                return typed::build(index, root, config);
-            }
-        }
         let Some(root) = root else {
             // Unknown symbol: emit a single isolated node so the
             // caller still gets a renderable .dot, not a parse error.
@@ -386,8 +420,18 @@ impl BackrefGraph {
             };
         };
 
+        Self::build_for_symbol_with_index(map, index, root, config)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+    fn build_untyped(
+        map: &FineGrainedSymbolMap,
+        index: &TuIndex<'_>,
+        root: &super::FineGrainedSymbol,
+        config: &GraphConfig,
+    ) -> Self {
         let root_archive = root.archive.clone();
-        let root_id = format!("sym__{}", sanitize_id(&root.mangled));
+        let root_id = index.symbol_node_id(root);
         let mut nodes: Vec<GraphNode> = vec![GraphNode {
             id: root_id.clone(),
             label: format_root_label(&root.demangled, root.size),
@@ -758,12 +802,18 @@ fn node_width(n: &GraphNode) -> Option<f64> {
     Some((base * 0.7).clamp(1.0, 4.5))
 }
 
+/// At most 64 characters, for a node label. Cuts between characters: a name
+/// may contain any Unicode text (FastLED/fbuild#2687).
+fn shorten(name: &str) -> String {
+    if name.chars().count() <= 64 {
+        return name.to_string();
+    }
+    let kept: String = name.chars().take(63).collect();
+    format!("{kept}…")
+}
+
 fn format_root_label(demangled: &str, size: u64) -> String {
-    let truncated = if demangled.len() > 64 {
-        format!("{}…", &demangled[..63])
-    } else {
-        demangled.to_string()
-    };
+    let truncated = shorten(demangled);
     format!("{truncated}\n{size} B")
 }
 

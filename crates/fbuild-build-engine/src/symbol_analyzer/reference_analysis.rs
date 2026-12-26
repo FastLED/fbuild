@@ -1,7 +1,7 @@
 //! Address-qualified reference attribution; names alone cannot identify fragments.
 use fbuild_core::symbol_analysis::*;
-use fbuild_core::{FbuildError, MemoryRegion, Result};
-use object::{Object, ObjectSection, ObjectSymbol};
+use fbuild_core::{FbuildError, Result};
+use object::{Object, ObjectSymbol};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -134,8 +134,14 @@ fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
             .or_default()
             .insert(edge.source.name.clone());
     }
+    let ambiguous = map.ambiguous_identities();
     for symbol in &mut map.symbols {
         let id = SymbolIdentity::from(&*symbol);
+        if ambiguous.contains(&id) {
+            symbol.references_to.clear();
+            symbol.called_by.clear();
+            continue;
+        }
         symbol.references_to = forward
             .remove(&id)
             .unwrap_or_default()
@@ -163,52 +169,6 @@ pub(super) fn probe_elf(map: &mut FineGrainedSymbolMap, path: &Path) -> Result<b
         ));
     }
     let arm = file.architecture() == object::Architecture::Arm;
-    // nm's weak-object V/v does not encode its storage region. Use the
-    // allocated ELF section, not a Flash guess or a mangled-name heuristic.
-    let mut weak = std::collections::BTreeMap::new();
-    for symbol in file.symbols() {
-        let (Ok(name), Some(section_index)) = (symbol.name(), symbol.section_index()) else {
-            continue;
-        };
-        let section = file
-            .section_by_index(section_index)
-            .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
-        if !matches!(section.flags(), object::SectionFlags::Elf {sh_flags} if sh_flags & u64::from(object::elf::SHF_ALLOC) != 0)
-        {
-            continue;
-        }
-        let section_name = section.name().unwrap_or("");
-        // Placement in a flash-mapped output section wins over the
-        // writable flag: `.data.rel.ro` vtables/typeinfo are SHF_WRITE
-        // before relocation, yet the linker lands them in
-        // `.flash.rodata`, where they are read-only bytes of the image
-        // (FastLED/fbuild#1832).
-        let region = if is_flash_mapped_output_section(section_name) {
-            MemoryRegion::Flash
-        } else if section.kind() == object::SectionKind::UninitializedData
-            || matches!(section.flags(), object::SectionFlags::Elf {sh_flags} if sh_flags & u64::from(object::elf::SHF_WRITE) != 0)
-        {
-            MemoryRegion::Ram
-        } else {
-            MemoryRegion::Flash
-        };
-        weak.insert(
-            (name.to_string(), symbol.address()),
-            (region, section_name.to_string()),
-        );
-    }
-    map.symbols.retain_mut(|symbol| {
-        if !matches!(symbol.sym_type, 'V' | 'v') {
-            return true;
-        }
-        let Some((region, section)) = weak.get(&(symbol.mangled.clone(), symbol.address)) else {
-            return false;
-        };
-        symbol.region = *region;
-        symbol.output_section = Some(section.clone());
-        true
-    });
-    map.recompute_totals();
     let entry = normalized(file.entry(), arm);
     for symbol in file.symbols() {
         if symbol.is_definition()
@@ -327,6 +287,26 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_lists_do_not_bind_an_overlay_by_input_order() {
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x100, 16, 'T', "caller".into()),
+                (0x200, 8, 'B', "state".into()),
+            ],
+            vec!["caller".into(), "state".into()],
+            vec![],
+        );
+        map.symbols.push(map.symbols[1].clone());
+        map.symbols[1].output_section = Some(".bss".into());
+        map.symbols[2].output_section = Some(".tbss".into());
+        attribute_disassembly(&mut map, "100 <caller>:\n 100: load 200 <state>\n", false);
+        assert!(map.symbols.iter().all(|s| s.called_by.is_empty()));
+        assert_eq!(map.symbols[0].references_to, ["state"]);
+    }
+
+    #[test]
     fn disassembly_edges_do_not_leak_into_same_name_rodata_fragments() {
         let mut map = build_fine_grained_map(
             "x".into(),
@@ -391,8 +371,15 @@ mod tests {
             403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
             403763fd:\t0008e0        \tcallx8\ta8\n";
         assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
-        assert_eq!(map.symbols[1].called_by, vec!["call_start_cpu0"]);
-        assert_eq!(map.reference_analysis.edges[0].target.source, "nm");
+        let target = map
+            .symbols
+            .iter()
+            .find(|s| s.address == 0x4200cee4 && s.mangled == "system_early_init")
+            .unwrap();
+        assert_eq!(target.called_by, vec!["call_start_cpu0"]);
+        let edge = &map.reference_analysis.edges[0];
+        assert_eq!(edge.target.address, target.address);
+        assert_eq!(edge.target.source, "nm");
     }
     #[test]
     fn a_null_value_is_no_reference_to_the_symbol_at_address_zero() {

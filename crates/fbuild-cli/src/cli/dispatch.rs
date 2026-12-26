@@ -81,7 +81,9 @@ pub async fn async_main() {
         return;
     }
 
+    // Keep diagnostics separate from stdout, including JSON returned on failure.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
@@ -154,6 +156,7 @@ pub async fn async_main() {
             nm,
             cppfilt,
             build_info,
+            check,
             json,
             output_dir,
             top,
@@ -171,6 +174,7 @@ pub async fn async_main() {
                 nm,
                 cppfilt,
                 build_info,
+                check,
                 json,
                 output_dir,
                 top,

@@ -37,11 +37,53 @@ file is empty or not a GNU ld map, the command fails and names the difference.
 object names, and `attribution.status` in the JSON is `unavailable`. If no map
 is found, a warning on stderr says so.
 
+## Flash and RAM
+
+The ELF section headers decide where a symbol lives. Initialised data and code
+that runs from RAM are stored in flash *and* take RAM, so they are in both
+tables. In `report.json`:
+
+| Field | Meaning |
+|---|---|
+| `image_flash` | bytes programmed into flash: all sections with contents, without AVR EEPROM, fuses and lock bits |
+| `static_ram` | RAM taken by variables and by code that runs from RAM, without heap, stack and `.tbss` (zeroed thread-local variables, of which each thread gets its own copy) |
+| `output_sections` | every section with `in_image`, `in_ram`, and how many of its bytes the symbols explain (`attributed`) or not (`unattributed`) |
+| `symbols[].in_image`, `symbols[].in_ram` | the same two facts for one symbol |
+| `total_flash`, `total_ram` | bytes covered by rows with `region` `flash` or `ram`. Each row has one region: RAM code is `flash`, initialised data is `ram`. Kept for existing size limits; prefer the fields above |
+
+`region` is `nvm` for AVR EEPROM, fuses and lock bits; they are in no total.
+
+## Bytes by archive
+
+The last table, and `rollups.by_archive` and `rollups.by_object` in
+`report.json`, count each address once per column across symbols marked
+`in_image` (flash) or `in_ram` (RAM). Two names of one function count once.
+Initialized data counts in both columns, unlike `total_flash` and `total_ram`.
+Unlike `image_flash` and `static_ram`, these sums omit bytes not covered by symbols.
+
+| Row | Meaning |
+|---|---|
+| `libfoo.a` | bytes from that archive |
+| `[objects not in an archive]` | the sketch, the core and LTO output; `by_object` names each object |
+| `(unattributed)` | a symbol whose object the map does not tell |
+| `(N more)`, `Total` | the archives that `--top` cut off, and the sum of all |
+
+**Merged strings.** The linker folds equal strings and constants of all objects
+into one pool. A pool of several objects is one symbol,
+`[merged strings] .flash.rodata`, without an object. Its `shares` say how much
+each object put in, in proportion to the sizes before merging, and the tables
+use these shares. `[string pool] main.cpp.o` holds the strings of one object.
+
+**LTO.** With `-flto` GCC compiles the program again at link time, and the map
+names only the partitions it did that in. They are shown as
+`[LTO partition N]`, and the report says how much of the flash is affected.
+Build without `-flto` to get numbers per library.
+
 ## Where toolchain paths come from
 
-The analyzer needs four binaries: `nm` (lists symbol sizes), `c++filt`
-(demangles C++ names), and optionally `readelf` / `objdump` for
-downstream tools. These are looked up in this order:
+The symbols come from the ELF's own symbol table; no `nm` is run unless
+`--nm` names one. Two tools are optional: `c++filt` (readable C++ names) and
+`objdump` (references between symbols). They are looked up in this order:
 
 1. **`--nm <path>` / `--cppfilt <path>` flags** (highest precedence;
    the user's explicit override always wins).
@@ -50,8 +92,10 @@ downstream tools. These are looked up in this order:
 3. **Auto-discovery** — walk up from the ELF's directory looking for
    `build_info.json` or `build_info_<env>.json`. Both fbuild and
    PlatformIO write one next to `platformio.ini`.
-4. **PATH lookup** of bare `nm` (and derive `c++filt` from its stem).
-5. Hard error with a message pointing at all four sources.
+4. **PATH lookup**: the tools beside the `nm` found there.
+
+A tool that is missing leaves its part of the report empty; it does not stop
+the report.
 
 `fbuild build` populates the `nm_path`, `cppfilt_path`, `readelf_path`,
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring
@@ -93,9 +137,9 @@ An explicit `--nm` also selects its sibling `c++filt` and `objdump`, rather
 than mixing that toolchain with tools from build metadata. `--cppfilt` still
 has highest precedence.
 
-When no metadata exists, the analyzer falls back to bare `nm` on `PATH`,
-which works only for host ELFs. For a copied cross-toolchain ELF, pass
-`--nm` or `--build-info` explicitly.
+When no metadata exists, the tools on `PATH` are used, which work only for
+host ELFs. For a copied cross-toolchain ELF, pass `--nm` or `--build-info`
+explicitly to get readable names and references. The sizes are right either way.
 
 ## Schema: the `aliases` block
 

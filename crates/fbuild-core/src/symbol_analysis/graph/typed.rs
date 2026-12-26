@@ -9,7 +9,8 @@ pub(super) fn available(map: &FineGrainedSymbolMap) -> bool {
         || map.reference_analysis.static_data.status == AnalysisStatus::Analyzed
 }
 
-fn node_id(identity: &SymbolIdentity) -> String {
+/// DOT identifier shared by reference graphs and symbol lookup results.
+pub fn node_id(identity: &SymbolIdentity) -> String {
     let encoded: String = identity
         .name
         .as_bytes()
@@ -213,7 +214,7 @@ pub(super) fn build(
     config: &GraphConfig,
 ) -> BackrefGraph {
     let identity = SymbolIdentity::from(root);
-    let id = node_id(&identity);
+    let id = index.symbol_node_id(root);
     let root_node = GraphNode {
         id: id.clone(),
         label: format!(
