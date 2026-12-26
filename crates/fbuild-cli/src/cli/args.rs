@@ -1323,7 +1323,8 @@ pub enum BloatCmd {
     ///
     /// Resolution: exact demangled match wins; falls back to a
     /// substring search; `--symbol-mangled` is always exact. Either
-    /// name can match multiple symbols; append `@0xADDRESS` to select one.
+    /// name can match multiple symbols; append `@0xADDRESS` or
+    /// `@0xADDRESS@SECTION` for overlapping output sections.
     Lookup {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).

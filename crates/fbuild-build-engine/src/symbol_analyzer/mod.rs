@@ -148,11 +148,7 @@ fn read_map_attribution(
 
 /// Run nm + c++filt + map-file parse and return the fully-attributed
 /// per-symbol map.
-#[expect(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    reason = "baseline, zackees/ci.yml#229"
-)]
+#[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap> {
     let checked_map = cfg
         .map_path

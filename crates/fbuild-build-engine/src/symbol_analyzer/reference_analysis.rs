@@ -134,8 +134,14 @@ fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
             .or_default()
             .insert(edge.source.name.clone());
     }
+    let ambiguous = map.ambiguous_identities();
     for symbol in &mut map.symbols {
         let id = SymbolIdentity::from(&*symbol);
+        if ambiguous.contains(&id) {
+            symbol.references_to.clear();
+            symbol.called_by.clear();
+            continue;
+        }
         symbol.references_to = forward
             .remove(&id)
             .unwrap_or_default()
@@ -280,6 +286,26 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_lists_do_not_bind_an_overlay_by_input_order() {
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x100, 16, 'T', "caller".into()),
+                (0x200, 8, 'B', "state".into()),
+            ],
+            vec!["caller".into(), "state".into()],
+            vec![],
+        );
+        map.symbols.push(map.symbols[1].clone());
+        map.symbols[1].output_section = Some(".bss".into());
+        map.symbols[2].output_section = Some(".tbss".into());
+        attribute_disassembly(&mut map, "100 <caller>:\n 100: load 200 <state>\n", false);
+        assert!(map.symbols.iter().all(|s| s.called_by.is_empty()));
+        assert_eq!(map.symbols[0].references_to, ["state"]);
+    }
+
     #[test]
     fn disassembly_edges_do_not_leak_into_same_name_rodata_fragments() {
         let mut map = build_fine_grained_map(

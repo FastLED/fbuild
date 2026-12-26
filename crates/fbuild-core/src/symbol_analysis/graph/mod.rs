@@ -246,6 +246,7 @@ pub struct TuIndex<'a> {
     /// `(archive, object) -> Vec<&FineGrainedSymbol>`. `archive: None`
     /// keeps bare-object TUs separate (`main.cpp.o` has no archive).
     by_identity: BTreeMap<super::SymbolIdentity, &'a super::FineGrainedSymbol>,
+    ambiguous: BTreeSet<super::SymbolIdentity>,
     incoming: BTreeMap<super::SymbolIdentity, Vec<&'a super::ReferenceEdge>>,
     outgoing: BTreeMap<super::SymbolIdentity, Vec<&'a super::ReferenceEdge>>,
     pool_bytes: BTreeMap<(Option<String>, String), u64>,
@@ -272,24 +273,45 @@ impl<'a> TuIndex<'a> {
                 *pool_bytes.entry(key).or_default() += amount;
             }
         }
+        let ambiguous = map.ambiguous_identities();
         let by_identity = map
             .symbols
             .iter()
             .map(|s| (super::SymbolIdentity::from(s), s))
+            .filter(|(id, _)| !ambiguous.contains(id))
             .collect();
         let mut incoming = BTreeMap::<_, Vec<_>>::new();
         let mut outgoing = BTreeMap::<_, Vec<_>>::new();
         for edge in &map.reference_analysis.edges {
-            incoming.entry(edge.target.clone()).or_default().push(edge);
-            outgoing.entry(edge.source.clone()).or_default().push(edge);
+            if !ambiguous.contains(&edge.target) {
+                incoming.entry(edge.target.clone()).or_default().push(edge);
+            }
+            if !ambiguous.contains(&edge.source) {
+                outgoing.entry(edge.source.clone()).or_default().push(edge);
+            }
         }
         Self {
             by_tu,
             pool_bytes,
             by_identity,
+            ambiguous,
             incoming,
             outgoing,
         }
+    }
+
+    /// Keep existing node IDs unless the schema-1 key is ambiguous.
+    pub fn symbol_node_id(&self, symbol: &super::FineGrainedSymbol) -> String {
+        let identity = super::SymbolIdentity::from(symbol);
+        let mut id = node_id(&identity);
+        if self.ambiguous.contains(&identity) {
+            use std::fmt::Write as _;
+            let _ = write!(id, "__{}__", symbol.size);
+            for byte in symbol.output_section.as_deref().unwrap_or_default().bytes() {
+                let _ = write!(id, "{byte:02x}");
+            }
+        }
+        id
     }
 
     pub fn symbol(&self, identity: &super::SymbolIdentity) -> Option<&'a super::FineGrainedSymbol> {
@@ -409,7 +431,7 @@ impl BackrefGraph {
         config: &GraphConfig,
     ) -> Self {
         let root_archive = root.archive.clone();
-        let root_id = node_id(&super::SymbolIdentity::from(root));
+        let root_id = index.symbol_node_id(root);
         let mut nodes: Vec<GraphNode> = vec![GraphNode {
             id: root_id.clone(),
             label: format_root_label(&root.demangled, root.size),

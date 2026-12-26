@@ -153,6 +153,52 @@ fn two_names_for_the_same_bytes_are_one_symbol() {
 }
 
 #[test]
+fn substring_keeps_different_names_and_extents() {
+    let map = report(vec![
+        sample_symbol(1, 128, MemoryRegion::Flash, "foo"),
+        sample_symbol(1, 16, MemoryRegion::Flash, "foo_entry"),
+        sample_symbol(1, 128, MemoryRegion::Flash, "foo_alias"),
+    ]);
+    assert!(
+        matches!(map.find_symbol(&SymbolQuery::SubstringDemangled("fo")),
+        SymbolLookup::Ambiguous(hits) if hits.len() == 3)
+    );
+}
+
+#[test]
+fn constructor_lookup_selects_the_disassembled_alias() {
+    use crate::symbol_analysis::{ReferenceEdge, ReferenceKind};
+    let mut complete = sample_symbol(1, 40, MemoryRegion::Flash, "Foo::Foo()");
+    complete.mangled = "_ZN3FooC1Ev".into();
+    let mut base = complete.clone();
+    base.mangled = "_ZN3FooC2Ev".into();
+    let caller = sample_symbol(2, 8, MemoryRegion::Flash, "caller");
+    let mut map = report(vec![complete, base, caller]);
+    map.reference_analysis.edges.push(ReferenceEdge {
+        source: (&map.symbols[2]).into(),
+        target: (&map.symbols[1]).into(),
+        kind: ReferenceKind::Disassembly,
+        offset: None,
+    });
+    assert!(matches!(map.find_symbol(&SymbolQuery::Exact("Foo::Foo()")),
+        SymbolLookup::Hit(hit) if hit.mangled == "_ZN3FooC2Ev"));
+    assert!(
+        matches!(map.find_symbol(&SymbolQuery::ExactMangled("_ZN3FooC1Ev")),
+        SymbolLookup::Hit(hit) if hit.mangled == "_ZN3FooC1Ev")
+    );
+    map.reference_analysis.edges.push(ReferenceEdge {
+        source: (&map.symbols[0]).into(),
+        target: (&map.symbols[2]).into(),
+        kind: ReferenceKind::Disassembly,
+        offset: None,
+    });
+    assert!(matches!(
+        map.find_symbol(&SymbolQuery::Exact("Foo::Foo()")),
+        SymbolLookup::Ambiguous(hits) if hits.len() == 2
+    ));
+}
+
+#[test]
 fn overlapping_sections_do_not_make_two_symbols_aliases() {
     let mut tls = sample_symbol(0x1000, 8, MemoryRegion::Ram, "state");
     tls.output_section = Some(".tbss".into());
@@ -163,6 +209,27 @@ fn overlapping_sections_do_not_make_two_symbols_aliases() {
         map.find_symbol(&SymbolQuery::Exact("state")),
         SymbolLookup::Ambiguous(hits) if hits.len() == 2
     ));
+    for query in [
+        SymbolQuery::Exact("state@0x1000@.tbss"),
+        SymbolQuery::ExactMangled("state@0x1000@.tbss"),
+    ] {
+        assert!(
+            matches!(map.find_symbol(&query), SymbolLookup::Hit(s) if s.output_section.as_deref() == Some(".tbss"))
+        );
+    }
+}
+
+#[test]
+fn gnu_unique_and_ifunc_are_not_local_by_case() {
+    let user = SymbolReference {
+        archive: None,
+        object: "main.o".into(),
+    };
+    let cref = BTreeMap::from([("run".into(), vec![user.clone()])]);
+    for letter in ['u', 'i'] {
+        let map = from_nm(vec![(0x1000, 8, letter, "run".into())], &cref);
+        assert_eq!(map.symbols[0].referenced_by, std::slice::from_ref(&user));
+    }
 }
 
 #[test]

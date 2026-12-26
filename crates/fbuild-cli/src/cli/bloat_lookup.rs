@@ -113,11 +113,11 @@ pub async fn run_bloat_lookup(
                     query_str
                 ));
                 for c in &candidates {
-                    let object = c.object.as_deref().unwrap_or("unknown object");
-                    let place = format!("{}@0x{:x}", c.demangled, c.address);
-                    output::error(format!("  {} B  {place}  {object}", c.size));
+                    output::error(format_candidate(c, &query));
                 }
-                output::error("re-run with one of the names above, address included.");
+                output::error(
+                    "re-run with a qualified name above, including its address and section.",
+                );
             }
             Err(FbuildError::BuildFailed(format!(
                 "ambiguous symbol query `{query_str}`"
@@ -127,6 +127,18 @@ pub async fn run_bloat_lookup(
             "no symbol matched `{query_str}` (try a substring of the demangled name)"
         ))),
     }
+}
+
+fn format_candidate(symbol: &FineGrainedSymbol, query: &SymbolQuery<'_>) -> String {
+    let object = symbol.object.as_deref().unwrap_or("unknown object");
+    let mangled = matches!(query, SymbolQuery::ExactMangled(_));
+    let place = symbol.lookup_selector(mangled);
+    let alternative = if !mangled && symbol.mangled != symbol.demangled {
+        format!("  (--symbol-mangled {})", symbol.lookup_selector(true))
+    } else {
+        String::new()
+    };
+    format!("  {} B  {place}  {object}{alternative}", symbol.size)
 }
 
 /// Preserve the original symbol fields (including the name-only arrays) for
@@ -147,7 +159,7 @@ struct Neighbor<'a> {
     demangled: &'a str,
     address: u64,
     source: &'a str,
-    size: u64,
+    size: Option<u64>,
     archive: Option<&'a str>,
     object: Option<&'a str>,
 }
@@ -167,7 +179,7 @@ impl<'a> LookupRow<'a> {
             .map(|edge| &edge.target);
         Self {
             symbol,
-            node_id: node_id(&id),
+            node_id: index.symbol_node_id(symbol),
             callers: neighbors(index, callers),
             callees: neighbors(index, callees),
         }
@@ -181,18 +193,18 @@ fn neighbors<'a>(
     let mut rows: Vec<_> = ids
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .filter_map(|id| {
-            let sym = index.symbol(id)?;
-            Some(Neighbor {
+        .map(|id| {
+            let sym = index.symbol(id);
+            Neighbor {
                 node_id: node_id(id),
-                mangled: &sym.mangled,
-                demangled: &sym.demangled,
-                address: sym.address,
-                source: &sym.source,
-                size: sym.size,
-                archive: sym.archive.as_deref(),
-                object: sym.object.as_deref(),
-            })
+                mangled: &id.name,
+                demangled: sym.map_or(id.name.as_str(), |s| s.demangled.as_str()),
+                address: id.address,
+                source: &id.source,
+                size: sym.map(|s| s.size),
+                archive: sym.and_then(|s| s.archive.as_deref()),
+                object: sym.and_then(|s| s.object.as_deref()),
+            }
         })
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.size));
@@ -231,7 +243,9 @@ fn format_symbol_block(row: &LookupRow<'_>) -> String {
             let _ = writeln!(
                 out,
                 "    {:>8} B  {}@0x{:x}  {}",
-                neighbor.size,
+                neighbor
+                    .size
+                    .map_or_else(|| "?".to_string(), |size| size.to_string()),
                 neighbor.demangled,
                 neighbor.address,
                 neighbor.object.unwrap_or("unknown object")
@@ -279,6 +293,84 @@ mod tests {
     use fbuild_core::symbol_analysis::{
         BackrefGraph, GraphConfig, ReferenceEdge, build_fine_grained_map,
     };
+
+    #[test]
+    fn unresolved_neighbors_keep_their_identity_without_inventing_a_size() {
+        let mut map = build_fine_grained_map(
+            "test.elf".into(),
+            None,
+            vec![(256, 4, 'T', "root".into())],
+            vec!["root".into()],
+            vec![],
+        );
+        map.reference_analysis.edges.push(ReferenceEdge {
+            source: (&map.symbols[0]).into(),
+            target: SymbolIdentity {
+                name: "rom".into(),
+                address: 512,
+                source: "external".into(),
+            },
+            kind: ReferenceKind::Disassembly,
+            offset: None,
+        });
+        let index = TuIndex::build(&map);
+        let row = LookupRow::new(&map.symbols[0], &index);
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["callees"][0]["source"], "external");
+        assert!(json["callees"][0]["size"].is_null());
+        assert!(format_symbol_block(&row).contains("? B  rom@0x200"));
+    }
+
+    #[test]
+    fn overlay_selectors_round_trip_without_sharing_unqualified_edges() {
+        let mut map = build_fine_grained_map(
+            "test.elf".into(),
+            None,
+            vec![(256, 4, 'B', "_ZL5state".into())],
+            vec!["state".into()],
+            vec![],
+        );
+        map.symbols.push(map.symbols[0].clone());
+        map.symbols[0].output_section = Some(".tbss".into());
+        map.symbols[1].output_section = Some(".bss".into());
+        map.reference_analysis.disassembly.status =
+            fbuild_core::symbol_analysis::AnalysisStatus::Analyzed;
+        map.reference_analysis.edges.push(ReferenceEdge {
+            source: (&map.symbols[0]).into(),
+            target: SymbolIdentity {
+                name: "rom".into(),
+                address: 512,
+                source: "external".into(),
+            },
+            kind: ReferenceKind::Disassembly,
+            offset: None,
+        });
+        let index = TuIndex::build(&map);
+        let rows = map
+            .symbols
+            .iter()
+            .map(|s| LookupRow::new(s, &index))
+            .collect::<Vec<_>>();
+        assert_ne!(rows[0].node_id, rows[1].node_id);
+        for row in rows {
+            assert!(row.callees.is_empty());
+            let graph = BackrefGraph::build_for_symbol_with_index(
+                &map,
+                &index,
+                row.symbol,
+                &GraphConfig::default(),
+            );
+            assert_eq!(row.node_id, graph.root_id);
+            let selector = row.symbol.lookup_selector(true);
+            let message = format_candidate(row.symbol, &SymbolQuery::ExactMangled("_ZL5state"));
+            assert!(message.contains(&selector));
+            let message = format_candidate(row.symbol, &SymbolQuery::SubstringDemangled("state"));
+            assert!(message.contains(&row.symbol.lookup_selector(false)));
+            assert!(
+                matches!(map.find_symbol(&SymbolQuery::ExactMangled(&selector)), SymbolLookup::Hit(s) if s.output_section == row.symbol.output_section)
+            );
+        }
+    }
 
     #[test]
     fn lookup_neighbors_follow_exact_disassembly_endpoints() {

@@ -119,10 +119,10 @@ fn select_symbol<'a>(
         SymbolLookup::Ambiguous(matches) => {
             let matches: Vec<String> = matches
                 .iter()
-                .map(|s| format!("0x{:x} ({} B)", s.address, s.size))
+                .map(|s| format!("{} ({} B)", s.lookup_selector(true), s.size))
                 .collect();
             Err(FbuildError::BuildFailed(format!(
-                "Ambiguous symbol {symbol}; select name@0xADDRESS. Matches: {}",
+                "Ambiguous symbol {symbol}; select name@0xADDRESS@SECTION. Matches: {}",
                 matches.join(", ")
             )))
         }

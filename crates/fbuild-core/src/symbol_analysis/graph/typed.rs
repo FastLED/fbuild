@@ -214,7 +214,7 @@ pub(super) fn build(
     config: &GraphConfig,
 ) -> BackrefGraph {
     let identity = SymbolIdentity::from(root);
-    let id = node_id(&identity);
+    let id = index.symbol_node_id(root);
     let root_node = GraphNode {
         id: id.clone(),
         label: format!(

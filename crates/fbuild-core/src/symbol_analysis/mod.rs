@@ -536,7 +536,10 @@ pub fn build_fine_grained_map_with_synth(
         // The table lists global symbols only. A local one with the same name
         // is another symbol (FastLED/fbuild#2681).
         let referenced_by = match cref.get(&mangled) {
-            Some(references) if !sym_type.is_ascii_lowercase() => references.clone(),
+            // GNU nm also uses lowercase for unique globals and indirect functions.
+            Some(references) if !sym_type.is_ascii_lowercase() || matches!(sym_type, 'u' | 'i') => {
+                references.clone()
+            }
             _ => Vec::new(),
         };
         let attribution = place
