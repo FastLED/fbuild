@@ -69,7 +69,7 @@ Linker script and memory map
                     symbol.object.as_deref(),
                     symbol.output_section.as_deref()
                 ),
-                (None, Some("cceMyB7Q.ltrans0.ltrans.o"), Some(".text")),
+                (None, Some("[LTO partition 0]"), Some(".text")),
                 "{}",
                 symbol.mangled
             );

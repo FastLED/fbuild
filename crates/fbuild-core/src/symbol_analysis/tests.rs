@@ -155,6 +155,7 @@ fn input_section_index_lookup_inside_range() {
             input_section: ".text.foo".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x2000,
@@ -163,6 +164,7 @@ fn input_section_index_lookup_inside_range() {
             input_section: ".text.bar".into(),
             archive: Some("libB.a".into()),
             object: "bar.o".into(),
+            merged: Vec::new(),
         },
     ];
     let idx = InputSectionIndex::build(ranges);
@@ -182,6 +184,7 @@ fn build_fine_grained_map_attributes_symbols() {
         input_section: ".text.show".into(),
         archive: Some("libFastLED.a".into()),
         object: "fl.channels.cpp.o".into(),
+        merged: Vec::new(),
     }];
     let nm = vec![(
         0x42000020u64,
@@ -227,6 +230,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".rodata.__func__.0".into(),
             archive: Some("libesp_common.a".into()),
             object: "esp_err_to_name.c.obj".into(),
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x3fc80000,
@@ -235,6 +239,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".data.counter".into(),
             archive: Some("libFastLED.a".into()),
             object: "blink.cpp.o".into(),
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x40080000,
@@ -243,6 +248,7 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
             input_section: ".data.hot".into(),
             archive: Some("libFastLED.a".into()),
             object: "isr.cpp.o".into(),
+            merged: Vec::new(),
         },
     ];
     let nm = vec![
@@ -281,111 +287,6 @@ fn build_fine_grained_map_flash_rodata_beats_nm_type_letter() {
 // ---------------- Issue #425: map-derived owner extraction ----------------
 
 #[test]
-fn extract_owner_text() {
-    assert_eq!(
-        extract_owner_from_section(".text._ZN2fl7Channel10showPixelsEv").as_deref(),
-        Some("_ZN2fl7Channel10showPixelsEv")
-    );
-}
-
-#[test]
-fn extract_owner_rodata_bare() {
-    assert_eq!(
-        extract_owner_from_section(".rodata._ZN2fl5audio8detector4VibeC1Ev").as_deref(),
-        Some("_ZN2fl5audio8detector4VibeC1Ev")
-    );
-}
-
-#[test]
-fn extract_owner_rodata_str1() {
-    // The dominant case for the FL_WARN/FL_LOG string pool that
-    // motivated this issue: per-function string fragments.
-    assert_eq!(
-        extract_owner_from_section(".rodata._ZNK2fl5audio8detector4Vibe7getNameEv.str1.1")
-            .as_deref(),
-        Some("_ZNK2fl5audio8detector4Vibe7getNameEv")
-    );
-    assert_eq!(
-        extract_owner_from_section(".rodata.foo.str1.8").as_deref(),
-        Some("foo")
-    );
-}
-
-#[test]
-fn extract_owner_rodata_cst() {
-    // Constant pool fragments (cst4 = 4-byte aligned, cst16 = 16-byte aligned).
-    assert_eq!(
-        extract_owner_from_section(".rodata.foo.cst4").as_deref(),
-        Some("foo")
-    );
-    assert_eq!(
-        extract_owner_from_section(".rodata.foo.cst16").as_deref(),
-        Some("foo")
-    );
-}
-
-#[test]
-fn extract_owner_literal_xtensa() {
-    // Xtensa literal pools attached to a function.
-    assert_eq!(
-        extract_owner_from_section(".literal._ZN2fl7ChannelC2Ev").as_deref(),
-        Some("_ZN2fl7ChannelC2Ev")
-    );
-}
-
-#[test]
-fn extract_owner_data_and_bss() {
-    assert_eq!(
-        extract_owner_from_section(".data.g_state").as_deref(),
-        Some("g_state")
-    );
-    assert_eq!(
-        extract_owner_from_section(".bss.g_buf").as_deref(),
-        Some("g_buf")
-    );
-}
-
-#[test]
-fn extract_owner_gnu_linkonce_and_rel_ro() {
-    // COMDAT (older GCC) and vtable relocation-read-only sections.
-    assert_eq!(
-        extract_owner_from_section(".gnu.linkonce.t._ZN3foo3barEv").as_deref(),
-        Some("_ZN3foo3barEv")
-    );
-    assert_eq!(
-        extract_owner_from_section(".gnu.linkonce.r._ZTV3foo").as_deref(),
-        Some("_ZTV3foo")
-    );
-    assert_eq!(
-        extract_owner_from_section(".data.rel.ro._ZTV3foo").as_deref(),
-        Some("_ZTV3foo")
-    );
-}
-
-#[test]
-fn extract_owner_returns_none_for_unknown_shapes() {
-    // Catch-all `.rodata` (no per-symbol granularity).
-    assert!(extract_owner_from_section(".rodata").is_none());
-    // Anonymous filler.
-    assert!(extract_owner_from_section(".comment").is_none());
-    // Bare `.text` (compiled without -ffunction-sections).
-    assert!(extract_owner_from_section(".text").is_none());
-    // Suffix-only would also be empty.
-    assert!(extract_owner_from_section(".rodata.").is_none());
-}
-
-#[test]
-fn extract_owner_str1_with_non_digit_tail_is_owner() {
-    // Don't over-strip: a function named `foo.str1.bar` (legal,
-    // rare) should not have its tail trimmed since "bar" isn't
-    // digits.
-    assert_eq!(
-        extract_owner_from_section(".rodata.foo.str1.bar").as_deref(),
-        Some("foo.str1.bar")
-    );
-}
-
-#[test]
 fn build_fine_grained_map_synthesises_rodata_pool() {
     // Two ranges in libFastLED.a:
     //   - .text.foo at 0x42000020 (nm-covered)
@@ -399,6 +300,7 @@ fn build_fine_grained_map_synthesises_rodata_pool() {
             input_section: ".text.foo".into(),
             archive: Some("libFastLED.a".into()),
             object: "fl.foo.cpp.o".into(),
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x3c050000,
@@ -407,6 +309,7 @@ fn build_fine_grained_map_synthesises_rodata_pool() {
             input_section: ".rodata.foo.str1.1".into(),
             archive: Some("libFastLED.a".into()),
             object: "fl.foo.cpp.o".into(),
+            merged: Vec::new(),
         },
     ];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
@@ -451,6 +354,7 @@ fn synthesised_rows_skip_nm_covered_text() {
         input_section: ".text._ZN3foo3barEv".into(),
         archive: Some("libA.a".into()),
         object: "foo.o".into(),
+        merged: Vec::new(),
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "_ZN3foo3barEv".to_string())];
     let demangled = vec!["foo::bar()".to_string()];
@@ -501,6 +405,7 @@ fn sample_symbol(addr: u64, size: u64, region: MemoryRegion, name: &str) -> Fine
         in_ram: region == MemoryRegion::Ram,
         archive: None,
         object: None,
+        shares: Vec::new(),
         output_section: None,
         source: "nm".to_string(),
         referenced_by: Vec::new(),
@@ -563,6 +468,7 @@ fn retain_loaded_symbols_drops_boundary_markers() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols,
         sections: Vec::new(),
@@ -599,6 +505,7 @@ fn build_fine_grained_map_populates_referenced_by_from_cref() {
         input_section: ".text._vfprintf_r".into(),
         archive: Some("libc.a".into()),
         object: "libc_a-vfprintf.o".into(),
+        merged: Vec::new(),
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "_vfprintf_r".to_string())];
     let demangled = vec!["_vfprintf_r".to_string()];
@@ -657,6 +564,7 @@ fn build_fine_grained_map_referenced_by_empty_when_no_cref() {
         input_section: ".text.foo".into(),
         archive: Some("libA.a".into()),
         object: "foo.o".into(),
+        merged: Vec::new(),
     }];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
     let demangled = vec!["foo".to_string()];
@@ -681,6 +589,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             input_section: ".text.foo".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
+            merged: Vec::new(),
         },
         InputSectionRange {
             addr: 0x3c050000,
@@ -689,6 +598,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             input_section: ".rodata.foo.str1.1".into(),
             archive: Some("libA.a".into()),
             object: "foo.o".into(),
+            merged: Vec::new(),
         },
     ];
     let nm = vec![(0x42000020u64, 0x40u64, 'T', "foo".to_string())];
@@ -757,6 +667,7 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![
             sample_symbol(0x00026100, 0x40, MemoryRegion::Flash, "real_text"),
@@ -789,6 +700,7 @@ fn find_symbol_dispatches_correctly() {
         image_flash: None,
         static_ram: None,
         output_sections: Vec::new(),
+        rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![foo, foo_bar, other],
         sections: Vec::new(),

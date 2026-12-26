@@ -14,10 +14,10 @@ use std::collections::BTreeMap;
 
 use fbuild_core::subprocess::run_command_with_stdin;
 use fbuild_core::symbol_analysis::{
-    FineGrainedSymbol, FineGrainedSymbolMap, InputSectionRange, PlacementInput, SymbolReference,
-    build_fine_grained_map_with_synth, collect_map_derived_owners, parse_cref_table,
-    parse_linker_map, parse_linker_script_symbols, parse_nm_output, retain_allocated_ranges,
-    strip_linker_markers, strip_unsized_symbols,
+    FineGrainedSymbol, FineGrainedSymbolMap, InputSectionRange, PlacementInput, Rollups,
+    SymbolReference, build_fine_grained_map_with_synth, collect_map_derived_owners,
+    parse_cref_table, parse_linker_map, parse_linker_script_symbols, parse_nm_output,
+    retain_allocated_ranges, rollup, strip_linker_markers, strip_unsized_symbols,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -488,6 +488,7 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     lines.push(flash_summary(map));
     lines.push(ram_summary(map));
     lines.extend(nvm_summary(map));
+    lines.extend(map.lto_note());
     lines.push(String::new());
 
     fn emit_region_block(
@@ -533,20 +534,10 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     emit_region_block(&mut lines, map, |s| s.in_ram, top_n, "RAM");
 
     // Per-archive roll-ups (flash only — biggest leverage for bloat).
-    let mut by_archive: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-    for s in &map.symbols {
-        if !s.in_image {
-            continue;
-        }
-        let key = s.archive.clone().unwrap_or_else(|| "(unattributed)".into());
-        *by_archive.entry(key).or_insert(0) += s.size;
-    }
-    let mut rows: Vec<(String, u64)> = by_archive.into_iter().collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
-    lines.push("--- Flash bytes by archive ---".to_string());
-    lines.push(format!("{:>10}  ARCHIVE", "BYTES"));
-    for (archive, bytes) in rows.into_iter().take(top_n) {
-        lines.push(format!("{:>10}  {archive}", bytes));
+    lines.push("--- Bytes by archive ---".to_string());
+    lines.push(format!("{:>10}  {:>10}  ARCHIVE", "FLASH", "RAM"));
+    for row in rollup::table(&Rollups::of(map).by_archive, top_n) {
+        lines.push(format!("{:>10}  {:>10}  {}", row.flash, row.ram, row.name));
     }
 
     lines.join("\n")

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use fbuild_core::symbol_analysis::graph::{Direction, rank_callees_dual, rank_callers_dual};
 use fbuild_core::symbol_analysis::{
-    BackrefGraph, FineGrainedSymbolMap, GraphConfig, TuIndex, sanitize_filename,
+    BackrefGraph, FineGrainedSymbolMap, GraphConfig, Rollups, TuIndex, rollup, sanitize_filename,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -83,6 +83,9 @@ pub fn format_markdown_report_with_graphs(
     if let Some(line) = super::nvm_summary(map) {
         let _ = writeln!(out, "- {line}");
     }
+    if let Some(note) = map.lto_note() {
+        let _ = writeln!(out, "- {note}");
+    }
     let _ = writeln!(out);
 
     fn emit_md_table(
@@ -131,23 +134,12 @@ pub fn format_markdown_report_with_graphs(
         emit_backref_graph_section(&mut out, map, top_n, graph_opts);
     }
 
-    // Per-archive flash roll-up.
-    let mut by_archive: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-    for s in &map.symbols {
-        if !s.in_image {
-            continue;
-        }
-        let key = s.archive.clone().unwrap_or_else(|| "(unattributed)".into());
-        *by_archive.entry(key).or_insert(0) += s.size;
-    }
-    let mut rows: Vec<(String, u64)> = by_archive.into_iter().collect();
-    rows.sort_by_key(|row| std::cmp::Reverse(row.1));
-    let _ = writeln!(out, "## Flash bytes by archive");
+    let _ = writeln!(out, "## Bytes by archive");
     let _ = writeln!(out);
-    let _ = writeln!(out, "| Bytes | Archive |");
-    let _ = writeln!(out, "|---:|---|");
-    for (archive, bytes) in rows.into_iter().take(top_n) {
-        let _ = writeln!(out, "| {bytes} | {archive} |");
+    let _ = writeln!(out, "| Flash | RAM | Archive |");
+    let _ = writeln!(out, "|---:|---:|---|");
+    for row in rollup::table(&Rollups::of(map).by_archive, top_n) {
+        let _ = writeln!(out, "| {} | {} | {} |", row.flash, row.ram, row.name);
     }
 
     out
