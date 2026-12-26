@@ -140,7 +140,9 @@ fn check_rollups(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {
             .map(|row| row.bytes)
             .sum();
         if bytes > size {
-            broken.push(format!("{name}: its objects have {bytes} B, it has {size} B"));
+            broken.push(format!(
+                "{name}: its objects have {bytes} B, it has {size} B"
+            ));
         }
     }
     // Overlay sections can share addresses. Check each physical view's union.
