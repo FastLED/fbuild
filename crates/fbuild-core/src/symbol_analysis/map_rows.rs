@@ -1,217 +1,183 @@
-//! Row-level helpers for [`super::parse_linker_map`]: the `0x<addr>
-//! 0x<size>` pair, the output section being read, the rule for which
-//! input rows are kept, and how `ld`'s merged string pools are folded.
+//! Reads the link view of a GNU `ld` map: which input section of which object
+//! landed where.
 
-use super::extract_archive_and_object;
-use super::merged_pool::{MergedContribution, MergedPool};
+use super::merged_pools::{Row, settle};
+use super::owner::pool_suffix;
+use super::{InputSectionRange, extract_archive_and_object};
 
 /// Parse the `0x<addr> 0x<size>` pair that follows an input section name.
 /// `None` when either token is missing or lacks the `0x` prefix.
 pub(super) fn parse_addr_size<'a>(it: &mut impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
-    let addr = it.next()?.strip_prefix("0x")?;
-    let size = it.next()?.strip_prefix("0x")?;
-    Some((
-        u64::from_str_radix(addr, 16).unwrap_or(0),
-        u64::from_str_radix(size, 16).unwrap_or(0),
-    ))
+    Some((parse_hex(it.next()?)?, parse_hex(it.next()?)?))
+}
+
+fn parse_hex(token: &str) -> Option<u64> {
+    u64::from_str_radix(token.strip_prefix("0x")?, 16).ok()
 }
 
 /// The output section whose rows are being read.
-#[derive(Debug, Clone)]
-pub(super) struct OutputSection {
+struct OutputSection {
     name: String,
-    /// Size of the section when it starts at address 0, else 0. A row at
-    /// address 0 is real only if it fits in here (FastLED/fbuild#2620).
-    zero_based_size: u64,
+    addr: u64,
+    size: u64,
+    /// A row with a size was already kept, so address 0 is taken.
+    has_rows: bool,
+    /// Rows with their address; `None` for `*fill*`.
+    rows: Vec<(u64, Option<Row>)>,
 }
 
 impl OutputSection {
-    pub(super) fn new(name: &str, addr: &str, size: &str) -> Self {
-        let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
-        let zero_based_size = match (hex(addr), hex(size)) {
-            (Some(0), Some(size)) => size,
-            _ => 0,
-        };
+    fn new(name: &str, addr: u64, size: u64) -> Self {
         Self {
             name: name.to_string(),
-            zero_based_size,
+            addr,
+            size,
+            has_rows: false,
+            rows: Vec::new(),
         }
+    }
+
+    fn finish(self) -> Vec<InputSectionRange> {
+        settle(self.rows, self.addr.saturating_add(self.size))
+    }
+
+    /// Record one input-section row. Returns false for a row that is not in
+    /// the image: no source object, or discarded.
+    ///
+    /// A row at address 0 is a `--gc-sections` tombstone (FastLED/fbuild#417)
+    /// unless it is the first row of a section that starts at 0 and is large
+    /// enough to hold it (FastLED/fbuild#2620): on targets whose flash starts
+    /// at 0, the first row of the image is real, and later ones cannot be
+    /// (FastLED/fbuild#2653). A zero-size pool row can still carry a weight.
+    fn push(&mut self, input_section: &str, addr: u64, size: u64, source: &str) -> bool {
+        let fits_at_zero = self.addr == 0 && (size == 0 || (!self.has_rows && size <= self.size));
+        if source.is_empty() || (addr == 0 && !fits_at_zero) {
+            return false;
+        }
+        // An empty row matters only as a part of a merged pool.
+        if size == 0 && pool_suffix(input_section).is_none() {
+            return false;
+        }
+        self.has_rows |= size > 0;
+        let (archive, object) = extract_archive_and_object(source);
+        let range = InputSectionRange {
+            addr,
+            size,
+            output_section: self.name.clone(),
+            input_section: input_section.to_string(),
+            archive,
+            object,
+            merged: Vec::new(),
+        };
+        let row = Row {
+            range,
+            before: None,
+        };
+        self.rows.push((addr, Some(row)));
+        true
     }
 }
 
-/// One input-section row exactly as the map printed it, before tombstone
-/// filtering and merge-pool folding.
-pub(super) struct PendingRow {
-    pub output_section: OutputSection,
-    pub input_section: String,
-    pub addr: u64,
-    pub size: u64,
-    pub src: String,
-    /// The row's real size, from the `(size before relaxing)` line `ld`
-    /// prints under every `SHF_MERGE` string/constant contributor.
-    pub before_relaxing: Option<u64>,
+/// `0x<addr> 0x<size>` at the start of `text`, and what follows.
+fn extent(text: &str) -> Option<(u64, u64, String)> {
+    let mut tokens = text.split_whitespace();
+    let (addr, size) = parse_addr_size(&mut tokens)?;
+    Some((addr, size, tokens.collect::<Vec<_>>().join(" ")))
 }
 
-/// Record one row from the first parsing pass. Returns the row index so a
-/// following `(size before relaxing)` line can attach to it.
-pub(super) fn push_row<'a>(
-    rows: &mut Vec<PendingRow>,
-    output_section: Option<&OutputSection>,
-    input_section: String,
-    addr: u64,
-    size: u64,
-    source: impl Iterator<Item = &'a str>,
-) -> Option<usize> {
-    let output_section = output_section?;
-    rows.push(PendingRow {
-        output_section: output_section.clone(),
-        input_section,
-        addr,
-        size,
-        src: source.collect::<Vec<_>>().join(" "),
-        before_relaxing: None,
-    });
-    Some(rows.len() - 1)
+/// Split a line into its first token and the rest.
+fn split_name(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    text.split_once(char::is_whitespace).unwrap_or((text, ""))
 }
 
-/// The `.str<N>.<M>` / `.cst<N>` suffix of an input-section name, or
-/// `None` when the section is not a linker mergeable pool. `ld` folds
-/// every contributor of one such subsection into its first row.
-pub(super) fn merge_pool_suffix(input_section: &str) -> Option<&str> {
-    // `.cst<N>` — constant pool, one component.
-    if let Some(idx) = input_section.rfind('.') {
-        let last = &input_section[idx + 1..];
-        if let Some(digits) = last.strip_prefix("cst") {
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                return Some(&input_section[idx..]);
+/// Parse a GNU `ld --print-map` output and return the per-input-section
+/// ranges that contain live bytes.
+///
+/// The map file has two large views: the per-archive *input* view (mostly
+/// tombstones at address 0x00000000 after `--gc-sections` strips dead
+/// sections) and the per-output-section *layout* view, which is what we
+/// care about. Output sections look like:
+///
+/// ```text
+/// .flash.text     0x42000020    0x4026c
+///  .literal._ZN...
+///                 0x42000020       0x10 .pio/build/esp32s3/lib0d9/libFastLED.a(fl.foo+.cpp.o)
+///  .text.startup.main
+///                 0x42000030       0x40 .pio/build/esp32s3/src/main.cpp.o
+///  COMMON         0x42000070        0x4 .pio/build/esp32s3/src/main.cpp.o
+/// ```
+///
+/// The shape of a line decides, not its name: an output section starts at
+/// column 0, an input section is indented, and both have an address and a
+/// size, on the next line when the name is long. Names need no leading dot
+/// (`COMMON`, Zephyr's `rom_start`; FastLED/fbuild#2685).
+///
+/// Merged string and constant pools are shared out, see
+/// [`super::merged_pools`].
+///
+/// Sections that never load (`.debug_*`, `.comment`) are included; see
+/// [`super::retain_allocated_ranges`].
+pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
+    let mut out = Vec::new();
+    let mut output: Option<OutputSection> = None;
+    // A name whose address and size are on the next line.
+    let mut wrapped: Option<(bool, &str)> = None;
+    // The line before was a row that was kept.
+    let mut after_row = false;
+
+    let link_view = map_text
+        .lines()
+        .skip_while(|line| !line.starts_with("Linker script and memory map"))
+        .skip(1);
+    for line in link_view {
+        let follows_row = std::mem::take(&mut after_row);
+        let is_header = line.starts_with(|c: char| !c.is_whitespace());
+        let (name, rest) = split_name(line);
+        let (is_header, name, rest) = match wrapped.take() {
+            Some((was_header, name)) if !is_header && line.trim_start().starts_with("0x") => {
+                (was_header, name, line.trim_start())
             }
+            _ => (is_header, name, rest),
+        };
+        if is_header && name == "/DISCARD/" {
+            out.extend(output.take().into_iter().flat_map(OutputSection::finish));
+            continue;
         }
-        // `.str<N>.<M>` — string pool, two components.
-        if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
-            let head = &input_section[..idx];
-            if let Some(dot) = head.rfind('.') {
-                let tag = &head[dot + 1..];
-                if let Some(digits) = tag.strip_prefix("str") {
-                    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                        return Some(&input_section[dot..]);
+        if follows_row && rest.ends_with("(size before relaxing)") {
+            if let Some((_, Some(row))) = output.as_mut().and_then(|s| s.rows.last_mut()) {
+                row.before = parse_hex(name);
+            }
+            continue;
+        }
+        // The patterns of the linker script are not rows, nor are assignments,
+        // which start with an address.
+        if name.is_empty() || (name.starts_with('*') && name != "*fill*") || name.starts_with("0x")
+        {
+            continue;
+        }
+        match extent(rest) {
+            Some((addr, size, _)) if is_header => {
+                let done = output.replace(OutputSection::new(name, addr, size));
+                out.extend(done.into_iter().flat_map(OutputSection::finish));
+            }
+            Some((addr, size, source)) => {
+                if let Some(section) = output.as_mut() {
+                    if name == "*fill*" {
+                        section.rows.push((addr, None));
+                    } else {
+                        after_row = section.push(name, addr, size, &source);
                     }
                 }
             }
+            None if rest.is_empty() => wrapped = Some((is_header, name)),
+            None => {}
         }
     }
-    None
+    out.extend(output.into_iter().flat_map(OutputSection::finish));
+    out
 }
 
-/// Fold one parsed row into `out`.
-///
-/// Rows with no size or no source object are dropped, as are rows seen
-/// before any output section header. A row at address 0 is a
-/// `--gc-sections` tombstone (FastLED/fbuild#417) unless its output
-/// section starts at 0 and is large enough to hold it: on targets whose
-/// flash starts at 0, the first row of the image is real.
-///
-/// `SHF_MERGE` rows are the exception (FastLED/fbuild#2651): `ld` folds a
-/// whole string pool into the first contributing row and prints the
-/// absorbed rows at size 0 with their real size on a `(size before
-/// relaxing)` line. Those rows are not dropped data — they are the
-/// evidence needed to apportion the pool across objects.
-pub(super) fn push_range(out: &mut Vec<InputSectionRange>, row: PendingRow) {
-    let tombstone = row.addr == 0 && row.size > row.output_section.zero_based_size;
-    if row.size == 0 {
-        // An absorbed contributor: attribute its bytes to the pool row
-        // above it instead of throwing them away.
-        let Some(before) = row.before_relaxing else {
-            return;
-        };
-        let suffix = merge_pool_suffix(&row.input_section);
-        let Some(last) = out.last_mut() else {
-            return;
-        };
-        if suffix.is_none()
-            || last.output_section != row.output_section.name
-            || merge_pool_suffix(&last.input_section) != suffix
-        {
-            return;
-        }
-        let (archive, object) = extract_archive_and_object(&row.src);
-        last.absorb(MergedContribution {
-            addr: row.addr,
-            size: before,
-            archive,
-            object,
-        });
-        return;
-    }
-    if tombstone || row.src.is_empty() {
-        return;
-    }
-    let (archive, object) = extract_archive_and_object(&row.src);
-    // Only a mergeable row that absorbed siblings becomes a pool: when
-    // `ld` printed no larger size, the row is the function's own bytes.
-    let merged = match row.before_relaxing {
-        Some(before) if before < row.size && merge_pool_suffix(&row.input_section).is_some() => {
-            Some(MergedPool {
-                contributions: vec![MergedContribution {
-                    addr: row.addr,
-                    size: before,
-                    archive: archive.clone(),
-                    object: object.clone(),
-                }],
-            })
-        }
-        _ => None,
-    };
-    out.push(InputSectionRange {
-        addr: row.addr,
-        size: row.size,
-        output_section: row.output_section.name.clone(),
-        input_section: row.input_section,
-        archive,
-        object,
-        merged,
-    });
-}
-
-/// One address range placed by the linker into an output section.
-#[derive(Debug, Clone)]
-pub struct InputSectionRange {
-    pub addr: u64,
-    pub size: u64,
-    pub output_section: String,
-    /// e.g. `".flash.text"`. Inherited from the enclosing output section
-    /// listing in the map file.
-    pub input_section: String,
-    /// e.g. `".text._ZN2fl7ChannelXXX"` — the per-symbol input section
-    /// name. Used as a fallback when `nm`'s symbol address doesn't fall
-    /// neatly inside any range (relaxed sections, weak collapses).
-    pub archive: Option<String>,
-    pub object: String,
-    /// Set when `ld` relaxed this row into a `SHF_MERGE` pool that absorbed
-    /// sibling input sections (FastLED/fbuild#2651). `None` otherwise.
-    pub merged: Option<MergedPool>,
-}
-
-impl InputSectionRange {
-    /// Add one absorbed contributor to this row's merge pool. `ld` always
-    /// prints the row's own `(size before relaxing)` for a relaxed section;
-    /// the synthesised first contribution is only a defensive fallback for
-    /// a map that omitted it.
-    fn absorb(&mut self, contribution: MergedContribution) {
-        match &mut self.merged {
-            Some(pool) => pool.contributions.push(contribution),
-            None => {
-                self.merged = Some(MergedPool {
-                    contributions: vec![
-                        MergedContribution {
-                            addr: self.addr,
-                            size: self.size.saturating_sub(contribution.size),
-                            archive: self.archive.clone(),
-                            object: self.object.clone(),
-                        },
-                        contribution,
-                    ],
-                });
-            }
-        }
-    }
-}
+#[cfg(test)]
+#[path = "map_rows_tests.rs"]
+mod tests;

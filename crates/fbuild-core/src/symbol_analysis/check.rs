@@ -9,8 +9,9 @@ use super::{FineGrainedSymbolMap, ImageSection, InputSectionRange};
 use crate::MemoryRegion;
 
 /// Preserve the map evidence while the checked linker input is available.
-/// Unlike the roll-up, require containment in a specific ELF extent, not
-/// just a matching name. Never reread a path from a serialized report.
+/// Check containment independently of the roll-up. The parser has already
+/// settled overlapping rows; a merged extent belongs to its contributors,
+/// not to the object on the first line. Never reread a serialized path.
 pub(super) fn section_evidence(
     mut sections: Vec<ImageSection>,
     ranges: &[InputSectionRange],
@@ -27,12 +28,16 @@ pub(super) fn section_evidence(
                     .and_then(|offset| offset.checked_add(range.size))
                     .is_some_and(|end| end <= s.size)
         }) {
-            let key = (range.archive.clone(), range.object.clone());
-            *section
-                .contributions
-                .get_or_insert_default()
-                .entry(key)
-                .or_default() += range.size;
+            let inputs = section.contributions.get_or_insert_default();
+            if range.merged.is_empty() {
+                let key = (range.archive.clone(), range.object.clone());
+                *inputs.entry(key).or_default() += range.size;
+            } else {
+                for share in &range.merged {
+                    let key = (share.archive.clone(), share.object.clone());
+                    *inputs.entry(key).or_default() += share.bytes;
+                }
+            }
         }
     }
     sections
@@ -102,6 +107,7 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
             ));
         }
     }
+    check_rollups(map, &mut broken);
     check_placements(map, &mut broken);
     check_contributions(map, &mut broken);
     let attributed_ram: u64 = map
@@ -118,6 +124,52 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
     }
     check_totals(map, &mut broken);
     broken
+}
+
+fn check_rollups(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {
+    // SectionBytes groups by name, including disjoint ELF extents with that name.
+    let mut limits = BTreeMap::new();
+    for section in &map.output_sections {
+        *limits.entry(&section.name).or_insert(0u64) += section.size;
+    }
+    for (name, size) in limits {
+        let bytes: u64 = map
+            .sections
+            .iter()
+            .filter(|row| &row.output_section == name)
+            .map(|row| row.bytes)
+            .sum();
+        if bytes > size {
+            broken.push(format!(
+                "{name}: its objects have {bytes} B, it has {size} B"
+            ));
+        }
+    }
+    // Overlay sections can share addresses. Check each physical view's union.
+    let coverage = |wanted: fn(&super::FineGrainedSymbol) -> bool| {
+        super::totals::covered(
+            map.symbols
+                .iter()
+                .filter(|s| wanted(s))
+                .map(|s| (s.address, s.address.saturating_add(s.size)))
+                .collect(),
+        )
+    };
+    let expected = (coverage(|s| s.in_image), coverage(|s| s.in_ram));
+    for (name, rows) in [
+        ("by_archive", &map.rollups.by_archive),
+        ("by_object", &map.rollups.by_object),
+    ] {
+        let sums = (
+            rows.iter().map(|row| row.flash).sum::<u64>(),
+            rows.iter().map(|row| row.ram).sum::<u64>(),
+        );
+        if sums != expected {
+            broken.push(format!(
+                "{name} adds up to {sums:?} B of flash and RAM, the symbols cover {expected:?} B"
+            ));
+        }
+    }
 }
 
 fn check_placements(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {

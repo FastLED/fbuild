@@ -247,6 +247,7 @@ pub struct TuIndex<'a> {
     by_identity: BTreeMap<super::SymbolIdentity, &'a super::FineGrainedSymbol>,
     incoming: BTreeMap<super::SymbolIdentity, Vec<&'a super::ReferenceEdge>>,
     outgoing: BTreeMap<super::SymbolIdentity, Vec<&'a super::ReferenceEdge>>,
+    pool_bytes: BTreeMap<(Option<String>, String), u64>,
     by_tu: BTreeMap<(Option<String>, String), Vec<&'a super::FineGrainedSymbol>>,
 }
 
@@ -263,6 +264,13 @@ impl<'a> TuIndex<'a> {
                 .or_default()
                 .push(s);
         }
+        let mut pool_bytes = BTreeMap::new();
+        for (symbol, bytes) in super::rollup::distinct_bytes(map.symbols.iter()) {
+            for (share, amount) in super::merged_pools::apportioned(bytes, &symbol.shares) {
+                let key = (share.archive.clone(), share.object.clone());
+                *pool_bytes.entry(key).or_default() += amount;
+            }
+        }
         let by_identity = map
             .symbols
             .iter()
@@ -276,6 +284,7 @@ impl<'a> TuIndex<'a> {
         }
         Self {
             by_tu,
+            pool_bytes,
             by_identity,
             incoming,
             outgoing,
@@ -304,19 +313,27 @@ impl<'a> TuIndex<'a> {
     /// fan-out ranking (bigger contributors rank higher) and for
     /// node sizing in the rendered graph.
     pub fn bytes_in(&self, tu: &SymbolReference) -> u64 {
-        self.symbols_in(tu).iter().map(|s| s.size).sum()
+        let key = (tu.archive.clone(), tu.object.clone());
+        distinct_bytes(self.symbols_in(tu)) + self.pool_bytes.get(&key).copied().unwrap_or_default()
     }
 
     /// Aggregate every TU's contributed bytes for callers that want
     /// a global ranking (e.g. sidecar-file selection).
     pub fn tu_total_bytes(&self) -> BTreeMap<(Option<String>, String), u64> {
-        let mut out: BTreeMap<(Option<String>, String), u64> = BTreeMap::new();
+        let mut out = self.pool_bytes.clone();
         for (key, syms) in &self.by_tu {
-            let total: u64 = syms.iter().map(|s| s.size).sum();
-            out.insert(key.clone(), total);
+            *out.entry(key.clone()).or_default() += distinct_bytes(syms);
         }
         out
     }
+}
+
+/// Bytes the rows cover; aliases and nested rows count once.
+fn distinct_bytes(symbols: &[&super::FineGrainedSymbol]) -> u64 {
+    super::rollup::distinct_bytes(symbols.iter().copied())
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .sum()
 }
 
 impl BackrefGraph {

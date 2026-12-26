@@ -181,7 +181,7 @@ fn discarded_string_at_dram_end_is_not_a_live_contribution() {
         size,
         output_section: ".dram0.data".into(),
         input_section: ".rodata.spi_flash_os_check_yield.str1.1".into(),
-        merged: None,
+        merged: Vec::new(),
         archive: Some("libspi_flash.a".into()),
         object: "spi_flash_os_func_app.c.obj".into(),
     };
@@ -210,7 +210,7 @@ fn overlapping_tls_map_range_does_not_claim_bss() {
         size: 4,
         output_section: name.into(),
         input_section: name.into(),
-        merged: None,
+        merged: Vec::new(),
         archive: None,
         object: object.into(),
     };
