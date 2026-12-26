@@ -45,6 +45,7 @@ owo-colors = { workspace = true }
 semver = { workspace = true }
 
 [dev-dependencies]
+object = { workspace = true }
 # Paused-clock tests for the daemon liveness watchdog.
 tokio = { workspace = true, features = ["test-util"] }
 # Read back the archive `__prebuilt-pack` writes, so the unit manifest it carries

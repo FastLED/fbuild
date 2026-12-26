@@ -1322,8 +1322,8 @@ pub enum BloatCmd {
     /// re-rendering the whole top-N report.
     ///
     /// Resolution: exact demangled match wins; falls back to a
-    /// substring search; `--symbol-mangled` is always exact (mangled
-    /// names are unambiguous).
+    /// substring search; `--symbol-mangled` is always exact. Either
+    /// name can match multiple symbols; append `@0xADDRESS` to select one.
     Lookup {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).

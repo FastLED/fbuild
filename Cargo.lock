@@ -1137,6 +1137,7 @@ dependencies = [
  "fbuild-paths",
  "fbuild-serial",
  "futures",
+ "object 0.36.7",
  "owo-colors",
  "regex",
  "reqwest",
