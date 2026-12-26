@@ -300,7 +300,12 @@ async fn run_async(
     // before this blocking initialization finishes makes the result depend on
     // a startup race. Display-name lookup remains best-effort; unavailable
     // identity-dependent behavior still fails closed.
-    let _ = tokio::task::spawn_blocking(populate_usb_overlay_best_effort).await;
+    if let Err(err) = tokio::task::spawn_blocking(populate_usb_overlay_best_effort).await {
+        tracing::warn!(
+            error = ?err,
+            "the USB overlay population task did not finish; device profiles start without it"
+        );
+    }
 
     // Soldr-style root ownership (FastLED/fbuild#1154 / #1159): this lock
     // covers fbuild-daemon startup/lifetime only — zccache continues to
