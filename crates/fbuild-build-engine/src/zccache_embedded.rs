@@ -80,6 +80,41 @@ pub enum EmbeddedServiceError {
     Compile(String),
     #[error("io while preparing zccache cache root: {0}")]
     Io(#[from] std::io::Error),
+    /// Another process still holds the cache root as its writer
+    /// (FastLED/fbuild#2640). Distinct from [`Start`]: the root itself is
+    /// healthy — a daemon of any version is still flushing on its way out, or
+    /// genuinely running and sharing the root. Retryable, and never the
+    /// permissions/disk fault [`Start`] implies.
+    #[error("another live daemon holds the cache root as its writer: {detail}")]
+    WriterContended { detail: String },
+}
+
+/// Sentence upstream zccache's cache-root writer lock writes when it refuses a
+/// second writer (`zccache-core/src/cache_root_lock.rs`, at the exact `zccache`
+/// rev the workspace pins).
+///
+/// zccache flattens that refusal into `EmbeddedError::Start(String)` before
+/// fbuild sees it, so the sentence is the only surviving evidence of the
+/// `ErrorKind::WouldBlock` it was raised from. Matching it is what tells a
+/// handover ([`EmbeddedServiceError::WriterContended`]) from a genuine start
+/// fault ([`EmbeddedServiceError::Start`]).
+pub const WRITER_CONTENTION_MARKER: &str = "already holds this cache root as its writer";
+
+impl EmbeddedServiceError {
+    /// Classify an upstream start failure.
+    ///
+    /// Only writer contention is retryable; everything else is a real fault
+    /// and must surface at once (FastLED/fbuild#2640).
+    fn classify_start(error: EmbeddedError) -> Self {
+        match &error {
+            EmbeddedError::Start(detail) if detail.contains(WRITER_CONTENTION_MARKER) => {
+                Self::WriterContended {
+                    detail: detail.clone(),
+                }
+            }
+            other => Self::Start(other.to_string()),
+        }
+    }
 }
 
 /// One deferred-write drain phase, as reported by
@@ -376,7 +411,7 @@ impl FbuildZccacheService {
 
         let svc = ZccacheService::start(cfg)
             .await
-            .map_err(|e| EmbeddedServiceError::Start(e.to_string()))?;
+            .map_err(EmbeddedServiceError::classify_start)?;
         let (reflink_ok, hardlink_ok) = probe_delivery_tiers(&cache_root);
         if let Some(mode) = materialization_mode_for(
             std::env::var(ZCCACHE_MODE_ENV).ok().as_deref(),
