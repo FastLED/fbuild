@@ -50,6 +50,20 @@ fn esp32s3_external_ram_window_is_not_static_ram() {
 }
 
 #[test]
+fn map_only_reports_do_not_invent_physical_totals() {
+    let report = crate::symbol_analysis::build_fine_grained_map(
+        "fw".into(),
+        None,
+        vec![(0, 100, 'T', "entry".into())],
+        vec!["entry".into()],
+        Vec::new(),
+    );
+    assert_eq!(report.total_flash, 100);
+    assert_eq!(report.image_flash, None);
+    assert_eq!(report.static_ram, None);
+}
+
+#[test]
 fn flash_config_does_not_turn_xip_code_into_ram() {
     let table = SectionTable::new(
         vec![

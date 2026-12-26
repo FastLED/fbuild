@@ -681,7 +681,7 @@ pub fn build_fine_grained_map(
     ranges: Vec<InputSectionRange>,
 ) -> FineGrainedSymbolMap {
     let table = SectionTable::from_names(&ranges);
-    build_fine_grained_map_with_synth(
+    let mut report = build_fine_grained_map_with_synth(
         elf_path,
         map_path,
         nm_rows,
@@ -692,7 +692,24 @@ pub fn build_fine_grained_map(
             synth_demangled: &[],
             cref: &BTreeMap::new(),
         },
-    )
+    );
+    // Linker-map ranges support attribution, not physical ELF measurements.
+    report.image_flash = None;
+    report.static_ram = None;
+    report
+}
+
+fn index_ranges_by_section(
+    ranges: &[InputSectionRange],
+) -> BTreeMap<&str, BTreeMap<u64, &InputSectionRange>> {
+    let mut index: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for range in ranges {
+        index
+            .entry(range.output_section.as_str())
+            .or_default()
+            .insert(range.addr, range);
+    }
+    index
 }
 
 /// What [`build_fine_grained_map_with_synth`] knows about the link.
@@ -747,13 +764,7 @@ pub fn build_fine_grained_map_with_synth(
 
     // TLS and ordinary storage can share the same address. A map object
     // may explain a symbol only within the ELF-selected output section.
-    let mut index: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
-    for range in &ranges {
-        index
-            .entry(range.output_section.as_str())
-            .or_default()
-            .insert(range.addr, range);
-    }
+    let index = index_ranges_by_section(&ranges);
     let mut symbols = Vec::with_capacity(nm_rows.len());
     for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
         let Some(place) = table.place_symbol(addr, sym_type) else {
