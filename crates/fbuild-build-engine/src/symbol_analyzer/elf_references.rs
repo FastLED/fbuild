@@ -351,7 +351,7 @@ mod integration_tests {
         let report = super::super::analyze_elf(super::super::AnalyzeConfig {
             elf_path: &binary,
             map_path: None,
-            nm_path: Path::new("nm"),
+            nm_path: None,
             cppfilt_path: Some(Path::new("c++filt")),
             objdump_path: Some(Path::new("objdump")),
         })
@@ -418,7 +418,7 @@ mod integration_tests {
         let report = super::super::analyze_elf(super::super::AnalyzeConfig {
             elf_path: &binary,
             map_path: None,
-            nm_path: Path::new("nm"),
+            nm_path: None,
             cppfilt_path: Some(Path::new("c++filt")),
             objdump_path: Some(Path::new("objdump")),
         })
@@ -473,7 +473,7 @@ mod integration_tests {
             let partial = super::super::analyze_elf(super::super::AnalyzeConfig {
                 elf_path: binary,
                 map_path: None,
-                nm_path: Path::new("nm"),
+                nm_path: None,
                 cppfilt_path: Some(Path::new("c++filt")),
                 objdump_path: tool,
             })

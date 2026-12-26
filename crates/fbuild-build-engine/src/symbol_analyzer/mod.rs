@@ -14,18 +14,21 @@ use std::collections::BTreeMap;
 
 use fbuild_core::subprocess::run_command_with_stdin;
 use fbuild_core::symbol_analysis::{
-    FineGrainedSymbolMap, InputSectionRange, LoadedRegion, SymbolReference,
+    FineGrainedSymbol, FineGrainedSymbolMap, InputSectionRange, PlacementInput, SymbolReference,
     build_fine_grained_map_with_synth, collect_map_derived_owners, parse_cref_table,
     parse_linker_map, parse_linker_script_symbols, parse_nm_output, retain_allocated_ranges,
     strip_linker_markers, strip_unsized_symbols,
 };
 use fbuild_core::{FbuildError, Result};
 
+mod elf_image;
 pub mod elf_references;
 mod map_input;
 pub mod markdown;
 mod reference_analysis;
 
+#[cfg(test)]
+mod fixture_tests;
 #[cfg(test)]
 mod tests;
 
@@ -36,143 +39,6 @@ pub use markdown::{
     MarkdownGraphOptions, SidecarOptions, format_markdown_report,
     format_markdown_report_with_graphs, write_sidecar_dot_files,
 };
-
-/// Read the `PT_LOAD` program-header ranges from an ELF. These are the
-/// regions that actually get programmed into the device's flash/RAM
-/// image at boot — every other byte in the ELF (debug info,
-/// `.ARM.attributes`, `.comment`, symbol tables) lives only in the
-/// host-side file and never reaches the binary.
-///
-/// Used by [`analyze_elf`] to drop linker-script boundary symbols
-/// (`__StackTop`, `__flash_arduino_end`, ...) that nm reports with
-/// nonsense sizes computed from the gap to the next symbol — these
-/// inflate the bloat report by gigabytes if not filtered.
-pub fn read_pt_load_regions(elf_path: &Path) -> Result<Vec<LoadedRegion>> {
-    use object::read::elf::{ElfFile32, ElfFile64, FileHeader, ProgramHeader};
-    use object::{Endianness, FileKind};
-
-    let bytes = std::fs::read(elf_path).map_err(|e| {
-        FbuildError::BuildFailed(format!(
-            "could not read ELF at {} for PT_LOAD probe: {e}",
-            elf_path.display()
-        ))
-    })?;
-    let kind = FileKind::parse(&bytes[..]).map_err(|e| {
-        FbuildError::BuildFailed(format!(
-            "could not identify file kind for {}: {e}",
-            elf_path.display()
-        ))
-    })?;
-
-    let mut regions = Vec::new();
-    match kind {
-        FileKind::Elf32 => {
-            let elf = ElfFile32::<Endianness>::parse(&bytes[..])
-                .map_err(|e| FbuildError::BuildFailed(format!("ELF32 parse failed: {e}")))?;
-            let endian = elf
-                .elf_header()
-                .endian()
-                .map_err(|e| FbuildError::BuildFailed(format!("ELF32 endian probe failed: {e}")))?;
-            for ph in elf.elf_program_headers() {
-                if ph.p_type(endian) != object::elf::PT_LOAD {
-                    continue;
-                }
-                let start = u64::from(ph.p_vaddr(endian));
-                let size = u64::from(ph.p_memsz(endian));
-                if size == 0 {
-                    continue;
-                }
-                regions.push(LoadedRegion {
-                    start,
-                    end: start.saturating_add(size),
-                });
-            }
-        }
-        FileKind::Elf64 => {
-            let elf = ElfFile64::<Endianness>::parse(&bytes[..])
-                .map_err(|e| FbuildError::BuildFailed(format!("ELF64 parse failed: {e}")))?;
-            let endian = elf
-                .elf_header()
-                .endian()
-                .map_err(|e| FbuildError::BuildFailed(format!("ELF64 endian probe failed: {e}")))?;
-            for ph in elf.elf_program_headers() {
-                if ph.p_type(endian) != object::elf::PT_LOAD {
-                    continue;
-                }
-                let start = ph.p_vaddr(endian);
-                let size = ph.p_memsz(endian);
-                if size == 0 {
-                    continue;
-                }
-                regions.push(LoadedRegion {
-                    start,
-                    end: start.saturating_add(size),
-                });
-            }
-        }
-        other => {
-            return Err(FbuildError::BuildFailed(format!(
-                "expected ELF, got {other:?} at {}",
-                elf_path.display()
-            )));
-        }
-    }
-    Ok(regions)
-}
-
-/// Sum the bytes the firmware image actually carries (FastLED/fbuild#1456):
-/// `sh_size` of every section that is allocated (`SHF_ALLOC`) and has
-/// file contents (not `SHT_NOBITS`). Debug info, symbol tables and
-/// `.bss`-style sections are excluded. Unlike the attributed-symbol
-/// `total_flash`, this comes straight from section headers, so it is
-/// independent of which `nm` ran and how the map was attributed.
-pub fn read_image_flash_bytes(elf_path: &Path) -> Result<u64> {
-    use object::read::elf::{ElfFile32, ElfFile64, FileHeader, SectionHeader};
-    use object::{Endianness, FileKind};
-
-    fn sum<Elf: FileHeader<Endian = Endianness>>(
-        elf: &object::read::elf::ElfFile<'_, Elf>,
-    ) -> Result<u64> {
-        let endian = elf
-            .elf_header()
-            .endian()
-            .map_err(|e| FbuildError::BuildFailed(format!("ELF endian probe failed: {e}")))?;
-        let mut total = 0u64;
-        for sh in elf.elf_section_table().iter() {
-            let flags: u64 = sh.sh_flags(endian).into();
-            if flags & u64::from(object::elf::SHF_ALLOC) == 0
-                || sh.sh_type(endian) == object::elf::SHT_NOBITS
-            {
-                continue;
-            }
-            total = total.saturating_add(sh.sh_size(endian).into());
-        }
-        Ok(total)
-    }
-
-    let bytes = std::fs::read(elf_path).map_err(|e| {
-        FbuildError::BuildFailed(format!(
-            "could not read ELF at {} for image-size probe: {e}",
-            elf_path.display()
-        ))
-    })?;
-    let kind = FileKind::parse(&bytes[..]).map_err(|e| {
-        FbuildError::BuildFailed(format!(
-            "could not identify file kind for {}: {e}",
-            elf_path.display()
-        ))
-    })?;
-    match kind {
-        FileKind::Elf32 => sum(&ElfFile32::<Endianness>::parse(&bytes[..])
-            .map_err(|e| FbuildError::BuildFailed(format!("ELF32 parse failed: {e}")))?),
-        FileKind::Elf64 => sum(&ElfFile64::<Endianness>::parse(&bytes[..])
-            .map_err(|e| FbuildError::BuildFailed(format!("ELF64 parse failed: {e}")))?),
-        other => Err(FbuildError::BuildFailed(format!(
-            "expected ELF, got {other:?} at {}",
-            elf_path.display()
-        ))),
-    }
-}
 
 /// Collect `(address, name)` of every ELF symbol-table entry with
 /// `st_size == 0` that has no sized entry under the same address and
@@ -299,7 +165,8 @@ pub async fn demangle_batch(mangled: &[String], cppfilt_path: &Path) -> Result<V
 pub struct AnalyzeConfig<'a> {
     pub elf_path: &'a Path,
     pub map_path: Option<&'a Path>,
-    pub nm_path: &'a Path,
+    /// Take the symbols from this `nm` instead of the ELF's symbol table.
+    pub nm_path: Option<&'a Path>,
     pub cppfilt_path: Option<&'a Path>,
     /// Optional objdump used to populate per-symbol forward refs
     /// (`references_to`). When absent, the analyzer skips the
@@ -336,52 +203,16 @@ fn read_map_attribution(
     reason = "baseline, zackees/ci.yml#229"
 )]
 pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap> {
-    use fbuild_core::subprocess::run_command;
-
     let checked_map = cfg
         .map_path
         .map(|path| map_input::read_checked_map(path, cfg.elf_path))
         .transpose()?;
 
-    let nm_path_s = cfg.nm_path.to_string_lossy().to_string();
+    let elf = elf_image::ElfImage::read(cfg.elf_path)?;
     let elf_s = cfg.elf_path.to_string_lossy().to_string();
-    let args = [
-        nm_path_s.as_str(),
-        "--print-size",
-        "--size-sort",
-        "--reverse-sort",
-        "-S",
-        elf_s.as_str(),
-    ];
-    // FastLED/fbuild#809: bound the symbol-analysis nm at 60s.
-    let result = run_command(&args, None, None, Some(std::time::Duration::from_secs(60))).await?;
-    if !result.success() {
-        return Err(FbuildError::BuildFailed(format!(
-            "nm failed: {}",
-            result.stderr
-        )));
-    }
-
-    // #1456: drop linker-script labels (`_stext`, ...) before anything
-    // else sees them. Some `nm` builds synthesise a size for them from
-    // the gap to the next symbol, which credits real code to the label
-    // and masks the map-derived owners behind it.
-    let markers = checked_map
-        .as_ref()
-        .map(|map| parse_linker_script_symbols(&map.text))
-        .unwrap_or_default();
-    let nm_rows = strip_linker_markers(parse_nm_output(&result.stdout), &markers);
-    // Likewise drop every symbol the ELF itself records as zero-sized
-    // (assembly labels): a size on its nm row is nm-version dependent.
-    let nm_rows = match read_unsized_symbols(cfg.elf_path) {
-        Ok(zero_sized) => strip_unsized_symbols(nm_rows, &zero_sized),
-        Err(e) => {
-            tracing::warn!(
-                "symbol-size probe failed for {} ({e}); nm-synthesised sizes kept",
-                cfg.elf_path.display()
-            );
-            nm_rows
-        }
+    let nm_rows = match cfg.nm_path {
+        Some(nm) => rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?,
+        None => elf.symbols,
     };
     let mangled: Vec<String> = nm_rows.iter().map(|r| r.3.clone()).collect();
 
@@ -407,7 +238,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     for (addr, size, _, _) in nm_rows.iter() {
         nm_covered.insert(*addr, *size);
     }
-    let synth_owners = collect_map_derived_owners(&ranges, &nm_covered);
+    let synth_owners = collect_map_derived_owners(&ranges, &nm_covered, &elf.sections);
     let synth_mangled: Vec<String> = synth_owners.iter().map(|(_, m, _)| m.clone()).collect();
     let synth_demangled = if synth_mangled.is_empty() {
         Vec::new()
@@ -430,41 +261,30 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         cfg.map_path.map(|p| p.to_string_lossy().to_string()),
         nm_rows,
         demangled,
-        ranges,
-        &synth_demangled,
-        &cref_map,
+        PlacementInput {
+            ranges,
+            table: &elf.sections,
+            synth_demangled: &synth_demangled,
+            cref: &cref_map,
+        },
     );
 
-    // Strip symbols that nm enumerated but that don't actually consume
-    // bytes in the final binary — most importantly linker-script
-    // boundary markers (`__StackTop`, `__flash_arduino_end`, ...)
-    // whose nm-reported "size" is the address gap to the next symbol
-    // and can be multiple gigabytes. The PT_LOAD probe is best-effort;
-    // when it fails (corrupt ELF, non-ELF input) we leave the map
-    // unfiltered rather than poisoning the report with an error.
-    match read_pt_load_regions(cfg.elf_path) {
-        Ok(regions) if !regions.is_empty() => map.retain_loaded_symbols(&regions),
-        Ok(_) => {
-            tracing::warn!(
-                "no PT_LOAD segments found in {}; emitting unfiltered symbol report",
-                cfg.elf_path.display()
-            );
-        }
-        Err(e) => {
-            tracing::warn!(
-                "PT_LOAD probe failed for {} ({e}); emitting unfiltered symbol report",
-                cfg.elf_path.display()
-            );
-        }
-    }
-
-    match read_image_flash_bytes(cfg.elf_path) {
-        Ok(bytes) => map.image_flash = Some(bytes),
-        Err(e) => tracing::warn!(
-            "image-size probe failed for {} ({e}); image_flash will be null",
+    // Drop rows that take no bytes on the target: linker-script boundary
+    // markers (`__StackTop`, `__flash_arduino_end`, ...) for which `nm` prints
+    // the gap to the next symbol, up to gigabytes.
+    if elf.loaded.is_empty() {
+        tracing::warn!(
+            "no PT_LOAD segments found in {}; emitting unfiltered symbol report",
             cfg.elf_path.display()
-        ),
+        );
     }
+    map.retain_loaded_symbols(&elf.loaded);
+    // Largest first; the other keys only make two runs give the same report
+    // (FastLED/fbuild#2674).
+    map.symbols.sort_by(|a, b| {
+        let key = |s: &FineGrainedSymbol| (s.address, s.mangled.clone(), s.source.clone());
+        b.size.cmp(&a.size).then_with(|| key(a).cmp(&key(b)))
+    });
 
     use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus};
     map.attribution = match &checked_map {
@@ -519,6 +339,46 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     Ok(map)
 }
 
+/// Symbols as printed by an external `nm`, for `--nm`.
+///
+/// Some builds print a size for symbols that have none, taken from the gap to
+/// the next symbol. Those rows would credit real code to a label
+/// (FastLED/fbuild#1456), so they are dropped by the ELF's own size and by the
+/// names the linker script assigns.
+async fn rows_from_nm(
+    nm: &Path,
+    elf_path: &Path,
+    map: Option<&map_input::CheckedMap>,
+) -> Result<Vec<elf_image::SymbolRow>> {
+    let nm_s = nm.to_string_lossy();
+    let elf_s = elf_path.to_string_lossy();
+    let args = [
+        &*nm_s,
+        "--print-size",
+        "--size-sort",
+        "--reverse-sort",
+        "-S",
+        &*elf_s,
+    ];
+    // FastLED/fbuild#809: bound the symbol-analysis nm at 60s.
+    let limit = std::time::Duration::from_secs(60);
+    let result = fbuild_core::subprocess::run_command(&args, None, None, Some(limit)).await?;
+    if !result.success() {
+        return Err(FbuildError::BuildFailed(format!(
+            "nm failed: {}",
+            result.stderr
+        )));
+    }
+    let markers = map
+        .map(|map| parse_linker_script_symbols(&map.text))
+        .unwrap_or_default();
+    let rows = strip_linker_markers(parse_nm_output(&result.stdout), &markers);
+    Ok(strip_unsized_symbols(
+        rows,
+        &read_unsized_symbols(elf_path)?,
+    ))
+}
+
 /// Run `objdump -d --no-show-raw-insn <elf>` and populate
 /// `references_to` on every symbol in `map` that the parser found
 /// outgoing call edges for. Returns the total edge count surfaced
@@ -570,9 +430,51 @@ async fn run_objdump_and_attribute(
     ))
 }
 
+/// "Flash: <image> B, <n> B in <count> symbols, <rest> B without a symbol".
+fn flash_summary(map: &FineGrainedSymbolMap) -> String {
+    let count = map.symbols.iter().filter(|s| s.in_image).count();
+    summary("Flash", map.image_flash, map.unattributed_flash(), count)
+}
+
+/// The same for RAM; heap and stack are not in it.
+fn ram_summary(map: &FineGrainedSymbolMap) -> String {
+    let count = map.symbols.iter().filter(|s| s.in_ram).count();
+    summary("Static RAM", map.static_ram, map.unattributed_ram(), count)
+}
+
+/// AVR EEPROM, fuses and lock bits, which are neither flash nor RAM; `None`
+/// when there are none.
+fn nvm_summary(map: &FineGrainedSymbolMap) -> Option<String> {
+    let mut sections: Vec<&str> = Vec::new();
+    let mut bytes = 0;
+    for row in map
+        .symbols
+        .iter()
+        .filter(|s| s.region == fbuild_core::MemoryRegion::Nvm)
+    {
+        bytes += row.size;
+        let name = row.output_section.as_deref().unwrap_or("-");
+        if !sections.contains(&name) {
+            sections.push(name);
+        }
+    }
+    (bytes > 0).then(|| format!("Other memory: {bytes} B in {}", sections.join(", ")))
+}
+
+fn summary(what: &str, total: Option<u64>, unattributed: u64, count: usize) -> String {
+    match total {
+        Some(total) => format!(
+            "{what}: {total} B, {} B in {count} symbols, {unattributed} B without a symbol",
+            total.saturating_sub(unattributed)
+        ),
+        None => format!("{what}: {count} symbols"),
+    }
+}
+
 /// Format a fine-grained per-symbol map as a human-readable text report
 /// suitable for streaming to a terminal or stashing in a log artifact.
-/// Shows the top `top_n` Flash symbols and top `top_n` Ram symbols with
+/// Shows the top `top_n` symbols in the flash image and the top `top_n` in RAM
+/// (initialised data and RAM code are in both) with
 /// archive + object + section attribution and demangled names.
 pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     let mut lines = Vec::new();
@@ -583,32 +485,19 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     if let Some(ref m) = map.map_path {
         lines.push(format!("Map file: {m}"));
     }
-    lines.push(format!(
-        "Flash: {} B across {} sized symbols",
-        map.total_flash,
-        map.symbols
-            .iter()
-            .filter(|s| s.region == fbuild_core::MemoryRegion::Flash)
-            .count()
-    ));
-    lines.push(format!(
-        "RAM:   {} B across {} sized symbols",
-        map.total_ram,
-        map.symbols
-            .iter()
-            .filter(|s| s.region == fbuild_core::MemoryRegion::Ram)
-            .count()
-    ));
+    lines.push(flash_summary(map));
+    lines.push(ram_summary(map));
+    lines.extend(nvm_summary(map));
     lines.push(String::new());
 
     fn emit_region_block(
         lines: &mut Vec<String>,
         map: &FineGrainedSymbolMap,
-        region: fbuild_core::MemoryRegion,
+        wanted: fn(&FineGrainedSymbol) -> bool,
         top_n: usize,
         title: &str,
     ) {
-        let mut syms: Vec<_> = map.symbols.iter().filter(|s| s.region == region).collect();
+        let mut syms: Vec<_> = map.symbols.iter().filter(|s| wanted(s)).collect();
         syms.sort_by_key(|symbol| std::cmp::Reverse(symbol.size));
         lines.push(format!(
             "--- Top {} {title} symbols ---",
@@ -640,25 +529,13 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
         lines.push(String::new());
     }
 
-    emit_region_block(
-        &mut lines,
-        map,
-        fbuild_core::MemoryRegion::Flash,
-        top_n,
-        "FLASH",
-    );
-    emit_region_block(
-        &mut lines,
-        map,
-        fbuild_core::MemoryRegion::Ram,
-        top_n,
-        "RAM",
-    );
+    emit_region_block(&mut lines, map, |s| s.in_image, top_n, "FLASH");
+    emit_region_block(&mut lines, map, |s| s.in_ram, top_n, "RAM");
 
     // Per-archive roll-ups (flash only — biggest leverage for bloat).
     let mut by_archive: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     for s in &map.symbols {
-        if s.region != fbuild_core::MemoryRegion::Flash {
+        if !s.in_image {
             continue;
         }
         let key = s.archive.clone().unwrap_or_else(|| "(unattributed)".into());

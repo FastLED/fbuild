@@ -64,7 +64,7 @@ pub async fn run_bloat_lookup(
     let cfg = AnalyzeConfig {
         elf_path: &elf_path,
         map_path: map_path_owned.as_deref(),
-        nm_path: &nm_path,
+        nm_path: nm_path.as_deref(),
         cppfilt_path: cppfilt_path.as_deref(),
         objdump_path: objdump_path.as_deref(),
     };
