@@ -15,6 +15,7 @@ use fbuild_core::{Result, SizeInfo};
 
 use crate::linker::{LinkExtraArgs, Linker};
 use crate::perf_log::PerfTimer;
+use crate::symbol_analyzer::{AnalyzeConfig, analyze_elf, fixture_tests};
 
 /// The argv a GNU-style driver would run: what a real `link_command` returns.
 fn fake_command(
@@ -44,6 +45,9 @@ struct FakeLinker {
     size_tool: PathBuf,
     /// Flags the platform adds itself, as an MCU config JSON would.
     builtin: Vec<String>,
+    /// Firmware (ELF and map) that `link` copies to its output directory;
+    /// without it the ELF is a few meaningless bytes.
+    firmware: Option<&'static str>,
 }
 
 #[async_trait::async_trait]
@@ -60,7 +64,10 @@ impl Linker for FakeLinker {
         _extra: &LinkExtraArgs,
     ) -> Result<PathBuf> {
         let elf = output.join("firmware.elf");
-        std::fs::write(&elf, b"\x7fELF fake")?;
+        match self.firmware {
+            Some(board) => link_firmware(board, output),
+            None => std::fs::write(&elf, b"\x7fELF fake")?,
+        }
         Ok(elf)
     }
 
@@ -98,6 +105,14 @@ impl Linker for FakeLinker {
     }
 }
 
+/// Leave the ELF and map of real firmware in `output`, as a link would.
+fn link_firmware(board: &str, output: &Path) {
+    for kind in ["elf", "map"] {
+        let unpacked = fixture_tests::unpack(output, &format!("{board}.{kind}"));
+        std::fs::rename(unpacked, output.join(format!("firmware.{kind}"))).unwrap();
+    }
+}
+
 /// A directory holding one sketch object older than the link that consumes it.
 fn project() -> (tempfile::TempDir, FakeLinker, Vec<PathBuf>) {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -113,6 +128,7 @@ fn project() -> (tempfile::TempDir, FakeLinker, Vec<PathBuf>) {
     let linker = FakeLinker {
         size_tool: tmp.path().join("size"),
         builtin: Vec::new(),
+        firmware: None,
     };
     (tmp, linker, vec![object])
 }
@@ -219,27 +235,68 @@ async fn a_changed_builtin_link_flag_relinks() {
     );
 }
 
+async fn link_with_symbols(
+    linker: &impl Linker,
+    objects: &[PathBuf],
+    output: &Path,
+    perf: &mut PerfTimer,
+) -> Result<crate::linker::LinkResult> {
+    linker
+        .link_all(objects, &[], output, &LinkExtraArgs::default(), true, perf)
+        .await
+}
+
+/// `fbuild build --symbol-analysis` and `fbuild symbols` are one analysis
+/// (FastLED/fbuild#2671).
 #[tokio::test]
-async fn requested_symbol_analysis_is_attributed() {
+async fn requested_symbol_analysis_gives_the_report_of_the_symbols_command() {
+    for board in ["uno", "teensy41", "ch32v003"] {
+        let (tmp, mut linker, objects) = project();
+        linker.firmware = Some(board);
+        let mut perf = PerfTimer::new("link-symbols");
+        perf.activate();
+
+        let result = link_with_symbols(&linker, &objects, tmp.path(), &mut perf)
+            .await
+            .unwrap();
+
+        assert!(perf.recorded("link-symbols").is_some());
+        let elf = result.elf_path.unwrap();
+        let direct = analyze_elf(AnalyzeConfig {
+            elf_path: &elf,
+            map_path: Some(&tmp.path().join("firmware.map")),
+            nm_path: None,
+            cppfilt_path: None,
+            objdump_path: None,
+        })
+        .await
+        .unwrap();
+        let built = result.symbol_map.unwrap();
+        assert!(built.total_flash > 0);
+        assert_eq!(
+            serde_json::to_value(&built).unwrap(),
+            serde_json::to_value(&direct).unwrap(),
+            "{board}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_symbol_analysis_is_reported() {
     let (tmp, linker, objects) = project();
     let mut perf = PerfTimer::new("link-symbols");
     perf.activate();
 
-    linker
-        .link_all(
-            &objects,
-            &[],
-            tmp.path(),
-            &LinkExtraArgs::default(),
-            true,
-            &mut perf,
-        )
+    let error = link_with_symbols(&linker, &objects, tmp.path(), &mut perf)
         .await
-        .unwrap();
+        .err()
+        .unwrap()
+        .to_string();
 
+    assert!(error.contains("symbol analysis failed"), "{error}");
     assert!(
         perf.recorded("link-symbols").is_some(),
-        "a requested symbol pass must be timed even when the tool is missing"
+        "a requested symbol pass must be timed even when it fails"
     );
 }
 
@@ -250,6 +307,7 @@ struct CachedLinker {
     cache: PathBuf,
     links: std::sync::atomic::AtomicUsize,
     builtin: Vec<String>,
+    firmware: Option<&'static str>,
 }
 
 #[async_trait::async_trait]
@@ -267,7 +325,10 @@ impl Linker for CachedLinker {
     ) -> Result<PathBuf> {
         self.links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let elf = output.join("firmware.elf");
-        std::fs::write(&elf, b"\x7fELF cached")?;
+        match self.firmware {
+            Some(board) => link_firmware(board, output),
+            None => std::fs::write(&elf, b"\x7fELF cached")?,
+        }
         Ok(elf)
     }
 
@@ -324,6 +385,7 @@ async fn an_identical_link_in_a_fresh_directory_reuses_the_cached_elf() {
         cache: cache.path().to_path_buf(),
         links: std::sync::atomic::AtomicUsize::new(0),
         builtin: Vec::new(),
+        firmware: None,
     };
     let extra = LinkExtraArgs::default();
     let mut perf = PerfTimer::new("cache-first");
@@ -406,6 +468,7 @@ async fn a_changed_builtin_link_flag_misses_the_cross_project_cache() {
         cache: cache.path().to_path_buf(),
         links: std::sync::atomic::AtomicUsize::new(0),
         builtin: Vec::new(),
+        firmware: None,
     };
     let extra = LinkExtraArgs::default();
     let mut perf = PerfTimer::new("cache-first");
@@ -441,4 +504,55 @@ async fn a_changed_builtin_link_flag_misses_the_cross_project_cache() {
         2,
         "a changed built-in link flag must relink instead of restoring"
     );
+}
+
+/// The cache holds only the ELF. The symbol report also needs the map, so it
+/// takes a real link, in a fresh directory as well as in one whose ELF came
+/// from the cache (FastLED/fbuild#2671).
+#[tokio::test]
+async fn symbol_analysis_links_again_when_a_restored_elf_has_no_map() {
+    let cache = tempfile::TempDir::new().unwrap();
+    let first = tempfile::TempDir::new().unwrap();
+    let linker = CachedLinker {
+        size_tool: first.path().join("size"),
+        cache: cache.path().to_path_buf(),
+        links: std::sync::atomic::AtomicUsize::new(0),
+        builtin: Vec::new(),
+        firmware: Some("uno"),
+    };
+    let links = || linker.links.load(std::sync::atomic::Ordering::SeqCst);
+    let mut perf = PerfTimer::new("symbols");
+    let plain = async |dir: &Path| {
+        let objects = [object_in(dir, b"same object")];
+        let mut perf = PerfTimer::new("plain");
+        let extra = LinkExtraArgs::default();
+        linker
+            .link_all(&objects, &[], dir, &extra, false, &mut perf)
+            .await
+            .unwrap();
+    };
+    plain(first.path()).await;
+    assert_eq!(links(), 1);
+
+    let restored = tempfile::TempDir::new().unwrap();
+    std::fs::write(restored.path().join("firmware.map"), "of another ELF").unwrap();
+    plain(restored.path()).await;
+    assert_eq!(links(), 1, "restored from the cache");
+    assert!(
+        !restored.path().join("firmware.map").exists(),
+        "a map that does not belong to the restored ELF must not stay beside it"
+    );
+
+    let fresh = tempfile::TempDir::new().unwrap();
+    for (dir, expected) in [(&restored, 2), (&fresh, 3)] {
+        let object = dir.path().join("sketch.o");
+        if !object.exists() {
+            object_in(dir.path(), b"same object");
+        }
+        let result = link_with_symbols(&linker, &[object], dir.path(), &mut perf)
+            .await
+            .unwrap();
+        assert_eq!(links(), expected);
+        assert!(result.symbol_map.unwrap().map_path.is_some());
+    }
 }

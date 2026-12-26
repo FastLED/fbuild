@@ -23,14 +23,17 @@ use fbuild_core::{FbuildError, Result};
 mod demangle;
 mod elf_image;
 pub mod elf_references;
+mod linked;
 mod map_input;
 pub mod markdown;
 mod reference_analysis;
 
 #[cfg(test)]
-mod fixture_tests;
+pub(crate) mod fixture_tests;
 #[cfg(test)]
 mod tests;
+
+pub use linked::{analyze_linked_elf, linked_symbol_names};
 
 // Re-export the markdown-side public surface so existing call sites
 // (`fbuild_build::symbol_analyzer::format_markdown_report`, etc.)

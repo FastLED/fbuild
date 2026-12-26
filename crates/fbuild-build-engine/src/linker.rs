@@ -69,7 +69,7 @@ pub struct LinkResult {
     pub hex_path: Option<PathBuf>,
     pub bin_path: Option<PathBuf>,
     pub size_info: Option<SizeInfo>,
-    pub symbol_map: Option<fbuild_core::SymbolMap>,
+    pub symbol_map: Option<fbuild_core::symbol_analysis::FineGrainedSymbolMap>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -293,12 +293,15 @@ pub trait Linker: Send + Sync {
         perf: &mut PerfTimer,
     ) -> Result<LinkResult> {
         let candidate_elf = output_dir.join("firmware.elf");
+        let map_path = output_dir.join("firmware.map");
         let all_objects: Vec<&PathBuf> = sketch_objects.iter().chain(core_objects).collect();
         let command = self.link_command(sketch_objects, core_objects, output_dir, extra);
         let fingerprint = self.link_fingerprint();
         let digest = crate::link_digest::link_digest(&all_objects, &command, extra, &fingerprint);
         if candidate_elf.exists() {
-            let can_skip = crate::link_digest::digest_matches(&candidate_elf, &digest)
+            // A restored ELF has no map, and the symbol report needs one.
+            let can_skip = (!symbol_analysis || map_path.exists())
+                && crate::link_digest::digest_matches(&candidate_elf, &digest)
                 && elf_is_up_to_date(&candidate_elf, all_objects.iter().copied());
             if can_skip {
                 tracing::info!("link: firmware.elf is up-to-date, skipping relink");
@@ -319,7 +322,7 @@ pub trait Linker: Send + Sync {
         // let the normal convert/size legs below run from it.
         let cache_root = self.link_output_cache_dir();
         let content_key = cache_root
-            .filter(|_| !candidate_elf.exists())
+            .filter(|_| !candidate_elf.exists() && !symbol_analysis)
             .and_then(|_| {
                 let inputs: Vec<&Path> =
                     all_objects.iter().map(|object| object.as_path()).collect();
@@ -337,6 +340,8 @@ pub trait Linker: Send + Sync {
                 let started = Instant::now();
                 let hit = crate::link_output_cache::restore(root, key, &candidate_elf);
                 if hit {
+                    // Left by an earlier link; it does not describe this ELF.
+                    let _ = std::fs::remove_file(&map_path);
                     perf.record("link-restore", started.elapsed());
                 }
                 hit
@@ -348,7 +353,6 @@ pub trait Linker: Send + Sync {
             crate::link_digest::record_digest(&candidate_elf, &digest);
             candidate_elf.clone()
         } else {
-            let map_path = output_dir.join("firmware.map");
             let fresh_map = crate::link_overflow::prepare_map(&map_path);
             let link_started = Instant::now();
             let elf_path = self
@@ -398,11 +402,10 @@ async fn finish_from_elf<L: Linker + ?Sized>(
     }
     let symbol_map = if symbol_analysis {
         let started = Instant::now();
-        let map = LinkerBase::analyze_symbols(linker.size_tool_path(), &elf_path)
-            .await
-            .ok();
+        let map =
+            crate::symbol_analyzer::analyze_linked_elf(&elf_path, linker.size_tool_path()).await;
         perf.record("link-symbols", started.elapsed());
-        map
+        Some(map?)
     } else {
         None
     };
@@ -633,63 +636,6 @@ impl LinkerBase {
     ) -> Result<SizeInfo> {
         let ram = fbuild_core::PLATFORMIO_RAM_SECTIONS;
         crate::elf_size::report_size_with_ram(elf_path, ram, max_flash, max_ram)
-    }
-
-    /// Derive the `nm` tool path from the `size` tool path.
-    ///
-    /// All GCC cross-toolchains use the same prefix convention:
-    /// `arm-none-eabi-size` → `arm-none-eabi-nm`, `avr-size` → `avr-nm`.
-    pub fn nm_path_from_size_path(size_path: &Path) -> PathBuf {
-        let stem = size_path.file_stem().unwrap_or_default().to_string_lossy();
-        let nm_stem = if let Some(prefix) = stem.strip_suffix("size") {
-            format!("{prefix}nm")
-        } else {
-            "nm".to_string()
-        };
-        let parent = size_path.parent().unwrap_or(Path::new("."));
-        let ext = size_path.extension().unwrap_or_default();
-        if ext.is_empty() {
-            parent.join(&nm_stem)
-        } else {
-            parent.join(format!("{nm_stem}.{}", ext.to_string_lossy()))
-        }
-    }
-
-    /// Run `nm --print-size --size-sort --reverse-sort` on an ELF and parse the output.
-    pub async fn analyze_symbols(
-        size_path: &Path,
-        elf_path: &Path,
-    ) -> Result<fbuild_core::SymbolMap> {
-        use fbuild_core::subprocess::run_command;
-
-        let nm_path = Self::nm_path_from_size_path(size_path);
-        let args = [
-            nm_path.to_string_lossy().to_string(),
-            "--print-size".to_string(),
-            "--size-sort".to_string(),
-            "--reverse-sort".to_string(),
-            elf_path.to_string_lossy().to_string(),
-        ];
-        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        // FastLED/fbuild#809: bound the symbol-map analysis nm invocation.
-        let result = run_command(
-            &args_ref,
-            None,
-            None,
-            Some(std::time::Duration::from_secs(30)),
-        )
-        .await?;
-
-        if !result.success() {
-            return Err(fbuild_core::FbuildError::BuildFailed(format!(
-                "nm failed: {}",
-                result.stderr
-            )));
-        }
-
-        fbuild_core::SymbolMap::parse_nm_output(&result.stdout).ok_or_else(|| {
-            fbuild_core::FbuildError::BuildFailed("nm produced no parseable symbols".into())
-        })
     }
 
     /// Convert ELF to firmware using objcopy (shared by AVR and Teensy).

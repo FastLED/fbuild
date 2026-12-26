@@ -148,7 +148,7 @@ pub struct BuildResult {
     pub firmware_path: Option<PathBuf>,
     pub elf_path: Option<PathBuf>,
     pub size_info: Option<SizeInfo>,
-    pub symbol_map: Option<fbuild_core::SymbolMap>,
+    pub symbol_map: Option<fbuild_core::symbol_analysis::FineGrainedSymbolMap>,
     pub build_time_secs: f64,
     pub message: String,
     /// Path to the generated `compile_commands.json`, if any.

@@ -7,6 +7,15 @@ use fbuild_core::BuildLog;
 use crate::BuildResult;
 use crate::linker::LinkResult;
 
+/// Rows per memory in the `--symbol-analysis` report.
+const REPORT_ROWS: usize = 20;
+
+fn log_lines(build_log: &mut BuildLog, report: &str) {
+    for line in report.lines() {
+        build_log.push(line.to_string());
+    }
+}
+
 /// Log size report and artifacts from a link result.
 ///
 /// When `symbol_analysis_path` is `Some`, the report is written to that path
@@ -43,7 +52,7 @@ pub fn handle_link_result(
     }
 
     if let Some(ref symbols) = link_result.symbol_map {
-        let report = crate::build_output::format_symbol_report(symbols);
+        let report = crate::symbol_analyzer::format_text_report(symbols, REPORT_ROWS);
 
         if let Some(path) = symbol_analysis_path {
             // User gave an explicit path — write there, log a one-liner
@@ -54,11 +63,11 @@ pub fn handle_link_result(
             }
             // Also stream full report when --verbose
             if verbose {
-                crate::build_output::log_symbol_report(build_log, symbols);
+                log_lines(build_log, &report);
             }
         } else {
             // No path — stream to console and write to artifacts dir
-            crate::build_output::log_symbol_report(build_log, symbols);
+            log_lines(build_log, &report);
             if let Some(ref elf) = link_result.elf_path {
                 if let Some(build_dir) = elf.parent() {
                     let txt_path = build_dir.join("symbol_analysis.txt");

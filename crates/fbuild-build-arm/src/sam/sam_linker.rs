@@ -89,14 +89,14 @@ impl SamLinker {
 
     /// Fail the build when the linked image is missing a symbol the platform
     /// declares mandatory. No-op when the MCU config declares none.
-    async fn require_link_symbols(&self, elf_path: &Path) -> Result<()> {
+    fn require_link_symbols(&self, elf_path: &Path) -> Result<()> {
         if self.mcu_config.required_link_symbols.is_empty() {
             return Ok(());
         }
-        let map = crate::linker::LinkerBase::analyze_symbols(&self.size_path, elf_path).await?;
+        let present = crate::symbol_analyzer::linked_symbol_names(elf_path)?;
         let missing = missing_required_symbols(
             &self.mcu_config.required_link_symbols,
-            map.symbols.iter().map(|entry| entry.name.as_str()),
+            present.iter().map(String::as_str),
         );
         if missing.is_empty() {
             return Ok(());
@@ -273,7 +273,7 @@ impl Linker for SamLinker {
         // was linked -- `--gc-sections` will happily emit an image holding only
         // library leftovers. Verify the symbols this platform's firmware must
         // define before reporting success.
-        self.require_link_symbols(&elf_path).await?;
+        self.require_link_symbols(&elf_path)?;
 
         Ok(elf_path)
     }
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn mcu_configs_without_declared_symbols_skip_the_check() {
         // SAMD/ClearCore scripts declare ENTRY(), so they need no config-level
-        // declaration and must not pay an extra nm invocation.
+        // declaration and must not pay an extra read of the ELF.
         for mcu in ["samd21g18a", "samd51j19a", "same53n19a"] {
             let config = get_sam_config_for_mcu(mcu).unwrap();
             assert!(config.required_link_symbols.is_empty(), "{mcu}");

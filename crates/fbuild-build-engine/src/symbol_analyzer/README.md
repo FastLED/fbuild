@@ -19,6 +19,8 @@ gate:
 - `fixture_tests.rs` — reports of real firmware in `testdata/symbols`.
 - `map_input.rs` — reads the linker map and refuses one whose output
   sections differ from the ELF's (#2679).
+- `linked.rs` — `analyze_linked_elf`, the report of `fbuild build --symbol-analysis`
+  (#2671), and `linked_symbol_names`.
 - `markdown.rs` — `format_markdown_report*`, `MarkdownGraphOptions`,
   `SidecarOptions`, `write_sidecar_dot_files`, plus the internal
   graph-section helpers.

@@ -1,26 +1,28 @@
 //! The report of real firmware against figures read with `readelf -S`
 //! (FastLED/fbuild#2664).
 
+use std::path::Path;
+
 use fbuild_core::MemoryRegion;
 use fbuild_core::path::NormalizedPath;
 use fbuild_core::symbol_analysis::{FineGrainedSymbolMap, check_report};
 
 use super::{AnalyzeConfig, analyze_elf, format_text_report};
 
-fn unpack(dir: &tempfile::TempDir, name: &str) -> NormalizedPath {
+pub(crate) fn unpack(dir: &Path, name: &str) -> NormalizedPath {
     let packed = NormalizedPath::new(env!("CARGO_MANIFEST_DIR"))
         .join("testdata/symbols")
         .join(format!("{name}.zst"));
     let data = zstd::decode_all(std::fs::File::open(packed).unwrap()).unwrap();
-    let path = NormalizedPath::new(dir.path().join(name));
+    let path = NormalizedPath::new(dir.join(name));
     std::fs::write(&path, data).unwrap();
     path
 }
 
 async fn report(board: &str, with_map: bool) -> FineGrainedSymbolMap {
     let dir = tempfile::tempdir().unwrap();
-    let elf = unpack(&dir, &format!("{board}.elf"));
-    let map = with_map.then(|| unpack(&dir, &format!("{board}.map")));
+    let elf = unpack(dir.path(), &format!("{board}.elf"));
+    let map = with_map.then(|| unpack(dir.path(), &format!("{board}.map")));
     let mut report = analyze_elf(AnalyzeConfig {
         elf_path: &elf,
         map_path: map.as_deref(),
