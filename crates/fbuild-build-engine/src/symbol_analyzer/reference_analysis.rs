@@ -98,6 +98,10 @@ pub(super) fn attribute_disassembly(
             continue;
         };
         let target = resolve(name, normalized(address, arm));
+        // A null pointer, printed with the name of a symbol whose value is 0.
+        if target.address == 0 && target.source == "external" {
+            continue;
+        }
         if source == &target || !seen.insert((source.clone(), target.clone())) {
             continue;
         }
