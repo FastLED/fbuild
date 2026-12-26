@@ -24,6 +24,12 @@ Intentionally has no ELF-parsing dep; ELF I/O lives in `fbuild_build::symbol_ana
 - `totals.rs` — `total_flash` / `total_ram` as the union of row address ranges, so aliases and nested symbols are counted once ([#2615](https://github.com/FastLED/fbuild/issues/2615)).
 - `map_rows.rs` — row helpers for `parse_linker_map`, including the address-0 rule: a row at 0 is a tombstone unless its output section starts at 0 ([#2620](https://github.com/FastLED/fbuild/issues/2620)).
 - `zero_base_tests.rs` — tests for that rule.
+- `merged_pool_tests.rs` — `SHF_MERGE` string/constant pools: `ld` folds
+  every contributor into the first row and prints the absorbed rows at
+  size 0 with `(size before relaxing)`. Those rows are apportioned across
+  the contributing objects as `[merged strings] <output section>` instead
+  of being credited to the function whose section name the linker kept
+  ([#2651](https://github.com/FastLED/fbuild/issues/2651)).
 - `graph.rs` — back-reference graph walker + `.dot` renderer.
 - `tests.rs` — unit tests.
 

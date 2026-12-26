@@ -227,7 +227,11 @@ map-derived literal/string pools cannot be confused. Edge kinds are:
 - `static_data`: an absolute function pointer in an allocated Itanium vtable;
   `offset` is the pointer slot's byte offset from the owning vtable.
 - `fragment_owner`: ownership recorded by the compiler's map input-section
-  name. This is attribution evidence, not proof of a runtime access.
+  name. This is attribution evidence, not proof of a runtime access. A
+  linker-merged string pool is reported as `[merged strings] <output section>`
+  and apportioned across the objects that contributed to it, so the function
+  whose section name the linker kept does not own the pool
+  ([#2651](https://github.com/FastLED/fbuild/issues/2651)).
 
 Allocated `V`/`v` weak objects are included and classified using their ELF
 sections. AVR's two-byte word-addressed function pointers and ARM's Thumb bit

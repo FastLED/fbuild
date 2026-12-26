@@ -408,7 +408,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         nm_covered.insert(*addr, *size);
     }
     let synth_owners = collect_map_derived_owners(&ranges, &nm_covered);
-    let synth_mangled: Vec<String> = synth_owners.iter().map(|(_, m, _)| m.clone()).collect();
+    let synth_mangled: Vec<String> = synth_owners.iter().map(|row| row.mangled.clone()).collect();
     let synth_demangled = if synth_mangled.is_empty() {
         Vec::new()
     } else if let Some(cppfilt) = cfg.cppfilt_path {
