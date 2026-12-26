@@ -51,6 +51,13 @@ Missing directories are created. The JSON starts with `schema_version` (raised
 when a field changes its meaning or goes away), `fbuild_version` and `tools`,
 the programs that were run.
 
+## Warnings
+
+If a part of the analysis is missing, for example because `objdump` failed or
+the ELF is stripped, the report names it: in `warnings` in the JSON, at the top
+of the text and markdown report, and on stderr. A script that needs a complete
+report should check that `warnings` is empty.
+
 ## The linker map
 
 Archive and object names come from the linker map, `<elf>.map` or

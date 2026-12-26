@@ -10,6 +10,7 @@ use super::*;
 fn format_markdown_report_emits_tables() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -79,6 +80,7 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     // operator|| is a real C++ name shape that demangles with pipes.
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -123,6 +125,7 @@ fn format_markdown_report_renders_referenced_by_column() {
         FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes, SymbolReference,
     };
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -198,6 +201,7 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
         FineGrainedSymbol, FineGrainedSymbolMap, GraphConfig, SectionBytes, SymbolReference,
     };
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -364,6 +368,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
     let mut all = vec![root];
     all.extend(callees);
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "test.elf".into(),
@@ -413,6 +418,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
 fn markdown_report_legacy_path_skips_graph_blocks() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -456,6 +462,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -540,6 +547,7 @@ fn sidecar_disabled_writes_nothing() {
     };
     let tmp = tempfile::tempdir().unwrap();
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),
@@ -590,6 +598,7 @@ fn sidecar_disabled_writes_nothing() {
 fn format_markdown_report_referenced_by_empty_renders_dash() {
     use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
     let map = FineGrainedSymbolMap {
+        warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
         elf_path: "fw.elf".into(),

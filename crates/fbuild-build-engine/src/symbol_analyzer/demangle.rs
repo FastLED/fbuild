@@ -15,12 +15,16 @@ const RECURSION_LIMIT: u32 = 1024;
 
 /// The readable form of every name, in the same order, and what made them.
 /// Names that are not C++ come back unchanged.
-pub(super) async fn demangle(mangled: &[String], cppfilt: Option<&Path>) -> (Vec<String>, String) {
+pub(super) async fn demangle(
+    mangled: &[String],
+    cppfilt: Option<&Path>,
+    warnings: &mut Vec<String>,
+) -> (Vec<String>, String) {
     let names: Vec<Cow<'_, str>> = mangled.iter().map(|name| gnu_clone_name(name)).collect();
     if let Some(cppfilt) = cppfilt {
         match run_cppfilt(&names, cppfilt).await {
             Ok(demangled) => return (demangled, cppfilt.display().to_string()),
-            Err(error) => tracing::warn!("{error}; using the built-in demangler"),
+            Err(error) => warnings.push(format!("{error}; using the built-in demangler")),
         }
     }
     let demangled = names.iter().map(|name| demangle_name(name)).collect();
@@ -99,7 +103,9 @@ mod tests {
     async fn names_are_readable_without_a_cppfilt() {
         let mangled = MANGLED.map(str::to_string);
         for missing in [None, Some(Path::new("/nonexistent/c++filt"))] {
-            let (names, tool) = demangle(&mangled, missing).await;
+            let mut warnings = Vec::new();
+            let (names, tool) = demangle(&mangled, missing, &mut warnings).await;
+            assert_eq!(warnings.len(), usize::from(missing.is_some()));
             assert_eq!(tool, "built-in");
             assert_eq!(
                 names,

@@ -75,6 +75,9 @@ impl AnalysisInput {
             objdump_path: tools.objdump.as_deref(),
         })
         .await?;
+        for warning in &report.warnings {
+            output::visible_warning(warning);
+        }
         Ok(Analysis { report, tools })
     }
 

@@ -177,3 +177,101 @@ async fn the_checker_names_what_is_wrong() {
     report.symbols[0].output_section = Some(".gone".to_string());
     assert!(check_report(&report)[0].contains("not an allocated section"));
 }
+
+fn config(elf: &Path) -> AnalyzeConfig<'_> {
+    AnalyzeConfig {
+        elf_path: elf,
+        map_path: None,
+        nm_path: None,
+        cppfilt_path: None,
+        objdump_path: None,
+    }
+}
+
+/// Every part that is missing is named in the report (FastLED/fbuild#2680).
+#[tokio::test]
+async fn missing_parts_are_named_in_both_report_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let elf = unpack(dir.path(), "uno.elf");
+    let map = unpack(dir.path(), "uno.map");
+    // Exists, but is not a program.
+    let broken_tool = Path::new(&*map);
+    let report = analyze_elf(AnalyzeConfig {
+        map_path: Some(&map),
+        cppfilt_path: Some(broken_tool),
+        objdump_path: Some(broken_tool),
+        ..config(&elf)
+    })
+    .await
+    .unwrap();
+    let text = format_text_report(&report, 5);
+    let markdown = super::format_markdown_report(&report, 5);
+    for part in [
+        "using the built-in demangler",
+        "no cross-reference table",
+        "callers and callees are incomplete",
+    ] {
+        assert!(
+            report.warnings.iter().any(|w| w.contains(part)),
+            "{part}: {:?}",
+            report.warnings
+        );
+        assert!(text.contains(part), "{text}");
+        assert!(markdown.contains(part), "{markdown}");
+    }
+    let report = analyze_elf(config(&elf)).await.unwrap();
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("no objdump"));
+}
+
+/// Take the symbol table away, as `strip` does.
+fn strip(elf: &Path) {
+    let mut bytes = std::fs::read(elf).unwrap();
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    let half = |b: &[u8], at: usize| u16::from_le_bytes(b[at..at + 2].try_into().unwrap()) as usize;
+    // ELF32: e_shoff, e_shentsize, e_shnum; in a header sh_type is at 4.
+    let (table, entry, count) = (word(&bytes, 32), half(&bytes, 46), half(&bytes, 48));
+    for header in (0..count).map(|i| table + i * entry) {
+        if word(&bytes, header + 4) == object::elf::SHT_SYMTAB as usize {
+            bytes[header + 4..header + 8].fill(0);
+        }
+    }
+    std::fs::write(elf, bytes).unwrap();
+}
+
+#[tokio::test]
+async fn a_stripped_elf_is_named_as_the_reason_for_a_small_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let elf = unpack(dir.path(), "uno.elf");
+    let map = unpack(dir.path(), "uno.map");
+    strip(&elf);
+    let report = analyze_elf(AnalyzeConfig {
+        map_path: Some(&map),
+        ..config(&elf)
+    })
+    .await
+    .unwrap();
+    let first = &report.warnings[0];
+    assert!(first.contains("no symbol table"), "{first}");
+    assert!(first.contains("of 3582 B of flash"), "{first}");
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_a_linked_elf_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let elf = unpack(dir.path(), "uno.elf");
+    let bytes = std::fs::read(&elf).unwrap();
+    let mut no_segments = bytes.clone();
+    no_segments[44..46].fill(0); // e_phnum
+    for (name, content) in [
+        ("hex", &b":100000000C9434000C9446000C9446000C9446006A\n"[..]),
+        ("empty", b""),
+        ("truncated", &bytes[..bytes.len() / 2]),
+        ("an object file", &no_segments),
+    ] {
+        std::fs::write(&elf, content).unwrap();
+        let error = analyze_elf(config(&elf)).await.err();
+        let error = error.unwrap_or_else(|| panic!("{name}")).to_string();
+        assert!(error.contains("ELF file is needed"), "{error}");
+    }
+}

@@ -81,7 +81,10 @@ pub async fn async_main() {
         return;
     }
 
+    // stdout is for results: scripts parse it (FastLED/fbuild#2680).
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(output::color_on_stderr())
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 

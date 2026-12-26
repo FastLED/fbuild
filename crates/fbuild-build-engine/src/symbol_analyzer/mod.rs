@@ -128,21 +128,22 @@ fn read_map_attribution(
     (ranges, parse_cref_table(&map.text))
 }
 
-/// Run nm + c++filt + map-file parse and return the fully-attributed
-/// per-symbol map.
-#[expect(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    reason = "baseline, zackees/ci.yml#229"
-)]
+/// Read the ELF, its map and its disassembly into the fully attributed
+/// per-symbol map. What a missing or failing part leaves out is in `warnings`.
 pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap> {
+    let elf = elf_image::ElfImage::read(cfg.elf_path)?;
+    if elf.loaded.is_empty() {
+        return Err(FbuildError::BuildFailed(format!(
+            "cannot analyze {}: it has no segments to load; a linked ELF file is needed",
+            cfg.elf_path.display()
+        )));
+    }
     let checked_map = cfg
         .map_path
         .map(|path| map_input::read_checked_map(path, cfg.elf_path))
         .transpose()?;
 
-    let elf = elf_image::ElfImage::read(cfg.elf_path)?;
-    let elf_s = cfg.elf_path.to_string_lossy().to_string();
+    let stripped = elf.symbols.is_empty();
     let nm_rows = match cfg.nm_path {
         Some(nm) => rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?,
         None => elf.symbols,
@@ -159,11 +160,13 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     let names = nm_rows.iter().map(|row| &row.3);
     let names = names.chain(synth_owners.iter().map(|(_, owner, _)| owner));
     let mangled: Vec<String> = names.cloned().collect();
-    let (mut demangled, demangler) = demangle::demangle(&mangled, cfg.cppfilt_path).await;
+    let mut warnings = Vec::new();
+    let (mut demangled, demangler) =
+        demangle::demangle(&mangled, cfg.cppfilt_path, &mut warnings).await;
     let synth_demangled = demangled.split_off(nm_rows.len());
 
     let mut map = build_fine_grained_map_with_synth(
-        elf_s,
+        cfg.elf_path.to_string_lossy().to_string(),
         cfg.map_path.map(|p| p.to_string_lossy().to_string()),
         nm_rows,
         demangled,
@@ -174,18 +177,12 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
             cref: &cref_map,
         },
     );
-
+    map.warnings.append(&mut warnings);
     map.demangler = Some(demangler);
 
     // Drop rows that take no bytes on the target: linker-script boundary
     // markers (`__StackTop`, `__flash_arduino_end`, ...) for which `nm` prints
     // the gap to the next symbol, up to gigabytes.
-    if elf.loaded.is_empty() {
-        tracing::warn!(
-            "no PT_LOAD segments found in {}; emitting unfiltered symbol report",
-            cfg.elf_path.display()
-        );
-    }
     map.retain_loaded_symbols(&elf.loaded);
     // Largest first; the other keys only make two runs give the same report
     // (FastLED/fbuild#2674).
@@ -193,58 +190,105 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         let key = |s: &FineGrainedSymbol| (s.address, s.mangled.clone(), s.source.clone());
         b.size.cmp(&a.size).then_with(|| key(a).cmp(&key(b)))
     });
+    map.warnings.extend(coverage_warning(&map, stripped));
+    map.warnings.extend(map.lto_note());
 
-    use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus};
-    map.attribution = match &checked_map {
-        Some(_) => AnalysisPass {
-            status: AnalysisStatus::Analyzed,
-            ..Default::default()
-        },
-        None => AnalysisPass {
-            reason: Some("No linker map supplied.".into()),
-            ..Default::default()
-        },
-    };
-    map.reference_analysis.object_references = match &checked_map {
-        Some(map) if map.text.contains("Cross Reference Table") => AnalysisPass {
-            status: AnalysisStatus::Analyzed,
-            tool: None,
-            reason: None,
-        },
-        Some(_) => AnalysisPass {
-            reason: Some("Linker map has no Cross Reference Table.".into()),
-            ..Default::default()
-        },
-        None => AnalysisPass {
-            reason: Some("No linker map supplied.".into()),
-            ..Default::default()
-        },
-    };
+    record_map_passes(&mut map, checked_map.as_ref());
     let arm = match reference_analysis::probe_elf(&mut map, cfg.elf_path) {
         Ok(arm) => arm,
         Err(e) => {
+            map.warnings.push(format!(
+                "weak symbols and entry points are not checked: {e}"
+            ));
             map.reference_analysis.limitations.push(e.to_string());
             false
         }
     };
-    map.reference_analysis.disassembly.tool =
-        cfg.objdump_path.map(|p| p.to_string_lossy().into_owned());
-    if let Some(objdump_path) = cfg.objdump_path {
-        match run_objdump_and_attribute(objdump_path, cfg.elf_path, &mut map, arm).await {
-            Ok(_) => map.reference_analysis.disassembly.status = AnalysisStatus::Analyzed,
-            Err(e) => {
-                map.reference_analysis.disassembly.status = AnalysisStatus::Error;
-                map.reference_analysis.disassembly.reason = Some(e.to_string());
-                tracing::warn!("objdump reference extraction failed: {e}");
-            }
-        }
-    } else {
-        map.reference_analysis.disassembly.reason = Some("No objdump tool available.".into());
-    }
+    add_disassembly(&mut map, cfg.objdump_path, cfg.elf_path, arm).await;
     reference_analysis::static_edges(&mut map, cfg.elf_path, arm);
     reference_analysis::finalize(&mut map);
 
     Ok(map)
+}
+
+/// Says so when symbols explain less than half of the flash image: the
+/// report then looks complete and is not.
+fn coverage_warning(map: &FineGrainedSymbolMap, stripped: bool) -> Option<String> {
+    let image = map.image_flash?;
+    let known = image.saturating_sub(map.unattributed_flash());
+    let why = if stripped {
+        "the ELF has no symbol table (stripped?)"
+    } else if known.saturating_mul(2) < image {
+        "most of the image has no symbols"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{why}: the report explains {known} of {image} B of flash"
+    ))
+}
+
+/// Record what the linker map contributed.
+fn record_map_passes(map: &mut FineGrainedSymbolMap, checked: Option<&map_input::CheckedMap>) {
+    use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus};
+
+    let analyzed = || AnalysisPass {
+        status: AnalysisStatus::Analyzed,
+        ..Default::default()
+    };
+    let unavailable = |reason: &str| AnalysisPass {
+        reason: Some(reason.into()),
+        ..Default::default()
+    };
+    let Some(checked) = checked else {
+        map.attribution = unavailable("No linker map supplied.");
+        map.reference_analysis.object_references = unavailable("No linker map supplied.");
+        return;
+    };
+    map.attribution = analyzed();
+    map.reference_analysis.object_references = if checked.text.contains("Cross Reference Table") {
+        analyzed()
+    } else {
+        map.warnings.push(
+            "the linker map has no cross-reference table: `referenced_by` is empty; \
+             link with -Wl,--cref"
+                .into(),
+        );
+        unavailable("Linker map has no Cross Reference Table.")
+    };
+}
+
+/// Add the calls and references that `objdump` shows, or say why there are
+/// none.
+async fn add_disassembly(
+    map: &mut FineGrainedSymbolMap,
+    objdump: Option<&Path>,
+    elf_path: &Path,
+    arm: bool,
+) {
+    use fbuild_core::symbol_analysis::AnalysisStatus;
+
+    let pass = &mut map.reference_analysis.disassembly;
+    pass.tool = objdump.map(|p| p.to_string_lossy().into_owned());
+    let Some(objdump) = objdump else {
+        pass.reason = Some("No objdump tool available.".into());
+        map.warnings
+            .push("no objdump of the toolchain: callers and callees are incomplete".into());
+        return;
+    };
+    let result = run_objdump_and_attribute(objdump, elf_path, map, arm).await;
+    let pass = &mut map.reference_analysis.disassembly;
+    match result {
+        Ok(_) => pass.status = AnalysisStatus::Analyzed,
+        Err(e) => {
+            pass.status = AnalysisStatus::Error;
+            pass.reason = Some(e.to_string());
+            map.warnings.push(format!(
+                "callers and callees are incomplete: {} failed: {e}",
+                objdump.display()
+            ));
+        }
+    }
 }
 
 /// Symbols as printed by an external `nm`, for `--nm`.
@@ -396,7 +440,7 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     lines.push(flash_summary(map));
     lines.push(ram_summary(map));
     lines.extend(nvm_summary(map));
-    lines.extend(map.lto_note());
+    lines.extend(map.warnings.iter().map(|w| format!("Warning: {w}")));
     lines.push(String::new());
 
     fn emit_region_block(

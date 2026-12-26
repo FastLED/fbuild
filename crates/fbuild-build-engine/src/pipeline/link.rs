@@ -60,6 +60,10 @@ pub fn handle_link_result(
                 tracing::warn!("failed to write symbol analysis: {e}");
             } else {
                 build_log.push(format!("Symbol analysis written to {}", path.display()));
+                if !verbose {
+                    let warnings = symbols.warnings.iter();
+                    warnings.for_each(|w| build_log.push(format!("WARNING: {w}")));
+                }
             }
             // Also stream full report when --verbose
             if verbose {

@@ -167,6 +167,10 @@ pub struct SectionBytes {
 /// The complete per-symbol view of a single binary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FineGrainedSymbolMap {
+    /// What is missing from this report or not reliable in it, and why
+    /// (FastLED/fbuild#2680).
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Versioned, address-qualified final-image reference evidence (#1661).
     #[serde(default)]
     pub reference_analysis: ReferenceAnalysis,
@@ -508,9 +512,11 @@ pub fn build_fine_grained_map_with_synth(
 
     let index = InputSectionIndex::build(ranges.clone());
     let mut symbols = Vec::with_capacity(nm_rows.len());
+    let mut unplaced = 0usize;
     for ((addr, size, sym_type, mangled), demangled) in nm_rows.into_iter().zip(demangled) {
         let attribution = index.lookup(addr);
         let Some(place) = table.place_symbol(addr, sym_type) else {
+            unplaced += 1;
             continue;
         };
         // The table lists global symbols only. A local one with the same name
@@ -539,6 +545,13 @@ pub fn build_fine_grained_map_with_synth(
             references_to: Vec::new(),
             called_by: Vec::new(),
         });
+    }
+
+    let mut warnings = Vec::new();
+    if unplaced > 0 {
+        warnings.push(format!(
+            "{unplaced} symbols are in no section of the ELF and are left out"
+        ));
     }
 
     // Synthesise rows from map ranges whose input-section name carries
@@ -580,6 +593,7 @@ pub fn build_fine_grained_map_with_synth(
         });
     }
     let mut map = FineGrainedSymbolMap {
+        warnings,
         reference_analysis: ReferenceAnalysis::default(),
         attribution: AnalysisPass::default(),
         demangler: None,

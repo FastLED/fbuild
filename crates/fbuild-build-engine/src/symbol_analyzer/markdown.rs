@@ -83,8 +83,8 @@ pub fn format_markdown_report_with_graphs(
     if let Some(line) = super::nvm_summary(map) {
         let _ = writeln!(out, "- {line}");
     }
-    if let Some(note) = map.lto_note() {
-        let _ = writeln!(out, "- {note}");
+    for warning in &map.warnings {
+        let _ = writeln!(out, "- **Warning**: {warning}");
     }
     let _ = writeln!(out);
 

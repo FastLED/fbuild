@@ -15,7 +15,7 @@ pub async fn analyze_linked_elf(elf_path: &Path, size_path: &Path) -> Result<Fin
     let sibling = |name| Some(derive_gcc_tool_path(size_path, name)).filter(|tool| tool.exists());
     let (cppfilt, objdump) = (sibling("c++filt"), sibling("objdump"));
     let map_path = default_map_path(elf_path);
-    analyze_elf(AnalyzeConfig {
+    let mut report = analyze_elf(AnalyzeConfig {
         elf_path,
         map_path: map_path.as_deref(),
         nm_path: None,
@@ -23,7 +23,12 @@ pub async fn analyze_linked_elf(elf_path: &Path, size_path: &Path) -> Result<Fin
         objdump_path: objdump.as_deref(),
     })
     .await
-    .map_err(|e| FbuildError::BuildFailed(format!("symbol analysis failed: {e}")))
+    .map_err(|e| FbuildError::BuildFailed(format!("symbol analysis failed: {e}")))?;
+    if map_path.is_none() {
+        let warning = "the link left no map: archive and object names are unavailable";
+        report.warnings.push(warning.into());
+    }
+    Ok(report)
 }
 
 /// Names of the ELF's defined symbols that have a size.

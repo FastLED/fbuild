@@ -1,5 +1,5 @@
 //! Output of `fbuild symbols` and `fbuild bloat` as a script sees it: streams,
-//! files and exit codes (FastLED/fbuild#2660).
+//! files and exit codes (FastLED/fbuild#2660, #2680).
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -72,6 +72,8 @@ fn json_dash_writes_the_report_to_stdout() {
         .collect();
     let mut expected = [
         "schema_version",
+        "warnings",
+        "demangler",
         "fbuild_version",
         "tools",
         "elf_path",
@@ -132,4 +134,22 @@ fn the_graph_goes_to_stdout_or_to_a_file() {
     assert!(to("graphs/main.dot").status.success());
     let file = std::fs::read_to_string(firmware.path().join("graphs/main.dot")).unwrap();
     assert_eq!(file.trim_end(), stdout.trim_end());
+}
+
+#[test]
+fn errors_and_warnings_go_to_stderr_without_colour_codes() {
+    let firmware = Firmware::uno();
+    let output = firmware.run(&["symbols", "firmware.elf"]);
+    assert!(output.status.success());
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("WARNING: no objdump"), "{stderr}");
+    assert!(text(&output.stdout).contains("Warning: no objdump"));
+
+    std::fs::write(firmware.path().join("firmware.hex"), ":00000001FF\n").unwrap();
+    let output = firmware.run(&["symbols", "firmware.hex", "--no-map"]);
+    assert!(!output.status.success());
+    assert_eq!(text(&output.stdout), "");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("ELF file is needed"), "{stderr}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr}");
 }

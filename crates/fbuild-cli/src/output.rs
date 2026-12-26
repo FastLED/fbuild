@@ -50,8 +50,12 @@ pub fn visible_warning(message: impl Display) {
             return;
         }
     }
-    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    eprintln!("{}", render_warning(&message, color));
+    eprintln!("{}", render_warning(&message, color_on_stderr()));
+}
+
+/// Whether stderr is a terminal and the user has not refused colours.
+pub fn color_on_stderr() -> bool {
+    std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
 }
 
 /// Explicit consent prompt on stderr; callers establish interactivity first.
