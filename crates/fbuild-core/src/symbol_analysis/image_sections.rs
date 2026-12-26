@@ -86,6 +86,7 @@ fn is_reservation(section: &ElfSection) -> bool {
                 | ".stack1_dummy"
                 | ".flash_rodata_dummy"
                 | ".flash_text_dummy"
+                | ".ext_ram.dummy"
                 | ".dram0.dummy"
                 | ".iram0.dummy"
                 | ".rtc.dummy"

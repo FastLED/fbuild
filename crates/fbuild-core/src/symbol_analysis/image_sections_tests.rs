@@ -31,6 +31,25 @@ fn expect(rows: &[(&str, bool, bool)]) -> Vec<(String, bool, bool)> {
 }
 
 #[test]
+fn esp32s3_external_ram_window_is_not_static_ram() {
+    let table = SectionTable::new(
+        vec![
+            section(".flash.text", 0x4200_0020, 0x4200_0020, 1024, X),
+            section(
+                ".ext_ram.dummy",
+                0x3c00_0020,
+                0x3c00_0020,
+                2_097_120,
+                W | NOBITS,
+            ),
+            section(".ext_ram.bss", 0x3c20_0000, 0x3c20_0000, 64, W | NOBITS),
+        ],
+        false,
+    );
+    assert_eq!(table.ram_bytes(), 64);
+}
+
+#[test]
 fn flash_config_does_not_turn_xip_code_into_ram() {
     let table = SectionTable::new(
         vec![
