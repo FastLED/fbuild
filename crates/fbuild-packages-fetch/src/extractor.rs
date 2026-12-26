@@ -7,6 +7,8 @@ use std::path::Path;
 use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Result};
 
+use crate::unpack_task::UnpackMonitor;
+
 /// Check the actual extracted layout before an installer marks it complete.
 fn validate_extraction_tree(root: &Path, destination: &Path, required: bool) -> Result<()> {
     const LEGACY_DIRECTORY_UNITS: usize = 248;
@@ -63,12 +65,23 @@ pub fn validate_extraction_at(root: &Path, destination: &Path) -> Result<()> {
 /// Extract an archive into the given directory.
 ///
 /// Supported formats: .tar.gz, .tgz, .tar.bz2, .tar.xz, .txz, .tar.zst, .zip
+///
+/// Blocks for as long as it takes; async code uses
+/// [`unpack_task::extract`](crate::unpack_task::extract).
 pub fn extract(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    unpack(archive_path, dest_dir)?;
+    extract_monitored(archive_path, dest_dir, &UnpackMonitor::default())
+}
+
+pub(crate) fn extract_monitored(
+    archive_path: &Path,
+    dest_dir: &Path,
+    monitor: &UnpackMonitor,
+) -> Result<()> {
+    unpack(archive_path, dest_dir, monitor)?;
     validate_extraction(dest_dir)
 }
 
-pub(crate) fn unpack(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+pub(crate) fn unpack(archive_path: &Path, dest_dir: &Path, monitor: &UnpackMonitor) -> Result<()> {
     let name = archive_path
         .file_name()
         .unwrap_or_default()
@@ -76,15 +89,15 @@ pub(crate) fn unpack(archive_path: &Path, dest_dir: &Path) -> Result<()> {
         .to_lowercase();
 
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        extract_tar_gz(archive_path, dest_dir)
+        extract_tar_gz(archive_path, dest_dir, monitor)
     } else if name.ends_with(".tar.bz2") {
-        extract_tar_bz2(archive_path, dest_dir)
+        extract_tar_bz2(archive_path, dest_dir, monitor)
     } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
-        extract_tar_xz(archive_path, dest_dir)
+        extract_tar_xz(archive_path, dest_dir, monitor)
     } else if name.ends_with(".tar.zst") {
-        extract_tar_zst(archive_path, dest_dir)
+        extract_tar_zst(archive_path, dest_dir, monitor)
     } else if name.ends_with(".zip") {
-        extract_zip(archive_path, dest_dir)
+        extract_zip(archive_path, dest_dir, monitor)
     } else {
         Err(FbuildError::PackageError(format!(
             "unsupported archive format: {}",
@@ -133,19 +146,19 @@ pub fn mark_ape_executables(root: &Path) -> Result<usize> {
 /// Extract a `.zip` archive. Public so callers (e.g. lnk materializer)
 /// can dispatch without depending on the source file's extension.
 pub fn extract_zip_public(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    extract_zip(archive_path, dest_dir)?;
+    extract_zip(archive_path, dest_dir, &UnpackMonitor::default())?;
     validate_extraction(dest_dir)
 }
 
 /// Extract a `.tar.gz` archive. Public so callers (e.g. lnk materializer)
 /// can dispatch without depending on the source file's extension.
 pub fn extract_tar_gz_public(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    extract_tar_gz(archive_path, dest_dir)?;
+    extract_tar_gz(archive_path, dest_dir, &UnpackMonitor::default())?;
     validate_extraction(dest_dir)
 }
 
-fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = std::fs::File::open(archive_path)?;
+fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, monitor: &UnpackMonitor) -> Result<()> {
+    let file = monitor.open(archive_path)?;
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     archive.unpack(dest_dir).map_err(|e| {
@@ -158,8 +171,8 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_tar_bz2(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = std::fs::File::open(archive_path)?;
+fn extract_tar_bz2(archive_path: &Path, dest_dir: &Path, monitor: &UnpackMonitor) -> Result<()> {
+    let file = monitor.open(archive_path)?;
     let decoder = bzip2::read::BzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     archive.unpack(dest_dir).map_err(|e| {
@@ -172,8 +185,8 @@ fn extract_tar_bz2(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_tar_zst(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = std::fs::File::open(archive_path)?;
+fn extract_tar_zst(archive_path: &Path, dest_dir: &Path, monitor: &UnpackMonitor) -> Result<()> {
+    let file = monitor.open(archive_path)?;
     let decoder = zstd::Decoder::new(file).map_err(|e| {
         FbuildError::PackageError(format!(
             "failed to open zstd {}: {}",
@@ -192,8 +205,8 @@ fn extract_tar_zst(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_tar_xz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = std::fs::File::open(archive_path)?;
+fn extract_tar_xz(archive_path: &Path, dest_dir: &Path, monitor: &UnpackMonitor) -> Result<()> {
+    let file = monitor.open(archive_path)?;
     let decoder = xz2::read::XzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     archive.unpack(dest_dir).map_err(|e| {
@@ -206,8 +219,8 @@ fn extract_tar_xz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = std::fs::File::open(archive_path)?;
+fn extract_zip(archive_path: &Path, dest_dir: &Path, monitor: &UnpackMonitor) -> Result<()> {
+    let file = monitor.open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         FbuildError::PackageError(format!(
             "failed to open zip {}: {}",
