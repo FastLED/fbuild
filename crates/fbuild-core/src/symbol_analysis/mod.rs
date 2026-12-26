@@ -644,15 +644,9 @@ pub fn build_fine_grained_map_with_synth(
     // an extractable owner but where nm produced no symbol covering
     // those bytes (the merged rodata string pool case).
     let owners = collect_map_derived_owners(&ranges, &nm_covered, table);
-    let resolved_synth: Vec<String> = if synth_demangled.len() == owners.len() {
-        synth_demangled.to_vec()
-    } else {
-        owners
-            .iter()
-            .map(|(_, mangled, _)| mangled.clone())
-            .collect()
-    };
-    for ((range_idx, mangled, owner_size), demangled) in owners.iter().zip(resolved_synth.iter()) {
+    let names = (synth_demangled.len() == owners.len()).then_some(synth_demangled);
+    for (i, (range_idx, mangled, owner_size)) in owners.iter().enumerate() {
+        let demangled = names.map_or(mangled, |names| &names[i]);
         let r = &ranges[*range_idx];
         let Some(place) = table.place_pool_at(&r.output_section, r.addr) else {
             continue;
@@ -678,14 +672,7 @@ pub fn build_fine_grained_map_with_synth(
             called_by: Vec::new(),
         });
     }
-    // All callers need the same largest-first order, including map-only reports.
-    symbols.sort_by(|a, b| {
-        b.size
-            .cmp(&a.size)
-            .then_with(|| a.address.cmp(&b.address))
-            .then_with(|| a.mangled.cmp(&b.mangled))
-            .then_with(|| a.source.cmp(&b.source))
-    });
+    symbols.sort_by(report_order);
     let mut map = FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),
         attribution: AnalysisPass::default(),
@@ -702,6 +689,15 @@ pub fn build_fine_grained_map_with_synth(
     };
     map.recompute_totals();
     map
+}
+
+/// Largest first, with deterministic tie breakers for repeated reports.
+fn report_order(a: &FineGrainedSymbol, b: &FineGrainedSymbol) -> std::cmp::Ordering {
+    b.size
+        .cmp(&a.size)
+        .then_with(|| a.address.cmp(&b.address))
+        .then_with(|| a.mangled.cmp(&b.mangled))
+        .then_with(|| a.source.cmp(&b.source))
 }
 
 /// Walk map ranges and return `(range_index, mangled_owner, size)` for
