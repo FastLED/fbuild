@@ -30,11 +30,32 @@ pub(super) async fn demangle(mangled: &[String], cppfilt: Option<&Path>) -> (Vec
 /// Xtensa GCC writes `foo$isra$0` where other targets have `foo.isra.0`, the
 /// only form demanglers know.
 fn gnu_clone_name(mangled: &str) -> Cow<'_, str> {
-    if mangled.starts_with("_Z") && mangled.contains('$') {
-        Cow::Owned(mangled.replace('$', "."))
-    } else {
-        Cow::Borrowed(mangled)
+    use cpp_demangle::{BorrowedSymbol, ParseOptions};
+
+    if !mangled.starts_with("_Z") || !mangled.contains('$') {
+        return Cow::Borrowed(mangled);
     }
+    // Even `foo$isra$0` can be a length-prefixed identifier. Only inspect
+    // bytes left over after parsing the Itanium name.
+    let parse = ParseOptions::default().recursion_limit(RECURSION_LIMIT);
+    let Ok((_, tail)) = BorrowedSymbol::with_tail_and_options(mangled.as_bytes(), &parse) else {
+        return Cow::Borrowed(mangled);
+    };
+    let (base, suffix) = mangled.split_at(mangled.len() - tail.len());
+    let Some(clones) = suffix.strip_prefix('$') else {
+        return Cow::Borrowed(mangled);
+    };
+    let mut parts = clones.split('$');
+    while let Some(kind) = parts.next() {
+        if !matches!(kind, "isra" | "constprop" | "part")
+            || !parts
+                .next()
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Cow::Borrowed(mangled);
+        }
+    }
+    Cow::Owned(format!("{base}{}", suffix.replace('$', ".")))
 }
 
 fn demangle_name(name: &str) -> String {
@@ -94,6 +115,30 @@ mod tests {
         "app_main",
         "[merged strings] .flash.rodata",
     ];
+
+    #[test]
+    fn dollars_in_identifiers_are_not_clone_separators() {
+        for name in [
+            "_Z7foo$barv",
+            "_Z10foo$isra$0",
+            "_Z3foov$other$1",
+            "_Z3foov$isra$",
+            "_Z3foov$isra$1x",
+            "foo$isra$0",
+        ] {
+            assert_eq!(gnu_clone_name(name), name);
+        }
+    }
+
+    #[test]
+    fn only_clone_suffixes_after_the_identifier_are_normalized() {
+        let name = gnu_clone_name("_Z7foo$barv$constprop$12$isra$0");
+        assert_eq!(name, "_Z7foo$barv.constprop.12.isra.0");
+        assert_eq!(
+            demangle_name(&gnu_clone_name("_Z7foo$barv$part$2")),
+            "foo$bar() [clone .part.2]"
+        );
+    }
 
     #[tokio::test]
     async fn names_are_readable_without_a_cppfilt() {
