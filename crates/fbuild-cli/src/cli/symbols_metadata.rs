@@ -5,8 +5,9 @@
 //! environment's toolchain paths. `symbols_cmd.rs` keeps the CLI surface.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Result};
 use serde::Deserialize;
 
@@ -27,13 +28,13 @@ pub(super) struct SymbolToolMetadata {
 }
 
 impl SymbolToolMetadata {
-    pub(super) fn tool(&self, alias: &str, direct: &str) -> Option<PathBuf> {
+    pub(super) fn tool(&self, alias: &str, direct: &str) -> Option<NormalizedPath> {
         let value = if direct.is_empty() {
             self.aliases.get(alias).map(String::as_str)?
         } else {
             direct
         };
-        (!value.is_empty()).then(|| PathBuf::from(value))
+        (!value.is_empty()).then(|| NormalizedPath::new(value))
     }
 }
 
@@ -192,18 +193,18 @@ pub(super) fn environment_summary(
     format!("{} lists: {rows}", path.display())
 }
 
-pub(super) fn discover_tool_metadata(elf: &Path) -> Result<Option<PathBuf>> {
+pub(super) fn discover_tool_metadata(elf: &Path) -> Result<Option<NormalizedPath>> {
     let mut cursor = elf.parent();
     while let Some(dir) = cursor {
         if let Some(env) = elf_environment(elf) {
             let matching = dir.join(format!("build_info_{env}.json"));
             if matching.is_file() {
-                return Ok(Some(matching));
+                return Ok(Some(NormalizedPath::new(matching)));
             }
         }
         let generic = dir.join("build_info.json");
         if generic.is_file() {
-            return Ok(Some(generic));
+            return Ok(Some(NormalizedPath::new(generic)));
         }
         let mut candidates = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -223,7 +224,7 @@ pub(super) fn discover_tool_metadata(elf: &Path) -> Result<Option<PathBuf>> {
         }
         match candidates.len() {
             0 => {}
-            1 => return Ok(candidates.pop()),
+            1 => return Ok(candidates.pop().map(NormalizedPath::new)),
             _ => {
                 return Err(metadata_error(
                     dir,

@@ -32,6 +32,8 @@ use super::args::{
 use super::graph_cmd::parse_graph_config;
 use super::map_source::MapSource;
 
+use fbuild_core::path::NormalizedPath;
+
 use super::symbols_metadata::{discover_tool_metadata, metadata_error, read_tool_metadata};
 
 /// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
@@ -329,20 +331,23 @@ impl ToolPaths {
         environment: Option<&str>,
     ) -> Result<Self> {
         let build_info_path = match build_info_arg {
-            Some(path) => Some(PathBuf::from(path)),
+            Some(path) => Some(NormalizedPath::new(path)),
             None if nm.is_some() => None,
             None => discover_tool_metadata(elf_path)?,
         };
         let (bi_nm, bi_cppfilt, bi_objdump) = match build_info_path {
             Some(path) => {
-                let info = read_tool_metadata(&path, elf_path, environment).await?;
+                let info = read_tool_metadata(path.as_path(), elf_path, environment).await?;
                 if nm.is_none() && info.tool("nm", &info.nm_path).is_none() {
                     return Err(metadata_error(
-                        &path,
+                        path.as_path(),
                         "selected environment has no nm_path or aliases.nm; pass --nm",
                     ));
                 }
-                tracing::info!("symbols: read toolchain paths from {}", path.display());
+                tracing::info!(
+                    "symbols: read toolchain paths from {}",
+                    path.as_path().display()
+                );
                 (
                     info.tool("nm", &info.nm_path),
                     info.tool("c++filt", &info.cppfilt_path),
@@ -356,21 +361,23 @@ impl ToolPaths {
         let nm = match nm {
             Some(p) => PathBuf::from(p),
             None => match bi_nm {
-                Some(p) => p,
+                Some(p) => p.into_path_buf(),
                 None => find_nm_on_path(),
             },
         };
 
         let cppfilt = match cppfilt {
             Some(p) => Some(PathBuf::from(p)),
-            None => (if explicit_nm { None } else { bi_cppfilt }).or_else(|| {
-                let derived = derive_cppfilt_path(&nm);
-                if derived.exists() {
-                    Some(derived)
-                } else {
-                    None
-                }
-            }),
+            None => (if explicit_nm { None } else { bi_cppfilt })
+                .map(NormalizedPath::into_path_buf)
+                .or_else(|| {
+                    let derived = derive_cppfilt_path(&nm);
+                    if derived.exists() {
+                        Some(derived)
+                    } else {
+                        None
+                    }
+                }),
         };
 
         // objdump: prefer build_info, else derive from nm using the
@@ -381,7 +388,9 @@ impl ToolPaths {
         let objdump = if explicit_nm {
             derive_sibling_tool(&nm, "objdump")
         } else {
-            bi_objdump.or_else(|| derive_sibling_tool(&nm, "objdump"))
+            bi_objdump
+                .map(NormalizedPath::into_path_buf)
+                .or_else(|| derive_sibling_tool(&nm, "objdump"))
         };
 
         Ok(Self {
