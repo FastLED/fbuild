@@ -60,6 +60,7 @@ pub mod serial_probe;
 pub mod show;
 mod shrink_notice;
 pub mod symbols_cmd;
+mod symbols_metadata;
 pub mod sync_cmd;
 pub mod udev;
 pub mod udev_install;

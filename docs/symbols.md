@@ -132,11 +132,22 @@ reads the toolchain paths from there. No `--nm` needed.
 ## Metadata selection and PATH fallback
 
 Multi-environment metadata selects the environment whose `prog_path` matches
-this ELF, or the ELF's `build/<env>/` directory (including nested build profiles).
+this ELF, or the ELF's `build/<env>/` directory (including nested build
+profiles such as `build/<env>/release/`). When nothing matches and the file
+carries exactly one environment, that environment is used with a note;
+otherwise the error names every environment and its `prog_path` together with
+the flags that settle the choice (`--environment`, `--build-info`). Pass
+`-e/--environment <name>` to pick one yourself; directory input then searches
+that environment's own `<env>` build subdirectory.
 Automatic discovery prefers the matching `build_info_<env>.json`, then
 `build_info.json`. Ambiguous
 metadata files or environments and malformed metadata are explicit errors;
 fbuild does not silently substitute host tools.
+
+For a directory input, a `prog_path` that names a file **outside** that
+directory is ignored with a warning: it belongs to the tree the project was
+copied from, and analysing it would report on a different build. Pass the ELF
+path itself to analyse another tree.
 
 An explicit `--nm` also selects its sibling `c++filt` and `objdump`, rather
 than mixing that toolchain with tools from build metadata. `--cppfilt` still

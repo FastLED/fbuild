@@ -152,6 +152,7 @@ pub async fn async_main() {
         Some(Commands::Link { action, host }) => super::link::run(action, host).await,
         Some(Commands::Symbols {
             input,
+            environment,
             map,
             nm,
             cppfilt,
@@ -170,6 +171,7 @@ pub async fn async_main() {
         }) => {
             run_symbols(
                 input,
+                environment,
                 map,
                 nm,
                 cppfilt,
@@ -188,7 +190,11 @@ pub async fn async_main() {
             )
             .await
         }
-        Some(Commands::Bloat { input, cmd }) => match cmd {
+        Some(Commands::Bloat {
+            input,
+            environment,
+            cmd,
+        }) => match cmd {
             Some(BloatCmd::Graph {
                 input,
                 symbol,
@@ -241,7 +247,7 @@ pub async fn async_main() {
                 )
                 .await
             }
-            None => run_bloat_report(input).await,
+            None => run_bloat_report(input, environment).await,
         },
         Some(Commands::Build {
             project_dir,

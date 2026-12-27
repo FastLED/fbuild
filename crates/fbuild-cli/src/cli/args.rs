@@ -202,6 +202,11 @@ pub enum Commands {
     Symbols {
         /// ELF file OR project directory.
         input: String,
+        /// Pick this environment from `build_info.json` and its `<env>` build
+        /// subdirectory. Without it a copied project can resolve an ELF by
+        /// `prog_path` order alone; the error names the alternatives (#2660).
+        #[arg(short = 'e', long)]
+        environment: Option<String>,
         #[command(flatten)]
         map: super::map_source::MapSource,
         /// List the symbols with this `nm` (e.g. `xtensa-esp32s3-elf-nm`)
@@ -281,6 +286,9 @@ pub enum Commands {
         /// ELF file OR project directory, resolved exactly like
         /// `fbuild symbols`. Omit to pick a subcommand.
         input: Option<String>,
+        /// Pick this environment, exactly like `fbuild symbols -e`.
+        #[arg(short = 'e', long)]
+        environment: Option<String>,
         #[command(subcommand)]
         cmd: Option<BloatCmd>,
     },

@@ -801,7 +801,7 @@ fn ota_deploy_accepts_url_and_excludes_serial() {
 fn bloat_with_an_input_parses_as_the_report_shorthand() {
     let cli = Cli::try_parse_from(["fbuild", "bloat", "."]).expect("parse");
     match cli.command {
-        Some(Commands::Bloat { input, cmd }) => {
+        Some(Commands::Bloat { input, cmd, .. }) => {
             assert_eq!(input.as_deref(), Some("."));
             assert!(
                 cmd.is_none(),
@@ -817,7 +817,7 @@ fn bloat_nested_subcommands_keep_their_own_input_positional() {
     let cli =
         Cli::try_parse_from(["fbuild", "bloat", "graph", "fw.elf", "-s", "main"]).expect("parse");
     match cli.command {
-        Some(Commands::Bloat { input, cmd }) => {
+        Some(Commands::Bloat { input, cmd, .. }) => {
             assert!(input.is_none());
             match cmd {
                 Some(BloatCmd::Graph {

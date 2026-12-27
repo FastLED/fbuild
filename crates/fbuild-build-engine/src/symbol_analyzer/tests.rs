@@ -44,7 +44,7 @@ fn elf_from_build_info_pio_shape() {
         r#"{ "esp32s3": { "prog_path": "C:/path/firmware.elf" } }"#,
     )
     .unwrap();
-    let elf = elf_from_build_info(&bi).unwrap();
+    let elf = elf_from_build_info(&bi, None).unwrap();
     assert_eq!(elf, PathBuf::from("C:/path/firmware.elf"));
 }
 
@@ -53,7 +53,7 @@ fn elf_from_build_info_flat_shape() {
     let tmp = tempfile::tempdir().unwrap();
     let bi = tmp.path().join("build_info.json");
     std::fs::write(&bi, r#"{ "prog_path": "/x/y/firmware.elf" }"#).unwrap();
-    let elf = elf_from_build_info(&bi).unwrap();
+    let elf = elf_from_build_info(&bi, None).unwrap();
     assert_eq!(elf, PathBuf::from("/x/y/firmware.elf"));
 }
 
@@ -62,7 +62,7 @@ fn elf_from_build_info_missing_field() {
     let tmp = tempfile::tempdir().unwrap();
     let bi = tmp.path().join("build_info.json");
     std::fs::write(&bi, r#"{ "esp32s3": { "cc_path": "/x" } }"#).unwrap();
-    assert!(elf_from_build_info(&bi).is_none());
+    assert!(elf_from_build_info(&bi, None).is_none());
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn build_info_prog_path_pointing_at_a_bin_resolves_the_sibling_elf() {
     )
     .unwrap();
 
-    let found = elf_from_build_info(&bi).expect("the ELF beside the .bin");
+    let found = elf_from_build_info(&bi, None).expect("the ELF beside the .bin");
     assert_ne!(
         found, bin,
         "a .bin prog_path must never be returned as an ELF"
@@ -159,7 +159,7 @@ fn build_info_bin_prog_path_falls_back_to_firmware_elf_in_its_directory() {
         ),
     )
     .unwrap();
-    assert_eq!(elf_from_build_info(&bi), Some(elf));
+    assert_eq!(elf_from_build_info(&bi, None), Some(elf));
 }
 
 /// With no ELF beside the image, the build_info step must yield nothing so
@@ -189,7 +189,7 @@ fn build_info_bin_prog_path_without_a_sibling_falls_through_to_the_build_walk() 
     )
     .unwrap();
 
-    assert_eq!(elf_from_build_info(&bi), None);
+    assert_eq!(elf_from_build_info(&bi, None), None);
     assert_eq!(discover_elf_in_project(tmp.path()), Some(elf));
 }
 

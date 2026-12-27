@@ -165,6 +165,12 @@ pub enum BuildProfile {
 }
 
 impl BuildProfile {
+    /// Every profile directory name, in firmware-discovery preference order.
+    ///
+    /// Symbol discovery has to tell a profile directory apart from an
+    /// environment directory under `build/` (FastLED/fbuild#2660).
+    pub const ALL: &[BuildProfile] = &[BuildProfile::Release, BuildProfile::Quick];
+
     /// Directory name used for build output (e.g. `.fbuild/build/{env}/{profile}/`).
     pub fn as_dir_name(&self) -> &'static str {
         match self {

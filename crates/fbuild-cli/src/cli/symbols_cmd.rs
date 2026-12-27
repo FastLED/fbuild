@@ -16,16 +16,13 @@
 
 use std::path::{Path, PathBuf};
 
-use std::collections::BTreeMap;
-
 use crate::output;
 use fbuild_build::symbol_analyzer::{
     AnalyzeConfig, MarkdownGraphOptions, SidecarOptions, analyze_elf, derive_cppfilt_path,
-    discover_elf_in_project, format_markdown_report, format_markdown_report_with_graphs,
-    format_text_report, write_sidecar_dot_files,
+    discover_elf_in_project_for_environment, format_markdown_report,
+    format_markdown_report_with_graphs, format_text_report, write_sidecar_dot_files,
 };
 use fbuild_core::{FbuildError, Result};
-use serde::Deserialize;
 
 use super::args::{
     BLOAT_SUBCOMMANDS, SYMBOLS_GRAPH_COLLAPSE_DEFAULT, SYMBOLS_GRAPH_DEPTH_DEFAULT,
@@ -35,6 +32,10 @@ use super::args::{
 use super::graph_cmd::parse_graph_config;
 use super::map_source::MapSource;
 
+use fbuild_core::path::NormalizedPath;
+
+use super::symbols_metadata::{discover_tool_metadata, metadata_error, read_tool_metadata};
+
 /// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
 ///
 /// `docs/symbols.md` calls `fbuild bloat .` the sanctioned command for a
@@ -43,7 +44,7 @@ use super::map_source::MapSource;
 /// constants `fbuild symbols` declares as its clap defaults; the richer
 /// flag surface (`--json`, `--output-dir`, the graph options) stays on
 /// `fbuild symbols`.
-pub async fn run_bloat_report(input: Option<String>) -> Result<()> {
+pub async fn run_bloat_report(input: Option<String>, environment: Option<String>) -> Result<()> {
     let input = input.ok_or_else(|| {
         FbuildError::BuildFailed(format!(
             "fbuild bloat: pass an ELF file or project directory (`fbuild bloat .`), \
@@ -53,6 +54,7 @@ pub async fn run_bloat_report(input: Option<String>) -> Result<()> {
     })?;
     run_symbols(
         input,
+        environment,
         MapSource::default(),
         None,
         None,
@@ -76,6 +78,7 @@ pub async fn run_bloat_report(input: Option<String>) -> Result<()> {
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub async fn run_symbols(
     input: String,
+    environment: Option<String>,
     map: MapSource,
     nm: Option<String>,
     cppfilt: Option<String>,
@@ -100,13 +103,14 @@ pub async fn run_symbols(
         )));
     }
 
-    let elf_path = resolve_elf(&input_path)?;
+    let elf_path = resolve_elf(&input_path, environment.as_deref())?;
 
     let tool_paths = ToolPaths::resolve(
         &elf_path,
         nm.as_deref(),
         cppfilt.as_deref(),
         build_info.as_deref(),
+        environment.as_deref(),
     )
     .await?;
     let cppfilt_path = tool_paths.cppfilt;
@@ -251,11 +255,14 @@ async fn write_json(
 /// `discover_elf_in_project` which honours build_info.json,
 /// `.fbuild/build/*/firmware.elf`, `.pio/build/*/firmware.elf`, and
 /// loose `.elf` files directly inside the directory.
-fn resolve_elf(input: &Path) -> Result<PathBuf> {
+fn resolve_elf(input: &Path, environment: Option<&str>) -> Result<PathBuf> {
     if input.is_dir() {
-        discover_elf_in_project(input).ok_or_else(|| {
+        discover_elf_in_project_for_environment(input, environment).ok_or_else(|| {
+            let scoped = environment
+                .map(|env| format!(" for environment '{env}'"))
+                .unwrap_or_default();
             FbuildError::BuildFailed(format!(
-                "no ELF found under {} (looked for build_info.json's prog_path, \
+                "no ELF found under {}{scoped} (looked for build_info.json's prog_path, \
                  {}/{}/**/firmware.elf, .pio/build/**/firmware.elf, and *.elf at \
                  top level)",
                 input.display(),
@@ -321,22 +328,26 @@ impl ToolPaths {
         nm: Option<&str>,
         cppfilt: Option<&str>,
         build_info_arg: Option<&str>,
+        environment: Option<&str>,
     ) -> Result<Self> {
         let build_info_path = match build_info_arg {
-            Some(path) => Some(PathBuf::from(path)),
+            Some(path) => Some(NormalizedPath::new(path)),
             None if nm.is_some() => None,
             None => discover_tool_metadata(elf_path)?,
         };
         let (bi_nm, bi_cppfilt, bi_objdump) = match build_info_path {
             Some(path) => {
-                let info = read_tool_metadata(&path, elf_path).await?;
+                let info = read_tool_metadata(path.as_path(), elf_path, environment).await?;
                 if nm.is_none() && info.tool("nm", &info.nm_path).is_none() {
                     return Err(metadata_error(
-                        &path,
+                        path.as_path(),
                         "selected environment has no nm_path or aliases.nm; pass --nm",
                     ));
                 }
-                tracing::info!("symbols: read toolchain paths from {}", path.display());
+                tracing::info!(
+                    "symbols: read toolchain paths from {}",
+                    path.as_path().display()
+                );
                 (
                     info.tool("nm", &info.nm_path),
                     info.tool("c++filt", &info.cppfilt_path),
@@ -350,21 +361,23 @@ impl ToolPaths {
         let nm = match nm {
             Some(p) => PathBuf::from(p),
             None => match bi_nm {
-                Some(p) => p,
+                Some(p) => p.into_path_buf(),
                 None => find_nm_on_path(),
             },
         };
 
         let cppfilt = match cppfilt {
             Some(p) => Some(PathBuf::from(p)),
-            None => (if explicit_nm { None } else { bi_cppfilt }).or_else(|| {
-                let derived = derive_cppfilt_path(&nm);
-                if derived.exists() {
-                    Some(derived)
-                } else {
-                    None
-                }
-            }),
+            None => (if explicit_nm { None } else { bi_cppfilt })
+                .map(NormalizedPath::into_path_buf)
+                .or_else(|| {
+                    let derived = derive_cppfilt_path(&nm);
+                    if derived.exists() {
+                        Some(derived)
+                    } else {
+                        None
+                    }
+                }),
         };
 
         // objdump: prefer build_info, else derive from nm using the
@@ -375,7 +388,9 @@ impl ToolPaths {
         let objdump = if explicit_nm {
             derive_sibling_tool(&nm, "objdump")
         } else {
-            bi_objdump.or_else(|| derive_sibling_tool(&nm, "objdump"))
+            bi_objdump
+                .map(NormalizedPath::into_path_buf)
+                .or_else(|| derive_sibling_tool(&nm, "objdump"))
         };
 
         Ok(Self {
@@ -431,163 +446,14 @@ pub async fn resolve_tool_paths_public(
     cppfilt: Option<&str>,
     build_info_arg: Option<&str>,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)> {
-    let resolved = ToolPaths::resolve(elf_path, nm, cppfilt, build_info_arg).await?;
+    let resolved = ToolPaths::resolve(elf_path, nm, cppfilt, build_info_arg, None).await?;
     Ok((external_nm(nm)?, resolved.cppfilt, resolved.objdump))
-}
-
-/// Project only the tool metadata: PlatformIO aliases do not carry all native
-/// BuildInfo fields, and requiring compiler/build flags silently lost graphs.
-#[derive(Default, Deserialize)]
-struct SymbolToolMetadata {
-    #[serde(default)]
-    prog_path: String,
-    #[serde(default)]
-    nm_path: String,
-    #[serde(default)]
-    cppfilt_path: String,
-    #[serde(default)]
-    objdump_path: String,
-    #[serde(default)]
-    aliases: BTreeMap<String, String>,
-}
-
-impl SymbolToolMetadata {
-    fn tool(&self, alias: &str, direct: &str) -> Option<PathBuf> {
-        let value = if direct.is_empty() {
-            self.aliases.get(alias).map(String::as_str)?
-        } else {
-            direct
-        };
-        (!value.is_empty()).then(|| PathBuf::from(value))
-    }
-}
-
-fn elf_environment(elf: &Path) -> Option<&str> {
-    // Build profiles may add release/debug beneath the environment directory.
-    elf.parent()?.ancestors().find_map(|directory| {
-        (directory.parent()?.file_name()? == "build")
-            .then(|| directory.file_name()?.to_str())
-            .flatten()
-    })
-}
-
-fn metadata_error(path: &Path, reason: impl std::fmt::Display) -> FbuildError {
-    FbuildError::BuildFailed(format!(
-        "symbols: invalid tool metadata {}: {reason}",
-        path.display()
-    ))
-}
-
-async fn read_tool_metadata(path: &Path, elf: &Path) -> Result<SymbolToolMetadata> {
-    let bytes = fbuild_core::fs::read(path)
-        .await
-        .map_err(|e| metadata_error(path, e))?;
-    let mut envs: BTreeMap<String, SymbolToolMetadata> =
-        serde_json::from_slice(&bytes).map_err(|e| metadata_error(path, e))?;
-    if envs.is_empty() {
-        return Err(metadata_error(path, "no environments"));
-    }
-    let mut matches = Vec::new();
-    let canonical_elf = fbuild_core::path::canonicalize_existing(elf).await.ok();
-    for (name, info) in &envs {
-        if info.prog_path.is_empty() {
-            continue;
-        }
-        // A flashable image (`firmware.hex`, `.bin`) stands for the ELF it
-        // was made from, which the linker leaves beside it (#2614).
-        let image = Path::new(&info.prog_path);
-        let linked_elf = image.with_extension("elf");
-        let mut names_elf = false;
-        for program in [image, linked_elf.as_path()] {
-            let candidate = if program.is_absolute() {
-                program.to_path_buf()
-            } else {
-                path.parent().unwrap_or(Path::new(".")).join(program)
-            };
-            let same_lexical_path = fbuild_core::path::NormalizedPath::new(program)
-                == fbuild_core::path::NormalizedPath::new(elf);
-            let same_existing_path = match &canonical_elf {
-                Some(elf_identity) => fbuild_core::path::canonicalize_existing(candidate)
-                    .await
-                    .ok()
-                    .is_some_and(|identity| &identity == elf_identity),
-                None => false,
-            };
-            names_elf |= same_lexical_path || same_existing_path;
-        }
-        if names_elf {
-            matches.push(name.clone());
-        }
-    }
-    let selected = match matches.as_slice() {
-        [name] => name.clone(),
-        [] => match elf_environment(elf).filter(|name| envs.contains_key(*name)) {
-            Some(name) => name.to_string(),
-            None if envs.len() == 1 && elf_environment(elf).is_none() => envs
-                .keys()
-                .next()
-                .cloned()
-                .ok_or_else(|| metadata_error(path, "no environments"))?,
-            None => {
-                return Err(metadata_error(
-                    path,
-                    "no unambiguous environment matches the ELF; use matching prog_path or build/<env>/firmware.elf",
-                ));
-            }
-        },
-        _ => return Err(metadata_error(path, "multiple environments match the ELF")),
-    };
-    envs.remove(&selected)
-        .ok_or_else(|| metadata_error(path, "selected environment is missing"))
-}
-
-fn discover_tool_metadata(elf: &Path) -> Result<Option<PathBuf>> {
-    let mut cursor = elf.parent();
-    while let Some(dir) = cursor {
-        if let Some(env) = elf_environment(elf) {
-            let matching = dir.join(format!("build_info_{env}.json"));
-            if matching.is_file() {
-                return Ok(Some(matching));
-            }
-        }
-        let generic = dir.join("build_info.json");
-        if generic.is_file() {
-            return Ok(Some(generic));
-        }
-        let mut candidates = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file()
-                    && path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|name| {
-                            name.starts_with("build_info_") && name.ends_with(".json")
-                        })
-                {
-                    candidates.push(path);
-                }
-            }
-        }
-        match candidates.len() {
-            0 => {}
-            1 => return Ok(candidates.pop()),
-            _ => {
-                return Err(metadata_error(
-                    dir,
-                    "ambiguous build_info_<env>.json files; pass --build-info",
-                ));
-            }
-        }
-        cursor = dir.parent();
-    }
-    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::symbols_metadata::elf_environment;
     use fbuild_build::build_info::{BuildInfo, emit_build_info};
 
     fn dummy_build_info(nm: &str, cppfilt: &str) -> BuildInfo {
@@ -634,7 +500,9 @@ mod tests {
         let info = dummy_build_info(&nm_file.to_string_lossy(), "");
         emit_build_info(project, "uno", &info).unwrap();
 
-        let tools = ToolPaths::resolve(&elf, None, None, None).await.unwrap();
+        let tools = ToolPaths::resolve(&elf, None, None, None, None)
+            .await
+            .unwrap();
         assert_eq!(tools.nm, nm_file);
     }
 
@@ -656,7 +524,7 @@ mod tests {
         let cli_nm = project.join("from-cli");
         std::fs::write(&cli_nm, b"x").unwrap();
 
-        let tools = ToolPaths::resolve(&elf, Some(cli_nm.to_str().unwrap()), None, None)
+        let tools = ToolPaths::resolve(&elf, Some(cli_nm.to_str().unwrap()), None, None, None)
             .await
             .unwrap();
         assert_eq!(tools.nm, cli_nm);
@@ -678,7 +546,7 @@ mod tests {
         emit_build_info(&bi_dir, "uno", &info).unwrap();
 
         let bi_path = bi_dir.join("build_info.json");
-        let tools = ToolPaths::resolve(&elf, None, None, Some(bi_path.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(bi_path.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, nm_file);
@@ -692,18 +560,20 @@ mod tests {
             "uno": {"aliases": {"nm": "/target/avr-nm", "c++filt": "/target/avr-c++filt", "objdump": "/target/avr-objdump"}},
             "esp": {"aliases": {"nm": "/target/xtensa-nm"}}
         })).unwrap()).unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("/target/avr-nm"));
         assert_eq!(tools.objdump, Some(PathBuf::from("/target/avr-objdump")));
         assert_eq!(tools.cppfilt, Some(PathBuf::from("/target/avr-c++filt")));
+        // A sole environment is unambiguous even when the ELF carries no
+        // matching `<env>` segment (FastLED/fbuild#2660 item 1): use it and
+        // say so, rather than rejecting the only answer the file offers.
         std::fs::write(&metadata, br#"{"esp":{"aliases":{"nm":"xtensa-nm"}}}"#).unwrap();
-        assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
-                .await
-                .is_err()
-        );
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            .await
+            .unwrap();
+        assert_eq!(tools.nm, PathBuf::from("xtensa-nm"));
     }
 
     #[tokio::test]
@@ -720,7 +590,7 @@ mod tests {
             br#"{"esp":{"aliases":{"nm":"xtensa-nm"}},"uno":{"aliases":{"nm":"avr-nm"}}}"#,
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -749,7 +619,7 @@ mod tests {
         };
 
         write(serde_json::json!({"uno": uno}));
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -761,7 +631,7 @@ mod tests {
                 "aliases": {"nm": "xtensa-nm"}
             }
         }));
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -781,7 +651,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -795,7 +665,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
@@ -826,7 +696,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -843,19 +713,19 @@ mod tests {
         )
         .unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
         std::fs::write(&metadata, b"invalid json").unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
         std::fs::write(&metadata, br#"{"uno":{"aliases":{}}}"#).unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()))
+            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
@@ -878,6 +748,7 @@ mod tests {
             Some(nm.to_str().unwrap()),
             None,
             Some(metadata.to_str().unwrap()),
+            None,
         )
         .await
         .unwrap();
@@ -904,7 +775,121 @@ mod tests {
             br#"{"uno":{"aliases":{"nm":"avr-nm"}}}"#,
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, None).await.unwrap();
+        let tools = ToolPaths::resolve(&elf, None, None, None, None)
+            .await
+            .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
+    }
+
+    /// FastLED/fbuild#2660 item 1: a profile directory directly under
+    /// `build/` is not an environment, so a single-environment metadata file
+    /// must resolve instead of rejecting the sole (or inventing `release`).
+    #[tokio::test]
+    async fn resolve_profile_directory_is_not_an_environment() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp
+            .path()
+            .join(fbuild_paths::FBUILD_DIR_NAME)
+            .join(fbuild_paths::BUILD_DIR_NAME)
+            .join("release");
+        std::fs::create_dir_all(&dir).unwrap();
+        let elf = dir.join("firmware.elf");
+        std::fs::write(&elf, b"elf").unwrap();
+        let metadata = tmp.path().join("build_info.json");
+        std::fs::write(
+            &metadata,
+            br#"{"uno":{"prog_path":"elsewhere/firmware.bin","aliases":{"nm":"avr-nm"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(elf_environment(&elf), None, "`release` is a profile");
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            .await
+            .unwrap();
+        assert_eq!(tools.nm, PathBuf::from("avr-nm"));
+    }
+
+    /// #2660 item 3: `--environment` picks one of several environments
+    /// instead of letting file order decide.
+    #[tokio::test]
+    async fn resolve_environment_flag_selects_from_several() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let elf = tmp.path().join("firmware.elf");
+        std::fs::write(&elf, b"elf").unwrap();
+        let metadata = tmp.path().join("build_info.json");
+        std::fs::write(
+            &metadata,
+            serde_json::to_vec(&serde_json::json!({
+                "uno": {"aliases": {"nm": "avr-nm"}},
+                "esp": {"aliases": {"nm": "xtensa-nm"}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let tools = ToolPaths::resolve(
+            &elf,
+            None,
+            None,
+            Some(metadata.to_str().unwrap()),
+            Some("esp"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tools.nm, PathBuf::from("xtensa-nm"));
+
+        // An environment the metadata does not carry is refused by name.
+        let error = match ToolPaths::resolve(
+            &elf,
+            None,
+            None,
+            Some(metadata.to_str().unwrap()),
+            Some("ch32v"),
+        )
+        .await
+        {
+            Ok(_) => panic!("an absent environment must not resolve"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(message.contains("ch32v"), "{message}");
+        assert!(
+            message.contains("uno") && message.contains("esp"),
+            "{message}"
+        );
+    }
+
+    /// #2660 item 1: a resolution failure names the environments, their
+    /// `prog_path`s, and the flags that override the guess.
+    #[tokio::test]
+    async fn resolution_failure_names_the_environments_and_the_flag() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let elf = tmp.path().join("firmware.elf");
+        std::fs::write(&elf, b"elf").unwrap();
+        let metadata = tmp.path().join("build_info.json");
+        std::fs::write(
+            &metadata,
+            serde_json::to_vec(&serde_json::json!({
+                "uno": {"prog_path": tmp.path().join("a/firmware.elf")},
+                "esp": {"prog_path": tmp.path().join("b/firmware.elf")}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let error = match ToolPaths::resolve(
+            &elf,
+            None,
+            None,
+            Some(metadata.to_str().unwrap()),
+            None,
+        )
+        .await
+        {
+            Ok(_) => panic!("an unmatched ELF must not resolve"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        for expected in ["uno ->", "esp ->", "--environment", "--build-info"] {
+            assert!(message.contains(expected), "missing {expected}: {message}");
+        }
     }
 }
