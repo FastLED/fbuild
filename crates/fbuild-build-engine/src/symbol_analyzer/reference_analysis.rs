@@ -47,8 +47,39 @@ pub(super) fn attribute_disassembly(
                 source: "external".into(),
             })
     };
+    // Rows by name and address range, so an annotation that names a symbol at
+    // an interior offset can resolve to the row that covers it. A constructor
+    // loads a vtable at its ABI address point (two pointer words in), so the
+    // load is always interior and the vtable otherwise has no incoming edge
+    // (FastLED/fbuild#2668).
+    let mut ranges: std::collections::BTreeMap<String, Vec<(u64, u64, SymbolIdentity)>> =
+        std::collections::BTreeMap::new();
+    for symbol in map
+        .symbols
+        .iter()
+        .filter(|s| s.source == "nm" && s.size > 0)
+    {
+        let start = normalized(symbol.address, arm);
+        ranges.entry(symbol.mangled.clone()).or_default().push((
+            start,
+            start + symbol.size,
+            SymbolIdentity::from(symbol),
+        ));
+    }
+    for candidates in ranges.values_mut() {
+        candidates.sort_by_key(|(start, _, _)| *start);
+    }
+    let interior = |name: &str, base: u64| -> Option<SymbolIdentity> {
+        let candidates = ranges.get(name)?;
+        let position = candidates.partition_point(|(start, _, _)| *start <= base);
+        candidates[..position]
+            .iter()
+            .rev()
+            .find(|(_, end, _)| base < *end)
+            .map(|(_, _, id)| id.clone())
+    };
     let mut current: Option<SymbolIdentity> = None;
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<(SymbolIdentity, SymbolIdentity, Option<u64>)> = BTreeSet::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("Disassembly of section") {
@@ -79,14 +110,22 @@ pub(super) fn attribute_disassembly(
         let Some(open) = instruction[..close].rfind('<') else {
             continue;
         };
-        let name = &instruction[open + 1..close];
-        if name.contains("+0x")
-            || name.contains("-0x")
-            || name.ends_with("@plt")
-            || name.starts_with('$')
-        {
+        let annotation = &instruction[open + 1..close];
+        if annotation.ends_with("@plt") || annotation.starts_with('$') {
             continue;
         }
+        // `<name+0x8>` names a symbol at an interior offset: a vtable's ABI
+        // address point, or a data row picked out of a larger object. Keep
+        // dropping `-0x` annotations (a branch one byte back, or the end of a
+        // preceding function), which name no row they start inside.
+        let (name, interior_offset) = match annotation.rsplit_once("+0x") {
+            Some((name, offset)) => match u64::from_str_radix(offset, 16) {
+                Ok(offset) => (name, Some(offset)),
+                Err(_) => continue,
+            },
+            None if annotation.contains("-0x") => continue,
+            None => (annotation, None),
+        };
         let Some(address_text) = instruction[..open].split_whitespace().last() else {
             continue;
         };
@@ -97,19 +136,35 @@ pub(super) fn attribute_disassembly(
         let Ok(address) = u64::from_str_radix(address_text, 16) else {
             continue;
         };
-        let target = resolve(name, normalized(address, arm));
+        let (target, offset) = match interior_offset {
+            Some(offset) => {
+                // Only an offset landing inside a reported row is evidence; a
+                // branch within the same function, or a linker marker without a
+                // row, stays dropped.
+                let Some(base) = address.checked_sub(offset) else {
+                    continue;
+                };
+                let Some(target) = interior(name, normalized(base, arm)) else {
+                    continue;
+                };
+                (target, Some(offset))
+            }
+            None => (resolve(name, normalized(address, arm)), None),
+        };
         // A null pointer, printed with the name of a symbol whose value is 0.
         if target.address == 0 && target.source == "external" {
             continue;
         }
-        if source == &target || !seen.insert((source.clone(), target.clone())) {
+        if source == &target || !seen.insert((source.clone(), target.clone(), offset)) {
             continue;
         }
+        // A relative branch inside the reporting function names no second row;
+        // an interior offset into another row is a real reference.
         map.reference_analysis.edges.push(ReferenceEdge {
             source: source.clone(),
             target,
             kind: ReferenceKind::Disassembly,
-            offset: None,
+            offset,
         });
     }
     populate_legacy_lists(map);
@@ -286,6 +341,52 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vtable_at_its_abi_address_point_is_a_reference() {
+        // A constructor loads a vtable at `_ZTV...+2*pointer size`, i.e. at an
+        // interior offset, so this annotation is the only edge the vtable gets
+        // (FastLED/fbuild#2668).
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![
+                (0x100, 32, 'T', "ctor".into()),
+                (0x1f000, 0x10, 'r', "_ZTV1A".into()),
+            ],
+            vec!["ctor".into(), "_ZTV1A".into()],
+            vec![],
+        );
+        let disassembly = "00000100 <ctor>:\n\
+            100:\taddi\ta5,a5,-248 # 1f008 <_ZTV1A+0x8>\n";
+        assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
+        let edge = &map.reference_analysis.edges[0];
+        assert_eq!(edge.kind, ReferenceKind::Disassembly);
+        assert_eq!(edge.target.name, "_ZTV1A");
+        assert_eq!(edge.target.address, 0x1f000);
+        assert_eq!(edge.offset, Some(8));
+    }
+
+    #[test]
+    fn an_interior_offset_outside_a_reported_row_is_still_dropped() {
+        // `caller+0x2` is a relative branch inside the reporting function and
+        // `_iram_text_start+0x1fc` names a linker marker without a row: neither
+        // may invent an edge.
+        let mut map = build_fine_grained_map(
+            "x".into(),
+            None,
+            vec![(0x100, 0x20, 'T', "caller".into())],
+            vec!["caller".into()],
+            vec![],
+        );
+        for line in [
+            "call\t102 <caller+0x2>",
+            "l32r\ta8, 1f600 <_iram_text_start+0x1fc>",
+        ] {
+            let text = format!("00000100 <caller>:\n 100:\t{line}\n");
+            assert_eq!(attribute_disassembly(&mut map, &text, false), 0, "{line}");
+        }
+    }
     #[test]
     fn legacy_lists_do_not_bind_an_overlay_by_input_order() {
         let mut map = build_fine_grained_map(

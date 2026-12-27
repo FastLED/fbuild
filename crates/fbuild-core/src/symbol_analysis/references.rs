@@ -82,7 +82,7 @@ impl Default for ReferenceAnalysis {
                 "Static pointer extraction covers absolute Itanium vtables; relative vtables and function descriptors are unsupported.".into(),
                 "KEEP and platform-specific linker roots require additional linker evidence."
                     .into(),
-                "Disassembly annotations are references, not necessarily function calls; interior-offset annotations are not reconstructed.".into(),
+                "Disassembly annotations are references, not necessarily function calls; an interior-offset annotation resolves only when its base address falls inside a reported row.".into(),
             ],
         }
     }
