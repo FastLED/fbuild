@@ -304,13 +304,18 @@ reconstructed. Arbitrary integers in data are not guessed to be pointers.
 Static extraction reports an error for position-independent/shared ELFs until
 their dynamic relocations are supported, rather than claiming an empty analysis.
 
-`roots` records confirmed ELF entry points, including unsized entries omitted
-from the byte tables. `unresolved` retains external/ROM/local targets with their
-addresses; `unexplained` retains positive-size rows without a recorded incoming
-edge, object reference, or confirmed root. Empty lists do not prove unused code:
-indirect dispatch, generic callback tables, `KEEP` directives and additional
-platform linker roots may remain unexplained. `limitations` states that scope
-in the transport so consumers can show it alongside the graph.
+`roots` records every confirmed anchor of the image: `entry_point` for any
+symbol defined at `e_entry` whatever its ELF type (`__vectors` on AVR,
+`ImageVectorTable` on Teensy, `_start` on CH32V), `vector_table` for an
+interrupt table, and `init_array` / `ctors` for each function pointer a
+constructor array holds. A root that has no row in the byte tables (a zero-size
+symbol) carries the `elf` provenance. `unresolved` retains external/ROM/local
+targets with their addresses; `unexplained` retains positive-size rows without a
+recorded incoming edge, object reference, or confirmed root. Empty lists do not
+prove unused code: indirect dispatch, generic callback tables, `KEEP` directives
+and additional platform linker roots may remain unexplained. `limitations`
+states that scope in the transport so consumers can show it alongside the
+graph.
 
 Tool discovery accepts the diagnostic paths in native build metadata and the
 partial per-environment `aliases` metadata used by external builders. It

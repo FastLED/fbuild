@@ -110,7 +110,10 @@ pub struct FineGrainedSymbol {
     /// Provenance: `"nm"` for rows produced by parsing nm output,
     /// `"map-derived"` for rows synthesised from linker map input-
     /// section names that carry the owning symbol but aren't enumerated
-    /// by nm (e.g. anonymous merged rodata string pools). Default
+    /// by nm (e.g. anonymous merged rodata string pools), and `"elf"` for
+    /// a name that only the ELF symbol table (or a disassembly header)
+    /// carries, e.g. a zero-size vector table or reset handler
+    /// (FastLED/fbuild#2669). Default
     /// `"nm"` is used by `Deserialize` on JSON written by earlier
     /// versions of `fbuild symbols`.
     #[serde(default = "default_source_nm")]
