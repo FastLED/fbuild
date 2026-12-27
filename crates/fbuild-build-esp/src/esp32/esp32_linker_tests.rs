@@ -825,3 +825,29 @@ fn c6_link_merges_only_soft_float_libraries() {
     );
     let _ = std::fs::remove_dir_all(work.as_path());
 }
+
+/// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
+/// needs `-Wl,--noinhibit-exec` on this platform's argv too — it used to be
+/// pushed by the generic ARM linker alone.
+#[test]
+fn bloat_analysis_appends_noinhibit_exec_flag() {
+    let linker = test_linker("esp32c6");
+    let args = linker.link_command(
+        &[],
+        &[],
+        Path::new("out"),
+        &LinkExtraArgs {
+            bloat_analysis: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+        "{args:?}"
+    );
+    let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+    assert!(
+        !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+        "{args:?}"
+    );
+}
