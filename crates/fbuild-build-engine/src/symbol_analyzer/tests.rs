@@ -44,7 +44,7 @@ fn elf_from_build_info_pio_shape() {
         r#"{ "esp32s3": { "prog_path": "C:/path/firmware.elf" } }"#,
     )
     .unwrap();
-    let elf = elf_from_build_info(&bi).unwrap();
+    let elf = elf_from_build_info(&bi, None).unwrap();
     assert_eq!(elf, PathBuf::from("C:/path/firmware.elf"));
 }
 
@@ -53,7 +53,7 @@ fn elf_from_build_info_flat_shape() {
     let tmp = tempfile::tempdir().unwrap();
     let bi = tmp.path().join("build_info.json");
     std::fs::write(&bi, r#"{ "prog_path": "/x/y/firmware.elf" }"#).unwrap();
-    let elf = elf_from_build_info(&bi).unwrap();
+    let elf = elf_from_build_info(&bi, None).unwrap();
     assert_eq!(elf, PathBuf::from("/x/y/firmware.elf"));
 }
 
@@ -62,7 +62,7 @@ fn elf_from_build_info_missing_field() {
     let tmp = tempfile::tempdir().unwrap();
     let bi = tmp.path().join("build_info.json");
     std::fs::write(&bi, r#"{ "esp32s3": { "cc_path": "/x" } }"#).unwrap();
-    assert!(elf_from_build_info(&bi).is_none());
+    assert!(elf_from_build_info(&bi, None).is_none());
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn build_info_prog_path_pointing_at_a_bin_resolves_the_sibling_elf() {
     )
     .unwrap();
 
-    let found = elf_from_build_info(&bi).expect("the ELF beside the .bin");
+    let found = elf_from_build_info(&bi, None).expect("the ELF beside the .bin");
     assert_ne!(
         found, bin,
         "a .bin prog_path must never be returned as an ELF"
@@ -159,7 +159,7 @@ fn build_info_bin_prog_path_falls_back_to_firmware_elf_in_its_directory() {
         ),
     )
     .unwrap();
-    assert_eq!(elf_from_build_info(&bi), Some(elf));
+    assert_eq!(elf_from_build_info(&bi, None), Some(elf));
 }
 
 /// With no ELF beside the image, the build_info step must yield nothing so
@@ -189,7 +189,7 @@ fn build_info_bin_prog_path_without_a_sibling_falls_through_to_the_build_walk() 
     )
     .unwrap();
 
-    assert_eq!(elf_from_build_info(&bi), None);
+    assert_eq!(elf_from_build_info(&bi, None), None);
     assert_eq!(discover_elf_in_project(tmp.path()), Some(elf));
 }
 
@@ -940,4 +940,92 @@ fn read_unsized_symbols_lists_zero_size_entries_only() {
     let zero_sized = read_unsized_symbols(&elf).unwrap();
     assert!(zero_sized.contains(&(0, "label".to_string())));
     assert!(!zero_sized.iter().any(|(_, n)| n == "func"));
+}
+
+/// FastLED/fbuild#2660 item 2: a copied project's `build_info.json` still names
+/// the ORIGINAL tree's `prog_path`. Discovery must never analyse that ELF —
+/// the copy's own output tree wins — or the report silently describes a
+/// different build.
+#[test]
+fn discover_elf_ignores_a_prog_path_outside_the_project() {
+    let original = tempfile::tempdir().unwrap();
+    let copied = tempfile::tempdir().unwrap();
+    let original_elf = original.path().join("release").join("firmware.elf");
+    std::fs::create_dir_all(original_elf.parent().unwrap()).unwrap();
+    std::fs::write(&original_elf, b"\x7fELF").unwrap();
+
+    let own = copied
+        .path()
+        .join(fbuild_paths::FBUILD_DIR_NAME)
+        .join(fbuild_paths::BUILD_DIR_NAME)
+        .join("uno")
+        .join("release")
+        .join("firmware.elf");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, b"\x7fELF").unwrap();
+
+    let bi = copied.path().join("build_info.json");
+    std::fs::write(
+        &bi,
+        format!(
+            r#"{{"uno":{{"prog_path":"{}"}}}}"#,
+            fbuild_core::path::NormalizedPath::from(original_elf.as_path()).display_slash()
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(discover_elf_in_project(copied.path()), Some(own));
+}
+
+/// #2660 item 3: with several environments built in one directory, the named
+/// environment chooses its own ELF instead of the newest one.
+#[test]
+fn discover_elf_for_environment_picks_that_environment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut built = Vec::new();
+    for env in ["uno", "esp32"] {
+        let elf = tmp
+            .path()
+            .join(fbuild_paths::FBUILD_DIR_NAME)
+            .join(fbuild_paths::BUILD_DIR_NAME)
+            .join(env)
+            .join("release")
+            .join("firmware.elf");
+        std::fs::create_dir_all(elf.parent().unwrap()).unwrap();
+        std::fs::write(&elf, b"\x7fELF").unwrap();
+        built.push(elf);
+    }
+
+    assert_eq!(
+        discover_elf_in_project_for_environment(tmp.path(), Some("esp32")),
+        Some(built[1].clone())
+    );
+    assert_eq!(
+        discover_elf_in_project_for_environment(tmp.path(), Some("uno")),
+        Some(built[0].clone())
+    );
+    assert!(discover_elf_in_project(tmp.path()).is_some());
+}
+
+/// #2660 item 3: `prog_path`s are filtered to the requested environment, in
+/// metadata (key) order, and the flat single-environment shape still answers.
+#[test]
+fn build_info_prog_paths_follow_the_named_environment() {
+    let value = serde_json::json!({
+        "uno": {"prog_path": "a/firmware.hex"},
+        "esp": {"prog_path": "b/firmware.bin"}
+    });
+    assert_eq!(
+        build_info_prog_paths(&value, Some("esp")),
+        vec!["b/firmware.bin"]
+    );
+    assert_eq!(
+        build_info_prog_paths(&value, None),
+        vec!["b/firmware.bin", "a/firmware.hex"]
+    );
+    let flat = serde_json::json!({"prog_path": "flat/firmware.bin"});
+    assert_eq!(
+        build_info_prog_paths(&flat, Some("uno")),
+        vec!["flat/firmware.bin"]
+    );
 }

@@ -480,7 +480,25 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
 ///
 /// Returns the most recently-modified candidate when multiple match.
 pub fn discover_elf_in_project(project_dir: &Path) -> Option<PathBuf> {
-    // 1. build_info.json
+    discover_elf_in_project_for_environment(project_dir, None)
+}
+
+/// `discover_elf_in_project`, optionally scoped to one environment.
+///
+/// `environment` picks that environment's `prog_path` out of
+/// `build_info.json` and its own `<env>` build subdirectory, instead of
+/// letting the first entry in serde order (or the newest ELF under the
+/// project) decide — FastLED/fbuild#2660 item 3.
+///
+/// A `prog_path` that names a file **outside** `project_dir` is ignored: the
+/// path belongs to the tree the project was copied *from*, and analysing that
+/// ELF silently reports on a different build (item 2). The project's own
+/// output tree wins.
+pub fn discover_elf_in_project_for_environment(
+    project_dir: &Path,
+    environment: Option<&str>,
+) -> Option<PathBuf> {
+    // 1. build_info.json (the environment's own sidecar first)
     let mut build_info_candidates: Vec<PathBuf> = vec![project_dir.join("build_info.json")];
     if let Ok(entries) = std::fs::read_dir(project_dir) {
         for e in entries.flatten() {
@@ -492,29 +510,79 @@ pub fn discover_elf_in_project(project_dir: &Path) -> Option<PathBuf> {
             }
         }
     }
+    if let Some(env) = environment {
+        let own = project_dir.join(format!("build_info_{env}.json"));
+        if own.is_file() {
+            build_info_candidates.retain(|p| p != &own);
+            build_info_candidates.insert(0, own);
+        }
+    }
     for bi in build_info_candidates {
-        if let Some(elf) = elf_from_build_info(&bi) {
+        if let Some(elf) = elf_from_build_info(&bi, environment) {
             if elf.exists() {
+                if !path_is_inside(project_dir, &elf) {
+                    tracing::warn!(
+                        "{} points prog_path at {} -- outside {}; ignoring it and \
+                         analysing the ELF under the project (pass the ELF path itself \
+                         to analyse another tree)",
+                        bi.display(),
+                        elf.display(),
+                        project_dir.display()
+                    );
+                    continue;
+                }
                 return Some(elf);
             }
         }
     }
     // 2. .fbuild and 3. .pio output trees
     let fbuild_tree = format!(
-        "{}/{}",
+        "{}/{}/",
         fbuild_paths::FBUILD_DIR_NAME,
         fbuild_paths::BUILD_DIR_NAME
     );
-    for relative in [fbuild_tree.as_str(), ".pio/build"] {
-        let root = project_dir.join(relative);
-        if root.exists() {
-            if let Some(elf) = newest_elf_under(&root) {
-                return Some(elf);
-            }
+    let roots: Vec<PathBuf> = match environment {
+        Some(env) => vec![
+            project_dir.join(fbuild_tree).join(env),
+            project_dir.join(".pio").join("build").join(env),
+        ],
+        None => vec![
+            project_dir.join(fbuild_tree),
+            project_dir.join(".pio/build"),
+        ],
+    };
+    for root in roots {
+        if let Some(elf) = newest_elf_under(&root) {
+            return Some(elf);
         }
     }
     // 4. directly under project_dir
     newest_elf_under(project_dir)
+}
+
+/// True when `candidate` resolves inside `dir`.
+///
+/// Both sides go through `normalize_for_key` (slash-/case-normalized), and a
+/// relative side is anchored at the current directory first, so a relative
+/// `prog_path` and an absolute project directory still compare
+/// (FastLED/fbuild#952 — a raw `Path::starts_with` silently mismatches).
+fn path_is_inside(dir: &Path, candidate: &Path) -> bool {
+    let dir = absolute_key(dir);
+    let candidate = absolute_key(candidate);
+    candidate == dir || candidate.starts_with(&format!("{dir}/"))
+}
+
+/// `normalize_for_key`, made absolute against the current directory when it is
+/// relative — best effort, only used to tell one tree from another.
+fn absolute_key(path: &Path) -> String {
+    let key = fbuild_core::path::normalize_for_key(path);
+    if key.starts_with('/') || key.contains(":/") {
+        return key;
+    }
+    match std::env::current_dir() {
+        Ok(cwd) => format!("{}/{key}", fbuild_core::path::normalize_for_key(&cwd)),
+        Err(_) => key,
+    }
 }
 
 /// Pull a candidate **ELF** path out of a PlatformIO-style
@@ -532,25 +600,50 @@ pub fn discover_elf_in_project(project_dir: &Path) -> Option<PathBuf> {
 /// ELF that is linked beside it (`<stem>.elf`, then `firmware.elf` in the
 /// same directory). When neither exists, this step yields nothing and the
 /// caller's `.fbuild/build/**` walk finds the ELF.
-fn elf_from_build_info(path: &Path) -> Option<PathBuf> {
+fn elf_from_build_info(path: &Path, environment: Option<&str>) -> Option<PathBuf> {
     let text = std::fs::read_to_string(path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    build_info_prog_paths(&v, environment)
+        .into_iter()
+        .find_map(|prog| elf_for_prog_path(Path::new(prog)))
+}
+
+/// Every `prog_path` the metadata offers, in file order.
+///
+/// `environment` restricts the list to that environment's entry; when the
+/// file is the flat single-environment shape (`prog_path` at the top level)
+/// and it carries no such key, the flat entry is still the answer.
+fn build_info_prog_paths<'a>(
+    v: &'a serde_json::Value,
+    environment: Option<&'a str>,
+) -> Vec<&'a str> {
     let mut prog_paths: Vec<&str> = Vec::new();
-    if let Some(s) = v.get("prog_path").and_then(|x| x.as_str()) {
-        prog_paths.push(s);
+    let Some(object) = v.as_object() else {
+        return prog_paths;
+    };
+    if environment.is_none() {
+        if let Some(s) = object.get("prog_path").and_then(|x| x.as_str()) {
+            prog_paths.push(s);
+        }
     }
-    if let Some(obj) = v.as_object() {
-        for (_, inner) in obj.iter() {
-            if let Some(s) = inner.get("prog_path").and_then(|x| x.as_str()) {
-                if !prog_paths.contains(&s) {
-                    prog_paths.push(s);
-                }
+    for (name, inner) in object {
+        if environment.is_some_and(|wanted| wanted != name) {
+            continue;
+        }
+        if let Some(s) = inner.get("prog_path").and_then(|x| x.as_str()) {
+            if !prog_paths.contains(&s) {
+                prog_paths.push(s);
+            }
+        }
+    }
+    if let Some(wanted) = environment {
+        if !object.contains_key(wanted) {
+            if let Some(s) = object.get("prog_path").and_then(|x| x.as_str()) {
+                prog_paths.push(s);
             }
         }
     }
     prog_paths
-        .into_iter()
-        .find_map(|prog| elf_for_prog_path(Path::new(prog)))
 }
 
 /// The ELF behind one `prog_path`: the path itself when it already names an
