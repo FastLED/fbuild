@@ -29,6 +29,7 @@
 //! fails instead of rotting.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use fbuild_core::path::NormalizedPath;
 
@@ -202,11 +203,14 @@ impl PackageBase {
 ///
 /// Checked against the extracted root and one level down, since most
 /// archives nest under a single version directory (`esp8266-3.1.2/`).
-pub async fn prepare_submodules(
+///
+/// `hold` owns `staging`; see [`unpack_task::extract`](crate::unpack_task::extract).
+pub async fn prepare_submodules<H: Send + Sync + 'static>(
     package: &str,
     url: &str,
     staging: &Path,
     plan: &SubmodulePlan,
+    hold: &Arc<H>,
 ) -> fbuild_core::Result<()> {
     let children = std::fs::read_dir(staging)
         .into_iter()
@@ -237,7 +241,7 @@ pub async fn prepare_submodules(
             );
         }
         check_plan(package, root, &declared, &resolved_plan)?;
-        populate(package, root, &resolved_plan.sources).await?;
+        populate(package, root, &resolved_plan.sources, hold).await?;
         applied = true;
 
         let empty = unexpected_empty_submodules(root, &resolved_plan);
@@ -523,10 +527,11 @@ fn unexpected_empty_submodules(root: &Path, plan: &SubmodulePlan) -> Vec<EmptySu
 }
 
 /// Fill each pinned submodule under `root` from its archive.
-async fn populate(
+async fn populate<H: Send + Sync + 'static>(
     package: &str,
     root: &Path,
     sources: &[SubmoduleSource],
+    hold: &Arc<H>,
 ) -> fbuild_core::Result<()> {
     for source in sources {
         let dest = root.join(&source.path);
@@ -536,7 +541,7 @@ async fn populate(
         ));
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
-        let fetched = fetch_into(source, &work, &dest).await;
+        let fetched = fetch_into(source, &work, &dest, hold).await;
         let _ = std::fs::remove_dir_all(&work);
         fetched.map_err(|e| {
             fbuild_core::FbuildError::PackageError(format!(
@@ -553,14 +558,19 @@ async fn populate(
     Ok(())
 }
 
-async fn fetch_into(source: &SubmoduleSource, work: &Path, dest: &Path) -> fbuild_core::Result<()> {
+async fn fetch_into<H: Send + Sync + 'static>(
+    source: &SubmoduleSource,
+    work: &Path,
+    dest: &Path,
+    hold: &Arc<H>,
+) -> fbuild_core::Result<()> {
     let archive = crate::downloader::download_file(&source.url, work).await?;
     if let Some(sha256) = &source.sha256 {
         crate::downloader::verify_checksum(&archive, sha256)?;
     }
     let extracted = work.join("extracted");
     std::fs::create_dir_all(&extracted)?;
-    crate::extractor::extract(&archive, &extracted)?;
+    crate::unpack_task::extract(&source.path, &archive, &extracted, hold).await?;
     move_archive_contents(&extracted, dest)?;
     Ok(())
 }
@@ -751,6 +761,7 @@ mod tests {
             "https://example.invalid/core.tar.gz",
             tmp.path(),
             &plan,
+            &Arc::new(()),
         )
         .await
         .unwrap();

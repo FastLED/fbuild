@@ -23,8 +23,10 @@ pub mod platformio_registry_fixture;
 pub mod platformio_repository;
 pub mod prebuilt;
 pub mod submodules;
+pub mod unpack_task;
 
 mod ape_perms;
+mod install_extract;
 mod install_lock;
 mod shared_seed;
 mod touch;
@@ -43,6 +45,7 @@ type BoxedValidate<'a> = Box<dyn FnOnce(&Path) -> fbuild_core::Result<()> + Send
 
 use async_trait::async_trait;
 use fbuild_core::install_status::{self, InstallPhase, InstallRole};
+use unpack_task::{InstallWorkspace, UnpackTiming};
 
 /// Recursively compute the total size of a directory in bytes.
 ///
@@ -264,6 +267,8 @@ pub struct PackageBase {
     /// The board MCU whose published chip slice this package may install
     /// (`esp32s3`). `None` keeps the plain single-archive behaviour.
     pub(crate) slice_chip: Option<String>,
+    /// How unpacking reports its progress.
+    pub(crate) unpack_timing: UnpackTiming,
     compact_windows_install: bool,
     shared_seed: Option<shared_seed::SharedSeed>,
     /// Stands in for a published slice under `cfg(test)`, where the mirror
@@ -313,6 +318,7 @@ impl PackageBase {
             shared_seed: None,
             submodules: submodules::SubmodulePlan::default(),
             slice_chip: None,
+            unpack_timing: UnpackTiming::PRODUCTION,
             #[cfg(test)]
             forced_slice: None,
         }
@@ -344,6 +350,7 @@ impl PackageBase {
             shared_seed: None,
             submodules: submodules::SubmodulePlan::default(),
             slice_chip: None,
+            unpack_timing: UnpackTiming::PRODUCTION,
             #[cfg(test)]
             forced_slice: None,
         }
@@ -519,7 +526,7 @@ impl PackageBase {
             })?;
         }
 
-        let _install_lock =
+        let install_lock =
             install_lock::acquire_for_install(&target_path, &self.name, &self.version).await?;
         // Re-check under the lock: a concurrent installer may have committed
         // while we waited. A tree that predates APE support gets its one-time
@@ -548,8 +555,10 @@ impl PackageBase {
             fbuild_core::FbuildError::PackageError(format!("failed to create staging dir: {}", e))
         })?;
 
-        self.extract_and_validate(staging_path.as_path(), validate)
-            .await?;
+        // Owns the staging tree and the lock from here to the end of the install.
+        let workspace = InstallWorkspace::new(staging_path.clone(), install_lock);
+
+        self.extract_and_validate(&workspace, validate).await?;
 
         // Atomic commit: rename staging → final
         fbuild_core::platform::fs::replace_file(&staging_path, &target_path).map_err(|e| {
@@ -577,59 +586,6 @@ impl PackageBase {
         ));
         tracing::info!("installed {} v{}", self.name, self.version);
         Ok(target_path)
-    }
-
-    async fn extract_and_validate(
-        &self,
-        staging_path: &Path,
-        validate: BoxedValidate<'_>,
-    ) -> fbuild_core::Result<()> {
-        // Download (a published chip slice when one exists) with progress.
-        let (archive_path, from_slice) = self.acquire_archive(staging_path).await?;
-
-        // Verify checksum. A slice was already verified against its own
-        // published digest; `self.checksum` pins the whole archive, so applying
-        // it here rejects every slice (FastLED/fbuild#1944).
-        if let Some(expected) = self.checksum.as_ref().filter(|_| !from_slice) {
-            install_status::publish_install_status(install_status::status(
-                &self.name,
-                Some(&self.version),
-                InstallPhase::Verifying,
-                InstallRole::Installer,
-                format!("verifying {} {}", self.name, self.version),
-                None::<String>,
-            ));
-            downloader::verify_checksum(&archive_path, expected)?;
-        }
-
-        // Extract
-        install_status::publish_install_status(install_status::status(
-            &self.name,
-            Some(&self.version),
-            InstallPhase::Extracting,
-            InstallRole::Installer,
-            format!("extracting {} {}", self.name, self.version),
-            None::<String>,
-        ));
-        tracing::info!("extracting {} v{}", self.name, self.version);
-        self.extract_install_archive(&archive_path, staging_path)?;
-
-        // Remove the archive after extraction
-        let _ = std::fs::remove_file(&archive_path);
-
-        // A core whose archive dropped its submodules extracts to something
-        // that looks complete. Catch it here rather than letting the compiler
-        // report a missing header from inside the core (FastLED/fbuild#1380,
-        // #1400), after filling or excusing what the package's plan covers.
-        submodules::prepare_submodules(&self.name, &self.url, staging_path, &self.submodules)
-            .await?;
-
-        // Zip entries without Unix attributes extract as 0644; restore the
-        // exec bit on APE host tools so one `tool.com` runs on every host.
-        ape_perms::mark_fresh(staging_path)?;
-
-        // Validate
-        validate(staging_path)
     }
 
     pub fn get_info(&self) -> PackageInfo {

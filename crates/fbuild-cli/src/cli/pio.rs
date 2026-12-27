@@ -77,7 +77,12 @@ pub async fn pio_build(
         if let Some(env) = environment {
             args.extend(["-e", env]);
         }
-        let _ = run_pio_command(&args).await;
+        // RUST-037: a failed `pio clean` is not fatal — the build that follows
+        // re-decides the outcome — but it is the first symptom of a missing or
+        // broken PlatformIO, so it must not be silent.
+        if let Err(err) = run_pio_command(&args).await {
+            tracing::warn!(error = ?err, "pio clean failed; the build below decides the outcome");
+        }
     }
     let mut args = vec!["run", "-d", project_dir];
     if let Some(env) = environment {
@@ -101,7 +106,12 @@ pub async fn pio_deploy(
         if let Some(env) = environment {
             args.extend(["-e", env]);
         }
-        let _ = run_pio_command(&args).await;
+        // RUST-037: a failed `pio clean` is not fatal — the build that follows
+        // re-decides the outcome — but it is the first symptom of a missing or
+        // broken PlatformIO, so it must not be silent.
+        if let Err(err) = run_pio_command(&args).await {
+            tracing::warn!(error = ?err, "pio clean failed; the build below decides the outcome");
+        }
     }
     let mut args = vec!["run", "--target", "upload", "-d", project_dir];
     if let Some(env) = environment {

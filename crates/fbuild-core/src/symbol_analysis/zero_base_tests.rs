@@ -33,7 +33,7 @@ fn first_row_of_a_section_that_starts_at_zero_is_kept() {
     );
     let sym = &map.symbols[0];
     assert_eq!(sym.output_section.as_deref(), Some(".text"));
-    assert_eq!(sym.object.as_deref(), Some("ccqXQeF5.ltrans0.ltrans.o"));
+    assert_eq!(sym.object.as_deref(), Some("[LTO partition 0]"));
 }
 
 #[test]
@@ -73,4 +73,23 @@ Linker script and memory map
  .rela.text     0x00000000       0x10 path/main.cpp.o
 ";
     assert!(parse_linker_map(text).is_empty());
+}
+
+/// Some linkers list discarded rows in place. One that is smaller than the
+/// section is told by its position: address 0 is taken (FastLED/fbuild#2653).
+#[test]
+fn discarded_row_after_the_first_one_is_dropped() {
+    let text = "\
+Linker script and memory map
+
+.text           0x00000000     0x1000
+ .vectors       0x00000000       0x68 crt.o
+ .text.dead     0x00000000       0x20 path/libFastLED.a(dead.cpp.o)
+ .text.live     0x00000068       0x40 path/libFastLED.a(live.cpp.o)
+";
+    let kept: Vec<_> = parse_linker_map(text)
+        .into_iter()
+        .map(|r| r.input_section)
+        .collect();
+    assert_eq!(kept, [".vectors", ".text.live"]);
 }

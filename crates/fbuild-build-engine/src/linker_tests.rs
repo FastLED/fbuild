@@ -442,3 +442,56 @@ async fn a_changed_builtin_link_flag_misses_the_cross_project_cache() {
         "a changed built-in link flag must relink instead of restoring"
     );
 }
+
+/// FastLED/fbuild#2656: every platform linker appends these, so `--bloat-analysis`
+/// reaches GNU ld on AVR/ESP32/ESP8266/Teensy/SAMD/nRF52/Silabs/Renesas/CH32V,
+/// not only on generic ARM.
+#[test]
+fn resolved_flags_add_noinhibit_exec_once_for_bloat_analysis() {
+    use crate::linker::NOINHIBIT_EXEC;
+    let on = LinkExtraArgs {
+        flags: vec!["-O2".to_string()],
+        bloat_analysis: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        on.resolved_flags(),
+        vec!["-O2".to_string(), NOINHIBIT_EXEC.to_string()]
+    );
+    let already = LinkExtraArgs {
+        flags: vec![NOINHIBIT_EXEC.to_string()],
+        bloat_analysis: true,
+        ..Default::default()
+    };
+    assert_eq!(already.resolved_flags(), vec![NOINHIBIT_EXEC.to_string()]);
+    let off = LinkExtraArgs {
+        flags: vec!["-O2".to_string()],
+        ..Default::default()
+    };
+    assert_eq!(off.resolved_flags(), vec!["-O2".to_string()]);
+}
+
+/// FastLED/fbuild#2656: a bloat-analysis link that exited non-zero still keeps
+/// the ELF it wrote; without bloat mode (or without a surviving ELF) the
+/// failure stays fatal.
+#[test]
+fn over_budget_elf_keeps_only_a_surviving_elf() {
+    use crate::linker::LinkerBase;
+    let work = tempfile::tempdir().unwrap();
+    let elf = work.path().join("firmware.elf");
+    std::fs::write(&elf, b"elf").unwrap();
+    let bloat = LinkExtraArgs {
+        bloat_analysis: true,
+        ..Default::default()
+    };
+    assert_eq!(LinkerBase::over_budget_elf(&bloat, &elf), Some(elf.clone()));
+    assert_eq!(
+        LinkerBase::over_budget_elf(&LinkExtraArgs::default(), &elf),
+        None
+    );
+    let missing = work.path().join("missing.elf");
+    assert_eq!(LinkerBase::over_budget_elf(&bloat, &missing), None);
+    let empty = work.path().join("empty.elf");
+    std::fs::write(&empty, b"").unwrap();
+    assert_eq!(LinkerBase::over_budget_elf(&bloat, &empty), None);
+}

@@ -24,7 +24,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
@@ -59,12 +59,28 @@ pub struct CommandReport {
     /// True when a stream exceeded the retained limit and was tail-trimmed.
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Wall time the spawn took, from the exec request to a running child.
+    ///
+    /// Recorded because the deadline clock is armed only once the child runs:
+    /// a spawn slower than `timeout` already makes the caller wait longer than
+    /// its budget, and without this the report cannot say so
+    /// (FastLED/fbuild#2609).
+    pub spawn_duration: Duration,
+    /// Wall time spent stopping and reaping a child whose deadline fired; zero
+    /// for a child that ended on its own. Settling both streams is additional.
+    pub teardown_duration: Duration,
 }
 
 impl CommandReport {
     /// True only for a child that exited 0 within its budget.
     pub fn success(&self) -> bool {
         !self.timed_out && self.exit_code == Some(0)
+    }
+
+    /// True when starting the child alone outlasted `timeout`, so the deadline
+    /// had not begun to protect the caller while the spawn was in progress.
+    pub fn spawn_outlasted(&self, timeout: Duration) -> bool {
+        self.spawn_duration > timeout
     }
 }
 
@@ -98,8 +114,18 @@ pub async fn run_command_reporting_with_limit(
     let mut built = build_planned(
         args, cwd, env, /*capture=*/ true, /*stdin_piped=*/ false,
     )?;
+    let spawn_started = Instant::now();
     let mut child = spawn_built(&mut built).map_err(|e| spawn_err(args, e))?;
+    let spawn_duration = spawn_started.elapsed();
     let pid = child.id().unwrap_or(0);
+    if spawn_duration > timeout {
+        tracing::warn!(
+            spawn_ms = spawn_duration.as_millis() as u64,
+            limit_ms = timeout.as_millis() as u64,
+            argv = ?args,
+            "starting the command outlasted its deadline; the deadline clock starts only once the child runs"
+        );
+    }
 
     // The drain tasks own their pipes, so a deadline that fires below cannot
     // cancel the read. `wait` is the only thing under the timeout.
@@ -116,6 +142,7 @@ pub async fn run_command_reporting_with_limit(
         Arc::clone(&stderr_sink),
     ));
 
+    let mut teardown_duration = Duration::ZERO;
     let deadline = tokio::time::timeout(timeout, child.wait()).await;
     let (exit_code, timed_out) = match deadline {
         Ok(Ok(status)) => (Some(exit_code_from(status)), false),
@@ -127,7 +154,9 @@ pub async fn run_command_reporting_with_limit(
             )));
         }
         Err(_) => {
+            let teardown_started = Instant::now();
             stop_timed_out_command(&mut child, pid, args, timeout).await;
+            teardown_duration = teardown_started.elapsed();
             (None, true)
         }
     };
@@ -144,6 +173,8 @@ pub async fn run_command_reporting_with_limit(
         stderr_bytes,
         stdout_truncated: stdout_bytes > stdout.len() as u64,
         stderr_truncated: stderr_bytes > stderr.len() as u64,
+        spawn_duration,
+        teardown_duration,
     })
 }
 

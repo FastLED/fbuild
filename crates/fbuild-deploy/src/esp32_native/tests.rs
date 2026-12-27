@@ -354,3 +354,111 @@ fn a_port_alias_has_the_usb_identity_of_its_device() {
     assert_eq!(pid(&root.join("ttyACM1")), Some(0x4001));
     assert_eq!(pid(&root.join("missing")), None);
 }
+
+#[test]
+fn worker_response_roundtrips_through_sentinel_with_noisy_stdout() {
+    use super::worker::{
+        WireDeployOutcome, WireDeploymentResult, WireFlashRegion, WireRegionVerifyResult,
+        WireVerifyOutcome, WorkerResponse, encode_worker_response, parse_worker_response,
+    };
+
+    let cases = vec![
+        WorkerResponse::Verify(WireVerifyOutcome::Match {
+            stdout: "native verify: firmware: ok\n".to_string(),
+            stderr: String::new(),
+        }),
+        WorkerResponse::Verify(WireVerifyOutcome::Mismatch {
+            stdout: "mismatch\n".to_string(),
+            stderr: String::new(),
+            regions: vec![
+                WireRegionVerifyResult {
+                    region: WireFlashRegion::Bootloader,
+                    matched: true,
+                },
+                WireRegionVerifyResult {
+                    region: WireFlashRegion::Firmware,
+                    matched: false,
+                },
+            ],
+        }),
+        WorkerResponse::Write(WireDeploymentResult {
+            success: true,
+            message: "ok".to_string(),
+            port: Some("/dev/ttyACM0".to_string()),
+            stdout: "written".to_string(),
+            stderr: String::new(),
+            outcome: WireDeployOutcome::SelectiveFlash {
+                regions: vec![WireFlashRegion::Firmware],
+            },
+        }),
+        WorkerResponse::Error("connect failed".to_string()),
+    ];
+
+    for expected in cases {
+        let frame = encode_worker_response(&expected).unwrap();
+        let noisy = format!("Binary successfully written to flash!\n{frame}");
+        let decoded = parse_worker_response(&noisy).unwrap();
+        assert_eq!(decoded, expected);
+    }
+}
+
+#[test]
+fn worker_response_errors_when_sentinel_missing() {
+    use super::worker::parse_worker_response;
+
+    let err = parse_worker_response("Binary successfully written to flash!\n").unwrap_err();
+    assert!(
+        err.to_string().contains("without emitting a result frame"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn worker_timeout_terminates_stalled_subprocess_and_reports_port_released() {
+    use std::time::Duration;
+
+    use super::worker::{WorkerRequest, invoke_worker_with_exe};
+
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let fake_worker = tmp.path().join("fake-espflash-worker");
+    let staging = fake_worker.with_extension("staging");
+    std::fs::write(&staging, "#!/bin/sh\nsleep 30\n").unwrap();
+    fbuild_core::platform::fs::set_executable(&staging).unwrap();
+    std::fs::rename(&staging, &fake_worker).unwrap();
+
+    let req = WorkerRequest::Verify {
+        chip_name: "esp32c3".to_string(),
+        port: "/dev/ttyACM0".to_string(),
+        baud: 460_800,
+        before_reset: "default-reset".to_string(),
+        after_reset: "hard-reset".to_string(),
+        regions: Vec::new(),
+        bootloader_offset: 0x0,
+        partitions_offset: 0x8000,
+        firmware_offset: 0x10000,
+    };
+
+    let err = invoke_worker_with_exe(
+        &fake_worker.to_string_lossy(),
+        "native verify",
+        "/dev/ttyACM0",
+        Duration::from_millis(200),
+        &req,
+    )
+    .await
+    .unwrap_err();
+
+    let msg = err.to_string();
+    assert!(
+        !err.is_port_still_held(),
+        "killed worker releases the port immediately and must not report PortStillHeld: {msg}"
+    );
+    assert!(
+        msg.contains("worker terminated; port released"),
+        "expected worker-terminated timeout message, got: {msg}"
+    );
+}

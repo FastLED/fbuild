@@ -262,11 +262,7 @@ impl<'a> CalleeCandidate<'a> {
 
 /// Per-callee node label: `<demangled>\n<size> B\nshared with <N>`.
 fn format_callee_label(demangled: &str, size: u64, callers_count: usize) -> String {
-    let truncated = if demangled.len() > 64 {
-        format!("{}…", &demangled[..63])
-    } else {
-        demangled.to_string()
-    };
+    let truncated = super::shorten(demangled);
     if callers_count > 1 {
         format!("{truncated}\n{size} B\nshared ×{callers_count}")
     } else {
@@ -279,11 +275,7 @@ fn format_callee_label(demangled: &str, size: u64, callers_count: usize) -> Stri
 /// graph can tell at a glance whether a node is a back-edge (a thing
 /// calling the root) or a forward-edge (a thing the root calls).
 fn format_caller_label(demangled: &str, size: u64, callees_count: usize) -> String {
-    let truncated = if demangled.len() > 64 {
-        format!("{}…", &demangled[..63])
-    } else {
-        demangled.to_string()
-    };
+    let truncated = super::shorten(demangled);
     if callees_count > 1 {
         format!("{truncated}\n{size} B\ncalls ×{callees_count}")
     } else {

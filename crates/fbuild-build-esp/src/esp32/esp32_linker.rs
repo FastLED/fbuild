@@ -553,7 +553,7 @@ impl Esp32Linker {
 
         // Linker flags (from SDK flags/ld_flags or MCU config fallback)
         link_args.extend(self.linker_flags());
-        link_args.extend(extra.flags.iter().cloned());
+        link_args.extend(extra.resolved_flags());
 
         // Linker scripts (search dirs + script names from SDK)
         link_args.extend(self.linker_scripts.to_args());
@@ -570,7 +570,7 @@ impl Esp32Linker {
         // `fbuild bloat` / `fbuild symbols` for archive / object / section
         // attribution (#491, #508).
         let map_path = elf_path.with_extension("map");
-        link_args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        link_args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects
         for obj in objects {
@@ -690,6 +690,17 @@ impl Linker for Esp32Linker {
         };
 
         if !result.success() {
+            // Bloat-analysis recovery: `resolved_flags` asked GNU ld for
+            // `--noinhibit-exec`, which writes firmware.elf even when a region
+            // overflows, and only the exit status reports the overflow
+            // (FastLED/fbuild#594, FastLED/fbuild#2656).
+            if let Some(elf) = crate::linker::LinkerBase::over_budget_elf(extra, &elf_path) {
+                tracing::warn!(
+                    "bloat-analysis: xtensa link returned non-zero but firmware.elf survived; \
+                     proceeding with bloat measurement"
+                );
+                return Ok(elf);
+            }
             return Err(link_failure(&result.stderr));
         }
 

@@ -8,6 +8,7 @@ use fbuild_core::platform::host;
 use fbuild_core::{FbuildError, Result};
 use sha2::{Digest, Sha256};
 
+use crate::unpack_task::InstallWorkspace;
 use crate::{BoxedValidate, PackageBase, disk_cache::Kind, install_lock};
 
 const SEED_LAYOUT: &str = "installed-v1";
@@ -140,7 +141,7 @@ impl SeedEntry<'_> {
     ) -> Result<NormalizedPath> {
         let parent = self.path.parent().expect("seed key has a layout directory");
         std::fs::create_dir_all(parent)?;
-        let _lock =
+        let lock =
             install_lock::acquire_for_install(&self.path, &package.name, &package.version).await?;
         if let Some(hit) = self.lookup() {
             return Ok(hit);
@@ -160,9 +161,8 @@ impl SeedEntry<'_> {
             std::fs::remove_dir_all(&staging)?;
         }
         std::fs::create_dir_all(&staging)?;
-        package
-            .extract_and_validate(staging.as_path(), validate)
-            .await?;
+        let workspace = InstallWorkspace::new(staging.clone(), lock);
+        package.extract_and_validate(&workspace, validate).await?;
         let marker = staging.join(SEED_MARKER);
         match marker.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => {}

@@ -42,7 +42,7 @@ use super::purge::{run_purge, run_purge_gc};
 use super::reset::run_reset;
 use super::serial_probe::run_serial;
 use super::show::run_show;
-use super::symbols_cmd::run_symbols;
+use super::symbols_cmd::{run_bloat_report, run_symbols};
 use super::sync_cmd::run_sync_cmd;
 use super::usb_recovery::run_hidden_helper;
 
@@ -81,7 +81,9 @@ pub async fn async_main() {
         return;
     }
 
+    // Keep diagnostics separate from stdout, including JSON returned on failure.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
@@ -150,10 +152,12 @@ pub async fn async_main() {
         Some(Commands::Link { action, host }) => super::link::run(action, host).await,
         Some(Commands::Symbols {
             input,
+            environment,
             map,
             nm,
             cppfilt,
             build_info,
+            check,
             json,
             output_dir,
             top,
@@ -167,10 +171,12 @@ pub async fn async_main() {
         }) => {
             run_symbols(
                 input,
+                environment,
                 map,
                 nm,
                 cppfilt,
                 build_info,
+                check,
                 json,
                 output_dir,
                 top,
@@ -184,8 +190,12 @@ pub async fn async_main() {
             )
             .await
         }
-        Some(Commands::Bloat { cmd }) => match cmd {
-            BloatCmd::Graph {
+        Some(Commands::Bloat {
+            input,
+            environment,
+            cmd,
+        }) => match cmd {
+            Some(BloatCmd::Graph {
                 input,
                 symbol,
                 map,
@@ -198,7 +208,7 @@ pub async fn async_main() {
                 max_depth,
                 collapse_archive,
                 exclude_archive,
-            } => {
+            }) => {
                 run_bloat_graph(
                     input,
                     symbol,
@@ -215,7 +225,7 @@ pub async fn async_main() {
                 )
                 .await
             }
-            BloatCmd::Lookup {
+            Some(BloatCmd::Lookup {
                 input,
                 symbol,
                 symbol_mangled,
@@ -224,7 +234,7 @@ pub async fn async_main() {
                 nm,
                 cppfilt,
                 build_info,
-            } => {
+            }) => {
                 run_bloat_lookup(
                     input,
                     symbol,
@@ -237,6 +247,7 @@ pub async fn async_main() {
                 )
                 .await
             }
+            None => run_bloat_report(input, environment).await,
         },
         Some(Commands::Build {
             project_dir,

@@ -197,6 +197,14 @@ fn test_esp32_link_command_emits_linker_map_next_to_elf() {
         "expected -Wl,-Map=/build/firmware.map next to firmware.elf. Args: {:?}",
         args,
     );
+    // FastLED/fbuild#2657: `--cref` is what puts the Cross Reference Table in
+    // that map, and `referenced_by` is empty without it.
+    assert!(
+        args.iter().any(|a| a == crate::linker::CREF_FLAG),
+        "expected {} so the map carries a Cross Reference Table. Args: {:?}",
+        crate::linker::CREF_FLAG,
+        args,
+    );
 }
 
 #[test]
@@ -824,4 +832,30 @@ fn c6_link_merges_only_soft_float_libraries() {
         "the gated link must carry no F/D extension, got {gated_arch}"
     );
     let _ = std::fs::remove_dir_all(work.as_path());
+}
+
+/// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
+/// needs `-Wl,--noinhibit-exec` on this platform's argv too — it used to be
+/// pushed by the generic ARM linker alone.
+#[test]
+fn bloat_analysis_appends_noinhibit_exec_flag() {
+    let linker = test_linker("esp32c6");
+    let args = linker.link_command(
+        &[],
+        &[],
+        Path::new("out"),
+        &LinkExtraArgs {
+            bloat_analysis: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+        "{args:?}"
+    );
+    let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+    assert!(
+        !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+        "{args:?}"
+    );
 }

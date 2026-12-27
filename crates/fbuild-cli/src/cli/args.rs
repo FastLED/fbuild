@@ -145,6 +145,23 @@ pub struct Cli {
     pub fix_win_helper: bool,
 }
 
+/// Default report options for the per-symbol bloat report. `fbuild symbols`
+/// declares them as clap defaults and the `fbuild bloat <input>` shorthand
+/// passes them straight through, so the two entry points cannot drift
+/// (FastLED/fbuild#2654).
+pub const SYMBOLS_TOP_DEFAULT: usize = 25;
+pub const SYMBOLS_GRAPH_TOP_DEFAULT: usize = 10;
+pub const SYMBOLS_GRAPH_MIN_BYTES_DEFAULT: u64 = 256;
+pub const SYMBOLS_GRAPH_DEPTH_DEFAULT: &str = "adaptive";
+pub const SYMBOLS_GRAPH_FAN_OUT_DEFAULT: usize = 5;
+pub const SYMBOLS_GRAPH_COLLAPSE_DEFAULT: &str = "libc.a,libgcc.a";
+pub const SYMBOLS_GRAPH_EXCLUDE_DEFAULT: &str = "";
+
+/// The nested subcommands under `fbuild bloat`, in the order the shorthand
+/// error message lists them. Also drives the argv rewrite for
+/// `fbuild <dir> bloat <action> ...`.
+pub const BLOAT_SUBCOMMANDS: &[&str] = &["graph", "lookup"];
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Sign in with GitHub for seven days.
@@ -169,7 +186,7 @@ pub enum Commands {
     /// first then `.fbuild/build/**/firmware.elf`, `.pio/build/**/firmware.elf`
     /// and finally any `*.elf` directly inside the directory.
     ///
-    /// Runs `nm --print-size --size-sort -S` on the ELF, demangles via
+    /// Reads the symbols from the ELF, demangles via
     /// `c++filt`, parses the alongside linker map (auto-detected as
     /// `<elf-stem>.map` or `firmware.map`), and emits a table that
     /// attributes each live symbol to its source archive + object +
@@ -185,13 +202,16 @@ pub enum Commands {
     Symbols {
         /// ELF file OR project directory.
         input: String,
-        /// Path to the linker map (auto-detected if omitted).
-        #[arg(long)]
-        map: Option<String>,
-        /// Path to `nm` (highest precedence; pass the cross-tool, e.g.
-        /// `xtensa-esp32s3-elf-nm`). When omitted, fbuild reads
-        /// `nm_path` from `build_info.json` (auto-located near the ELF
-        /// or via `--build-info`), then falls back to PATH lookup.
+        /// Pick this environment from `build_info.json` and its `<env>` build
+        /// subdirectory. Without it a copied project can resolve an ELF by
+        /// `prog_path` order alone; the error names the alternatives (#2660).
+        #[arg(short = 'e', long)]
+        environment: Option<String>,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
+        /// List the symbols with this `nm` (e.g. `xtensa-esp32s3-elf-nm`)
+        /// instead of reading them from the ELF. Its sibling `c++filt` and
+        /// `objdump` are used too, before those named in `build_info.json`.
         #[arg(long)]
         nm: Option<String>,
         /// Path to `c++filt` (highest precedence). When omitted, fbuild
@@ -204,6 +224,10 @@ pub enum Commands {
         /// the ELF directory looking for one. See #428.
         #[arg(long = "build-info")]
         build_info: Option<String>,
+        /// Check the report against the ELF's section table and fail if a
+        /// number is wrong. For CI.
+        #[arg(long, hide = true)]
+        check: bool,
         /// Write structured report to PATH as JSON instead of the text
         /// table. Mutually compatible with `--output-dir`.
         #[arg(long)]
@@ -214,7 +238,7 @@ pub enum Commands {
         output_dir: Option<String>,
         /// Number of top symbols / archives to show in the text /
         /// markdown report.
-        #[arg(long, default_value = "25")]
+        #[arg(long, default_value_t = SYMBOLS_TOP_DEFAULT)]
         top: usize,
         /// Skip embedded Graphviz `.dot` blocks in `report.md` and
         /// don't write sidecar `graphs/*.dot` files. Use when a slim
@@ -224,38 +248,49 @@ pub enum Commands {
         no_graph: bool,
         /// How many top symbols get an embedded back-reference graph
         /// in `report.md` (default 10, capped by `--top`).
-        #[arg(long = "graph-top", default_value = "10")]
+        #[arg(long = "graph-top", default_value_t = SYMBOLS_GRAPH_TOP_DEFAULT)]
         graph_top: usize,
         /// Minimum size in bytes for a sidecar `.dot` file to be
         /// written under `<output-dir>/graphs/`. Default 256 keeps
         /// the per-symbol output to non-trivial contributors.
-        #[arg(long = "graph-min-bytes", default_value = "256")]
+        #[arg(long = "graph-min-bytes", default_value_t = SYMBOLS_GRAPH_MIN_BYTES_DEFAULT)]
         graph_min_bytes: u64,
         /// Traversal depth: `adaptive` stops the first time a branch
         /// leaves the root archive; `<N>` forces an exact hop count.
-        #[arg(long = "graph-depth", default_value = "adaptive")]
+        #[arg(long = "graph-depth", default_value = SYMBOLS_GRAPH_DEPTH_DEFAULT)]
         graph_depth: String,
         /// Per-node fan-out cap (default 5). Excess referencers
         /// collapse into a single `(… and N more)` super-node.
-        #[arg(long = "graph-fan-out", default_value = "5")]
+        #[arg(long = "graph-fan-out", default_value_t = SYMBOLS_GRAPH_FAN_OUT_DEFAULT)]
         graph_fan_out: usize,
         /// Comma-separated archive list to collapse into per-archive
         /// super-nodes. Default `libc.a,libgcc.a` hides the libc
         /// internal-wrapper layer so non-libc callers stand out.
-        #[arg(long = "graph-collapse-archive", default_value = "libc.a,libgcc.a")]
+        #[arg(long = "graph-collapse-archive", default_value = SYMBOLS_GRAPH_COLLAPSE_DEFAULT)]
         graph_collapse_archive: String,
         /// Comma-separated archive list to drop from the graph
         /// entirely. Default empty.
-        #[arg(long = "graph-exclude-archive", default_value = "")]
+        #[arg(long = "graph-exclude-archive", default_value = SYMBOLS_GRAPH_EXCLUDE_DEFAULT)]
         graph_exclude_archive: String,
     },
-    /// Bloat-related subcommands. Today this hosts `graph` (back-
-    /// reference Graphviz export, fbuild #463); when #434 lands the
-    /// report-rename, the existing `fbuild symbols` becomes
-    /// `fbuild bloat` and lives here as a sibling subcommand.
+    /// Bloat-related subcommands: `graph` (back-reference Graphviz
+    /// export, fbuild #463) and `lookup` (single-symbol query).
+    ///
+    /// With no subcommand, `bloat <input>` runs the per-symbol report —
+    /// the same analysis as `fbuild symbols <input>`, which keeps the
+    /// full flag surface (`--json`, `--output-dir`, the graph options).
+    /// `docs/symbols.md` calls `fbuild bloat .` the sanctioned command
+    /// for a bloat audit, so the shorthand must parse
+    /// (FastLED/fbuild#2654).
     Bloat {
+        /// ELF file OR project directory, resolved exactly like
+        /// `fbuild symbols`. Omit to pick a subcommand.
+        input: Option<String>,
+        /// Pick this environment, exactly like `fbuild symbols -e`.
+        #[arg(short = 'e', long)]
+        environment: Option<String>,
         #[command(subcommand)]
-        cmd: BloatCmd,
+        cmd: Option<BloatCmd>,
     },
     /// Build firmware
     Build {
@@ -1261,9 +1296,11 @@ pub enum DaemonAction {
     },
 }
 
-/// Subcommands under `fbuild bloat`. The parent enum lives so future
-/// `bloat`-themed actions (report, diff, budget gate) cohabit cleanly;
-/// today only `graph` ships — see fbuild #463.
+/// Subcommands under `fbuild bloat`. The parent enum lives so
+/// `bloat`-themed actions cohabit cleanly: `graph` (fbuild #463) and
+/// `lookup` ship today, and the report itself is the parent command's
+/// shorthand (`fbuild bloat <input>`). `diff` and a CI budget gate are
+/// still outstanding — FastLED/fbuild#2654.
 #[derive(Subcommand)]
 pub enum BloatCmd {
     /// Render a Graphviz `.dot` back-reference graph rooted at one
@@ -1271,6 +1308,10 @@ pub enum BloatCmd {
     /// `fbuild symbols` (#459) outward, applying cross-archive
     /// termination + per-node fan-out caps + collapse-archive rules
     /// so dense hubs like `printf` stay readable.
+    ///
+    /// An unknown symbol is an error (exit 1), and several matches are
+    /// an error (exit 2) naming the qualified selectors — never a
+    /// one-node graph (FastLED/fbuild#2658).
     Graph {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).
@@ -1279,9 +1320,8 @@ pub enum BloatCmd {
         /// either).
         #[arg(long, short = 's')]
         symbol: String,
-        /// Path to the linker map (auto-detected if omitted).
-        #[arg(long)]
-        map: Option<String>,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
         /// Cross-toolchain `nm` (auto-resolved when omitted).
         #[arg(long)]
         nm: Option<String>,
@@ -1321,27 +1361,33 @@ pub enum BloatCmd {
     /// re-rendering the whole top-N report.
     ///
     /// Resolution: exact demangled match wins; falls back to a
-    /// substring search; `--symbol-mangled` is always exact (mangled
-    /// names are unambiguous).
+    /// substring search; `--symbol-mangled` is always exact. Either
+    /// name can match multiple symbols; append `@0xADDRESS` or
+    /// `@0xADDRESS@SECTION` for overlapping output sections.
+    ///
+    /// Machine output (FastLED/fbuild#2658): stdout carries exactly one
+    /// JSON envelope `{status: hit|ambiguous|miss, query, matches: [...]}`
+    /// and nothing else; diagnostics go to stderr. Exit codes: 0 hit,
+    /// 1 miss, 2 ambiguous (several rows matched; re-run with a
+    /// qualified `name@0xADDRESS`).
+    #[command(group = clap::ArgGroup::new("lookup_key").required(true))]
     Lookup {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).
         input: String,
         /// Demangled symbol name. Exact match wins; falls back to
-        /// substring search when no exact match. Ambiguous substring
-        /// matches list all candidates.
+        /// substring search when no exact match. Several matches are
+        /// listed; select one with `name@0xADDRESS`.
         #[arg(long, short = 's', group = "lookup_key")]
         symbol: Option<String>,
-        /// Mangled symbol name. Exact match only — mangled names
-        /// are unambiguous by construction.
+        /// Mangled symbol name. Exact match only.
         #[arg(long = "symbol-mangled", group = "lookup_key")]
         symbol_mangled: Option<String>,
         /// Emit the result as JSON instead of the human text block.
         #[arg(long)]
         json: bool,
-        /// Path to the linker map (auto-detected if omitted).
-        #[arg(long)]
-        map: Option<String>,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
         /// Cross-toolchain `nm` (auto-resolved when omitted).
         #[arg(long)]
         nm: Option<String>,
@@ -1428,10 +1474,22 @@ pub const KNOWN_SUBCOMMANDS: &[&str] = &[
     "uploadfs",
 ];
 
+/// First-level subcommands whose first token is itself a subcommand, with
+/// the actions they dispatch on. `fbuild <dir> bloat lookup …` must become
+/// `fbuild bloat lookup <dir> …`: the input is `lookup`'s own positional,
+/// so inserting the dir right after `bloat` made it read as the action
+/// (FastLED/fbuild#2654).
+const NESTED_SUBCOMMANDS: &[(&str, &[&str])] = &[("bloat", BLOAT_SUBCOMMANDS)];
+
 /// Rewrite `fbuild <dir> <subcommand> ...` → `fbuild <subcommand> <dir> ...`
 /// so that both `fbuild build <dir>` and `fbuild <dir> build` work.
 pub fn rewrite_args() -> Vec<String> {
-    let args: Vec<String> = std::env::args().collect();
+    rewrite_argv(std::env::args().collect())
+}
+
+/// The rewrite itself, taking its argv so it can be tested. Returns the argv
+/// unchanged when no rewrite applies.
+pub fn rewrite_argv(args: Vec<String>) -> Vec<String> {
     if args.len() >= 3 {
         let first = &args[1];
         let second = &args[2];
@@ -1440,11 +1498,22 @@ pub fn rewrite_args() -> Vec<String> {
             && !KNOWN_SUBCOMMANDS.contains(&first.as_str())
             && KNOWN_SUBCOMMANDS.contains(&second.as_str())
         {
+            let nested_actions = NESTED_SUBCOMMANDS
+                .iter()
+                .find(|(parent, _)| parent == second)
+                .map(|(_, actions)| *actions);
             let mut rewritten = Vec::with_capacity(args.len());
             rewritten.push(args[0].clone());
             rewritten.push(second.clone()); // subcommand first
+            let mut consumed = 3;
+            if let Some(actions) = nested_actions {
+                if args.len() >= 4 && actions.contains(&args[3].as_str()) {
+                    rewritten.push(args[3].clone()); // nested action second
+                    consumed = 4;
+                }
+            }
             rewritten.push(first.clone()); // project_dir second
-            rewritten.extend(args[3..].iter().cloned());
+            rewritten.extend(args[consumed..].iter().cloned());
             return rewritten;
         }
     }

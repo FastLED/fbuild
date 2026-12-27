@@ -11,6 +11,7 @@ use fbuild_core::{FbuildError, Result};
 use sha2::{Digest, Sha256};
 
 use crate::http;
+use crate::unpack_task::UnpackMonitor;
 
 #[path = "downloader_attempt_error.rs"]
 mod attempt_error;
@@ -824,11 +825,9 @@ pub async fn download_all(urls: &[(&str, &Path)]) -> Result<Vec<PathBuf>> {
     Ok(results)
 }
 
-/// Compute a file's lowercase hex SHA-256 by streaming in fixed 64 KiB chunks
+/// Compute a reader's lowercase hex SHA-256 by streaming in fixed 64 KiB chunks
 /// so 100–413 MB archives are never buffered whole in RAM.
-pub(crate) fn sha256_file_streaming(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
+fn sha256_reader(mut file: impl std::io::Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -841,7 +840,7 @@ pub(crate) fn sha256_file_streaming(path: &Path) -> Result<String> {
     Ok(hex_encode(&hasher.finalize()))
 }
 
-/// Async counterpart of [`sha256_file_streaming`].
+/// Async counterpart of [`sha256_reader`].
 pub(crate) async fn sha256_file_streaming_async(path: &Path) -> Result<String> {
     use tokio::io::AsyncReadExt;
     let mut file = tokio::fs::File::open(path).await?;
@@ -859,7 +858,16 @@ pub(crate) async fn sha256_file_streaming_async(path: &Path) -> Result<String> {
 
 /// Verify a file's SHA256 checksum (streaming, constant memory).
 pub fn verify_checksum(path: &Path, expected: &str) -> Result<()> {
-    let actual = sha256_file_streaming(path)?;
+    verify_checksum_monitored(path, expected, &UnpackMonitor::default())
+}
+
+/// [`verify_checksum`] that counts its bytes and stops when told to.
+pub(crate) fn verify_checksum_monitored(
+    path: &Path,
+    expected: &str,
+    monitor: &UnpackMonitor,
+) -> Result<()> {
+    let actual = sha256_reader(monitor.open(path)?)?;
     if actual != expected.to_lowercase() {
         return Err(FbuildError::PackageError(format!(
             "checksum mismatch for {}: expected {}, got {}",

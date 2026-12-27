@@ -787,6 +787,9 @@ pub async fn deploy(
                                     );
                                 }
                             }
+                            Err(e) if e.is_port_still_held() => {
+                                return Err(e);
+                            }
                             Err(e) => {
                                 tracing::warn!(
                                     port,

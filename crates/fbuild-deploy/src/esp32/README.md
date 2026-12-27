@@ -16,6 +16,9 @@ Module layout:
 - `verify.rs` — post-flash verification: native `FLASH_MD5SUM` round-trip with
   esptool subprocess as the runtime fallback (PR #66 / `espflash-native`
   feature).
+- `native_fallback.rs` — the one native verify/write failure that must NOT
+  fall back to `esptool`: `FbuildError::PortStillHeld` (the abandoned
+  blocking thread still owns the port, so a fallback only adds `EBUSY`).
 - `region.rs` — single file-at-offset `write-flash`/`verify-flash` argv and
   runs for `fbuild uploadfs` (#1358); the caller owns the offset, nothing is
   inferred from a build directory.
