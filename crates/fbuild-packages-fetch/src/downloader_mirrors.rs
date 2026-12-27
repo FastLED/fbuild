@@ -210,6 +210,8 @@ pub(super) struct Candidates {
     pub order: Vec<usize>,
     /// SHA-256 that bytes served by a mirror must match, when known.
     pub mirror_sha256: Option<String>,
+    /// Only the generated candidate gets the cache's one-request budget.
+    pub host_cache: Option<usize>,
 }
 
 impl Candidates {
@@ -220,6 +222,7 @@ impl Candidates {
             urls,
             order,
             mirror_sha256: None,
+            host_cache: None,
         }
     }
 }
@@ -232,12 +235,10 @@ pub(crate) fn manifest_enabled(url: &str) -> bool {
 }
 
 pub(super) async fn resolve_candidates(url: &str) -> Candidates {
-    let mut candidates = resolve_sources(url).await;
-    host_cache::prepend(&mut candidates);
-    candidates
+    resolve_pinned_candidates(url, None).await
 }
 
-async fn resolve_sources(url: &str) -> Candidates {
+pub(super) async fn resolve_pinned_candidates(url: &str, expected: Option<&str>) -> Candidates {
     let manifest = if manifest_enabled(url) {
         manifest::current().await
     } else {
@@ -259,13 +260,18 @@ async fn resolve_sources(url: &str) -> Candidates {
         }
         None => EntryLookup::NotListed,
     };
-    match lookup {
+    let mut candidates = match lookup {
+        EntryLookup::Found(entry) if entry.yanked => {
+            return Candidates::new(vec![url.into()], false);
+        }
         EntryLookup::Found(entry) => {
             resolve_with_mirrors(url, Some(entry.as_ref()), &index_mirrors)
         }
         EntryLookup::NotListed => resolve_with_mirrors(url, None, &index_mirrors),
         EntryLookup::Unavailable => resolve_unverified_with(url, &index_mirrors),
-    }
+    };
+    host_cache::prepend(&mut candidates, expected);
+    candidates
 }
 
 /// Operator mirror candidates for `url` in attempt order when
@@ -427,6 +433,7 @@ fn from_manifest(url: &str, entry: &MirrorEntry, index_mirrors: &[String]) -> Ca
         urls,
         order,
         mirror_sha256: entry.sha256.clone(),
+        host_cache: None,
     }
 }
 
@@ -638,7 +645,12 @@ pub(super) async fn get_from_candidates_with_breaker(
         if index != 0 {
             tried_mirrors.push(url.clone());
         }
-        match get_with_retry_timed(client, url, host_cache::timing_for(url, timing, timing)).await {
+        let result = if candidates.host_cache == Some(index) {
+            host_cache::get_bytes(client, url, timing).await
+        } else {
+            get_with_retry_timed(client, url, timing).await
+        };
+        match result {
             Ok(bytes) => {
                 if index != 0 {
                     if !accept_mirror_bytes(candidates, url, &bytes) {
@@ -712,7 +724,7 @@ pub(super) async fn download_from_candidates_with_breaker(
             &filename,
             dest_dir,
             on_progress,
-            host_cache::timing_for(url, timing, timing),
+            host_cache::timing_for(candidates.host_cache == Some(index), timing, timing),
         )
         .await
         {
@@ -779,11 +791,13 @@ pub(crate) async fn download_verified_candidates_with_progress(
     let timing = RetryTiming::from_env();
     download_streaming_candidates_with(
         client,
-        &host_cache::prepend_urls(urls),
-        filename,
-        dest_dir,
-        Some(expected_size),
-        Some(expected_sha256),
+        urls,
+        StreamDownload {
+            filename,
+            dest_dir,
+            expected_size: Some(expected_size),
+            expected_sha256: Some(expected_sha256),
+        },
         on_progress,
         timing,
         circuit_breaker(),
@@ -805,11 +819,13 @@ pub(crate) async fn download_whole_streaming_candidates(
     let mut noop = |_p: &DownloadProgress| {};
     download_streaming_candidates_with(
         client,
-        &host_cache::prepend_urls(urls),
-        filename,
-        dest_dir,
-        None,
-        expected_sha256,
+        urls,
+        StreamDownload {
+            filename,
+            dest_dir,
+            expected_size: None,
+            expected_sha256,
+        },
         &mut noop,
         timing,
         circuit_breaker(),
@@ -833,10 +849,12 @@ pub(super) async fn download_verified_candidates_with(
     download_streaming_candidates_with(
         client,
         urls,
-        filename,
-        dest_dir,
-        Some(expected_size),
-        Some(expected_sha256),
+        StreamDownload {
+            filename,
+            dest_dir,
+            expected_size: Some(expected_size),
+            expected_sha256: Some(expected_sha256),
+        },
         &mut noop,
         timing,
         breaker,
@@ -844,14 +862,18 @@ pub(super) async fn download_verified_candidates_with(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Destination and integrity requirements shared by every candidate.
+pub(super) struct StreamDownload<'a> {
+    pub filename: &'a str,
+    pub dest_dir: &'a Path,
+    pub expected_size: Option<u64>,
+    pub expected_sha256: Option<&'a str>,
+}
+
 pub(super) async fn download_streaming_candidates_with(
     client: &reqwest::Client,
     urls: &[String],
-    filename: &str,
-    dest_dir: &Path,
-    expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
+    download: StreamDownload<'_>,
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
     timing: RetryTiming,
     breaker: &MirrorCircuitBreaker,
@@ -863,37 +885,38 @@ pub(super) async fn download_streaming_candidates_with(
     }
     // Tripped mirrors are retried last rather than dropped; when all are
     // tripped every candidate is still probed in order.
+    let (urls, has_cache) = host_cache::prepend_urls(urls, download.expected_sha256);
     let ranked = tripped_last(
-        urls.iter().map(|u| (u, breaker.is_tripped(u))).collect(),
-        |&(_, tripped)| tripped,
+        urls.iter()
+            .enumerate()
+            .map(|(i, u)| (u, has_cache && i == 0, breaker.is_tripped(u)))
+            .collect(),
+        |&(_, _, tripped)| tripped,
     );
-    let active = ranked.iter().filter(|&&(_, tripped)| !tripped).count();
-    let to_try: Vec<&String> = ranked.into_iter().map(|(url, _)| url).collect();
-
-    let target = NormalizedPath::new(dest_dir).join(filename);
-    let part = dest_dir.join(format!("{filename}.part"));
+    let active = ranked.iter().filter(|&&(_, _, tripped)| !tripped).count();
+    let target = NormalizedPath::new(download.dest_dir).join(download.filename);
+    let part = download
+        .dest_dir
+        .join(format!("{}.part", download.filename));
     let mut errors: Vec<String> = Vec::new();
-    let total = to_try.len();
+    let total = ranked.len();
 
-    for (idx, url) in to_try.into_iter().enumerate() {
+    for (idx, (url, is_cache, _)) in ranked.into_iter().enumerate() {
         let mut candidate_timing = if uses_fast_failover(idx, total, active) {
             timing.fast_failover()
         } else {
             timing
         };
-        if let Some(size) = expected_size {
+        if let Some(size) = download.expected_size {
             candidate_timing = candidate_timing.with_max_bytes(size);
         }
-        candidate_timing = host_cache::timing_for(url, candidate_timing, timing);
+        candidate_timing = host_cache::timing_for(is_cache, candidate_timing, timing);
         match try_streaming_candidate(
             client,
             url,
-            filename,
-            dest_dir,
+            &download,
             target.as_path(),
             &part,
-            expected_size,
-            expected_sha256,
             on_progress,
             candidate_timing,
         )
@@ -927,23 +950,32 @@ pub(super) fn uses_fast_failover(idx: usize, total: usize, active: usize) -> boo
     idx + 1 < total && idx + 1 != active
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn try_streaming_candidate(
     client: &reqwest::Client,
     url: &str,
-    filename: &str,
-    dest_dir: &Path,
+    download: &StreamDownload<'_>,
     target: &Path,
     part: &Path,
-    expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
     timing: RetryTiming,
 ) -> Result<()> {
     let _ = tokio::fs::remove_file(part).await;
     let _ = tokio::fs::remove_file(target).await;
-    download_file_with_progress_named(client, url, filename, dest_dir, on_progress, timing).await?;
-    verify_optional_size_and_digest(target, url, expected_size, expected_sha256)
+    download_file_with_progress_named(
+        client,
+        url,
+        download.filename,
+        download.dest_dir,
+        on_progress,
+        timing,
+    )
+    .await?;
+    verify_optional_size_and_digest(
+        target,
+        url,
+        download.expected_size,
+        download.expected_sha256,
+    )
 }
 
 fn verify_optional_size_and_digest(

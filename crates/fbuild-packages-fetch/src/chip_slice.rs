@@ -155,9 +155,10 @@ impl PackageBase {
         tracing::info!("downloading {} v{}", self.name, self.version);
         let name = self.name.clone();
         let version = self.version.clone();
-        downloader::download_file_with_progress(
+        downloader::download_file_with_progress_using(
             &self.url,
             dir,
+            self.checksum.as_deref(),
             &mut |progress: &downloader::DownloadProgress| {
                 install_status::publish_install_status(install_status::status(
                     &name,

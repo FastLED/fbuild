@@ -48,38 +48,101 @@ fn cache_url(base: &str, url: &str) -> Option<String> {
     (path.len() > 1).then(|| format!("{base}/{host}{path}"))
 }
 
-/// Put the cache's copy of the first choice before it.
-pub(super) fn prepend(candidates: &mut mirrors::Candidates) {
-    if let Some(base) = base() {
-        prepend_with(&base, candidates);
-    }
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn prepend_with(base: &str, candidates: &mut mirrors::Candidates) {
+/// Only add the cache when its reply can be verified before accepting it.
+pub(super) fn prepend(candidates: &mut mirrors::Candidates, expected: Option<&str>) {
+    let Some(digest) = expected.or(candidates.mirror_sha256.as_deref()) else {
+        return;
+    };
+    if !valid_digest(digest)
+        || candidates
+            .mirror_sha256
+            .as_deref()
+            .is_some_and(|pin| !pin.eq_ignore_ascii_case(digest))
+    {
+        return;
+    }
+    let Some(base) = base() else { return };
     let first = candidates.order.first().map(|&i| &candidates.urls[i]);
-    if let Some(cached) = first.and_then(|url| cache_url(base, url)) {
-        candidates.order.insert(0, candidates.urls.len());
-        candidates.urls.push(cached);
+    if let Some(cached) = first.and_then(|url| cache_url(&base, url)) {
+        let index = candidates
+            .urls
+            .iter()
+            .position(|url| *url == cached)
+            .unwrap_or_else(|| {
+                candidates.urls.push(cached.clone());
+                candidates.urls.len() - 1
+            });
+        if index == 0 {
+            return;
+        }
+        candidates.mirror_sha256 = Some(digest.to_ascii_lowercase());
+        candidates.order.retain(|&i| candidates.urls[i] != cached);
+        candidates.order.insert(0, index);
+        candidates.host_cache = Some(index);
     }
 }
 
-/// [`prepend`] for a list of URLs that is already in the order to try them.
-pub(super) fn prepend_urls(urls: &[String]) -> Vec<String> {
-    let cached = base().and_then(|base| cache_url(&base, urls.first()?));
-    cached.into_iter().chain(urls.iter().cloned()).collect()
+/// Pre-resolved downloads verify each candidate against the same digest.
+pub(super) fn prepend_urls(urls: &[String], expected: Option<&str>) -> (Vec<String>, bool) {
+    let cached = expected
+        .filter(|digest| valid_digest(digest))
+        .and_then(|_| base())
+        .and_then(|base| cache_url(&base, urls.first()?));
+    let Some(cached) = cached else {
+        return (urls.to_vec(), false);
+    };
+    let mut ordered = vec![cached];
+    for url in urls {
+        if url != &ordered[0] {
+            ordered.push(url.clone());
+        }
+    }
+    (ordered, true)
 }
 
-/// The budget for `url`. The cache gets one attempt, because the real source
+/// The regular buffered client has only a whole-request deadline. Give the
+/// cache one attempt with a separate idle budget for headers and each chunk.
+pub(super) async fn get_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    timing: RetryTiming,
+) -> Result<Vec<u8>> {
+    let stalled = || FbuildError::PackageError("host cache stopped sending data".into());
+    let mut response = tokio::time::timeout(
+        timing.chunk_read_timeout,
+        open_attempt_from(client, url, 0, timing.transfer_limit),
+    )
+    .await
+    .map_err(|_| stalled())?
+    .map_err(|error| error.into_fbuild_error(url))?
+    .response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(timing.chunk_read_timeout, response.chunk())
+        .await
+        .map_err(|_| stalled())?
+        .map_err(|e| DownloadAttemptError::Body(e).into_fbuild_error(url))?
+    {
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The cache gets one attempt, because the real source
 /// stands behind it. It keeps the long transfer limit: on the first request
 /// the cache itself is still downloading, at the speed of the source.
-pub(super) fn timing_for(url: &str, usual: RetryTiming, long: RetryTiming) -> RetryTiming {
-    match base() {
-        Some(base) if url.starts_with(&format!("{base}/")) => RetryTiming {
-            max_attempts: 1,
-            transfer_limit: long.transfer_limit,
-            ..usual
-        },
-        _ => usual,
+pub(super) fn timing_for(is_cache: bool, usual: RetryTiming, long: RetryTiming) -> RetryTiming {
+    if !is_cache {
+        return usual;
+    }
+    RetryTiming {
+        host_cache: true,
+        max_attempts: 1,
+        transfer_limit: long.transfer_limit,
+        ..usual
     }
 }
 

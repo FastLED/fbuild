@@ -324,26 +324,27 @@ pub async fn download_file_with_progress(
     dest_dir: &Path,
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
 ) -> Result<PathBuf> {
-    download_file_with_progress_using(http::client(), url, dest_dir, on_progress).await?;
-    let filename = url.rsplit('/').next().unwrap_or("download");
-    Ok(dest_dir.join(filename))
+    download_file_with_progress_using(url, dest_dir, None, on_progress).await
 }
 
-async fn download_file_with_progress_using(
-    client: &reqwest::Client,
+/// Use the caller's whole-archive pin before accepting a host cache hit.
+pub(crate) async fn download_file_with_progress_using(
     url: &str,
     dest_dir: &Path,
+    expected_sha256: Option<&str>,
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
-) -> Result<()> {
-    let candidates = resolve_candidates(url).await;
+) -> Result<PathBuf> {
+    let candidates = mirrors::resolve_pinned_candidates(url, expected_sha256).await;
     download_from_candidates(
-        client,
+        http::client(),
         &candidates,
         dest_dir,
         on_progress,
         RetryTiming::from_env(),
     )
-    .await
+    .await?;
+    let filename = url.rsplit('/').next().unwrap_or("download");
+    Ok(dest_dir.join(filename))
 }
 
 /// Absolute ceiling on attempts, whatever progress is being made.
@@ -365,8 +366,16 @@ const MAX_TOTAL_ATTEMPTS: u32 = 40;
 /// A restart spends the stall budget, but the message has to say so: "five
 /// consecutive attempts made no progress" is exactly wrong for a server that
 /// re-sent the whole body five times.
-fn retry_exhausted(stalled: u32, restarts: u32, attempt: u32, max_attempts: u32) -> Option<String> {
-    if stalled >= max_attempts {
+fn retry_exhausted(
+    stalled: u32,
+    restarts: u32,
+    attempt: u32,
+    timing: RetryTiming,
+) -> Option<String> {
+    if timing.host_cache {
+        return Some("host cache gets one attempt".to_string());
+    }
+    if stalled >= timing.max_attempts {
         return Some(if restarts > 0 {
             format!(
                 "{stalled} consecutive attempts made no progress; {restarts} of them \
@@ -496,7 +505,7 @@ async fn download_file_with_progress_named(
             stalled += 1;
         }
 
-        let exhausted = retry_exhausted(stalled, restarts, attempt, timing.max_attempts);
+        let exhausted = retry_exhausted(stalled, restarts, attempt, timing);
 
         if error.is_retryable() && exhausted.is_none() {
             wait_before_retry(url, stalled.max(1), &error, timing).await;
@@ -577,7 +586,14 @@ async fn fetch_into_part(
 ) -> std::result::Result<AttemptOutcome, DownloadAttemptError> {
     use tokio::io::AsyncWriteExt;
 
-    let opened = open_attempt_from(client, url, offset, timing.transfer_limit).await?;
+    let open = open_attempt_from(client, url, offset, timing.transfer_limit);
+    let opened = if timing.host_cache {
+        tokio::time::timeout(timing.chunk_read_timeout, open)
+            .await
+            .map_err(|_| DownloadAttemptError::NoResponse)??
+    } else {
+        open.await?
+    };
     let OpenedRange {
         mut response,
         starts_at,
