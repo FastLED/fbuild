@@ -105,53 +105,9 @@ pub struct Esp32Deployer {
 pub(super) const DEFAULT_FLASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[cfg(feature = "espflash-native")]
-pub(super) fn native_verify_or_fallback_outcome(
-    port: &str,
-    outcome: Result<VerifyOutcome>,
-) -> Result<Option<VerifyOutcome>> {
-    match outcome {
-        Ok(outcome) => Ok(Some(outcome)),
-        Err(e) if e.is_port_still_held() => Err(e),
-        Err(e) => {
-            tracing::warn!(
-                port,
-                "native verify-flash failed ({}); falling back to esptool",
-                e
-            );
-            Ok(None)
-        }
-    }
-}
-
-#[cfg(feature = "espflash-native")]
-pub(super) fn native_write_or_fallback_outcome(
-    port: &str,
-    label: &str,
-    outcome: Result<DeploymentResult>,
-) -> Result<Option<DeploymentResult>> {
-    match outcome {
-        Ok(result) if result.success => Ok(Some(result)),
-        Ok(result) => {
-            tracing::warn!(
-                port,
-                "native {} failed ({}); falling back to esptool",
-                label,
-                result.message
-            );
-            Ok(None)
-        }
-        Err(e) if e.is_port_still_held() => Err(e),
-        Err(e) => {
-            tracing::warn!(
-                port,
-                "native {} failed ({}); falling back to esptool",
-                label,
-                e
-            );
-            Ok(None)
-        }
-    }
-}
+pub(super) use super::native_fallback::{
+    native_verify_or_fallback_outcome, native_write_or_fallback_outcome,
+};
 
 fn bytes_to_flash_size(bytes: Option<u64>, default: &str) -> String {
     match bytes {
