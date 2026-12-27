@@ -13,8 +13,10 @@ See the module docstring in [`mod.rs`](mod.rs) for the rationale (issue
 | File           | Responsibility                                          |
 | -------------- | ------------------------------------------------------- |
 | `mod.rs`       | Module docstring; re-exports the public API             |
+| `blocking.rs`  | Bounded `spawn_blocking` fallback + `PortStillHeld` guard |
 | `types.rs`     | `NativeVerifyRegion`, `NativeWriteRegion`               |
 | `verify.rs`    | `try_verify_deployment_native`, `collect_standard_regions` |
+| `worker.rs`    | Killable self-spawned subprocess worker (`--__fbuild-espflash-worker`) |
 | `write.rs`     | `try_write_deployment_native`, write-region collectors  |
 | `transport.rs` | Chip / reset-string parsing, MD5, port discovery, stdout renderer |
 | `progress.rs`  | `LoggingProgressBridge` — espflash → `tracing` adapter  |

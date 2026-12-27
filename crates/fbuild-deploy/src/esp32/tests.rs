@@ -407,6 +407,53 @@ fn native_write_is_disabled_for_known_stalling_chips() {
     assert!(c3.use_native_write);
 }
 
+#[test]
+#[cfg(feature = "espflash-native")]
+fn native_verify_does_not_fall_back_when_port_is_still_held() {
+    use super::deployer::native_verify_or_fallback_outcome;
+
+    let still_held = fbuild_core::FbuildError::PortStillHeld {
+        operation: "native verify".to_string(),
+        port: "/dev/ttyACM0".to_string(),
+        budget_secs: 30,
+        grace_secs: 60,
+    };
+    let err = native_verify_or_fallback_outcome("/dev/ttyACM0", Err(still_held))
+        .expect_err("PortStillHeld must propagate instead of falling back to esptool");
+    assert!(err.is_port_still_held());
+    assert!(err.to_string().contains("/dev/ttyACM0 is still held"));
+
+    let ordinary = fbuild_core::FbuildError::DeployFailed("sync failed".to_string());
+    assert!(
+        native_verify_or_fallback_outcome("/dev/ttyACM0", Err(ordinary))
+            .expect("ordinary native verify error should fall back")
+            .is_none()
+    );
+}
+
+#[test]
+#[cfg(feature = "espflash-native")]
+fn native_write_does_not_fall_back_when_port_is_still_held() {
+    use super::deployer::native_write_or_fallback_outcome;
+
+    let still_held = fbuild_core::FbuildError::PortStillHeld {
+        operation: "native write".to_string(),
+        port: "/dev/ttyACM0".to_string(),
+        budget_secs: 180,
+        grace_secs: 60,
+    };
+    let err = native_write_or_fallback_outcome("/dev/ttyACM0", "write-flash", Err(still_held))
+        .expect_err("PortStillHeld must propagate instead of falling back to esptool");
+    assert!(err.is_port_still_held());
+
+    let ordinary = fbuild_core::FbuildError::DeployFailed("stub write error".to_string());
+    assert!(
+        native_write_or_fallback_outcome("/dev/ttyACM0", "write-flash", Err(ordinary))
+            .expect("ordinary native write error should fall back")
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn test_deploy_requires_port() {
     let params = test_esptool_params();

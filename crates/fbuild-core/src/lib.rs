@@ -61,6 +61,24 @@ pub enum FbuildError {
     #[error("deploy failed: {0}")]
     DeployFailed(String),
 
+    /// A timed-out in-process deploy operation did not release its serial port
+    /// within the release grace, so the port is still held open by an abandoned
+    /// blocking thread (FastLED/fbuild#2709).
+    ///
+    /// Callers must surface this error directly instead of falling back to
+    /// another tool (such as `esptool`) that would immediately fail with a
+    /// misleading `EBUSY` / "Device or resource busy" error.
+    #[error(
+        "{operation} timed out after {budget_secs}s on {port}, and {port} is still held \
+         by the abandoned operation {grace_secs}s later"
+    )]
+    PortStillHeld {
+        operation: String,
+        port: String,
+        budget_secs: u64,
+        grace_secs: u64,
+    },
+
     /// Pre-deploy artifact size check failed — the firmware binary
     /// would not fit in the board's flash region. FastLED/fbuild#690.
     ///
@@ -153,6 +171,16 @@ impl FbuildError {
     /// (FastLED/fbuild#1628 ask 2, #1630).
     pub fn is_signal_kill(&self) -> bool {
         matches!(self, Self::ProcessTerminated { .. })
+    }
+
+    /// True when an abandoned in-process blocking operation still owns the
+    /// target serial port after its release grace expired (FastLED/fbuild#2709).
+    ///
+    /// Callers must not fall back to another deploy tool while the port is
+    /// still held open — that fallback would only fail with a misleading
+    /// `EBUSY` ("Device or resource busy") and hide the root cause.
+    pub fn is_port_still_held(&self) -> bool {
+        matches!(self, Self::PortStillHeld { .. })
     }
 }
 

@@ -13,6 +13,16 @@ pub struct NativeVerifyRegion {
     pub path: std::path::PathBuf,
 }
 
+impl NativeVerifyRegion {
+    pub(super) fn from_wire(region: FlashRegion, offset: u32, path: String) -> Self {
+        Self {
+            region,
+            offset,
+            path: std::path::PathBuf::from(path),
+        }
+    }
+}
+
 /// A single region (flash offset + local firmware file) to write.
 ///
 /// Same shape as [`NativeVerifyRegion`] but kept as a distinct type so
@@ -23,4 +33,14 @@ pub struct NativeWriteRegion {
     pub region: FlashRegion,
     pub offset: u32,
     pub path: std::path::PathBuf,
+}
+
+impl NativeWriteRegion {
+    pub(super) fn from_wire(region: FlashRegion, offset: u32, path: String) -> Self {
+        Self {
+            region,
+            offset,
+            path: std::path::PathBuf::from(path),
+        }
+    }
 }
