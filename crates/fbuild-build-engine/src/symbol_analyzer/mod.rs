@@ -31,6 +31,8 @@ mod reference_analysis;
 mod fixture_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_discovery;
 
 // Re-export the markdown-side public surface so existing call sites
 // (`fbuild_build::symbol_analyzer::format_markdown_report`, etc.)
