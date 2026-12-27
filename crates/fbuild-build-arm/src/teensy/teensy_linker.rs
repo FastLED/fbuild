@@ -106,7 +106,7 @@ impl TeensyLinker {
 
         // Always emit a linker map next to firmware.elf for debugging (#305).
         let map_path = elf_path.with_extension("map");
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects first
         for obj in objects {
@@ -616,6 +616,12 @@ mod tests {
         assert!(
             args.iter().any(|a| a == "-Wl,-Map=/build/firmware.map"),
             "expected -Wl,-Map=/build/firmware.map next to firmware.elf. Args: {:?}",
+            args
+        );
+        assert!(
+            args.iter().any(|a| a == crate::linker::CREF_FLAG),
+            "expected {} so the map carries a Cross Reference Table (#2657). Args: {:?}",
+            crate::linker::CREF_FLAG,
             args
         );
     }

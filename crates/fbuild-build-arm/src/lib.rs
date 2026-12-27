@@ -42,6 +42,17 @@ fn assert_archive_group(linker: &impl linker::Linker) {
         "{args:?}"
     );
     assert_eq!(args.iter().filter(|arg| *arg == end).count(), 1, "{args:?}");
+    // FastLED/fbuild#2657: the map alone is not enough — without `--cref`
+    // the map has no Cross Reference Table, so `referenced_by` is empty.
+    assert!(
+        args.iter().any(|arg| arg.starts_with("-Wl,-Map=")),
+        "every linker must emit -Wl,-Map= ({args:?})"
+    );
+    let cref = linker::CREF_FLAG;
+    assert!(
+        args.iter().any(|arg| arg == cref),
+        "every linker must emit {cref} ({args:?})"
+    );
     let start_index = args.iter().position(|arg| arg == start).unwrap();
     let end_index = args.iter().position(|arg| arg == end).unwrap();
     assert!(

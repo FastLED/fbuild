@@ -210,9 +210,13 @@ linked?" without grepping the map file by hand.
 
 `report.md` exposes the same data as a `Referenced by` column on the
 top-N tables, rendered as `archive(object)` strings truncated to the
-top three with a `(… and N more)` overflow. The cell is `-` when the
-linker map has no `Cross Reference Table` block — possible with older
-`ld` versions or when the build was linked with `-Wl,--no-cref`.
+top three with a `(… and N more)` overflow. Every platform's link line
+carries `-Wl,--cref` next to `-Wl,-Map=` (FastLED/fbuild#2657), so the
+table is always present in an fbuild-built map. When a map has no
+`Cross Reference Table` block — an ELF produced out of band, by an
+older `ld`, or linked with `-Wl,--no-cref` — every cell is `-` and the
+report prints `no cross-reference table in map: referenced_by
+unavailable` once.
 
 cref granularity is **archive-member (`.o`), not symbol** — that's a
 property of `ld --cref` itself. fbuild does not synthesize per-symbol

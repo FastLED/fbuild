@@ -384,6 +384,20 @@ fn summary(what: &str, total: Option<u64>, unattributed: u64, count: usize) -> S
     }
 }
 
+/// Emitted once per report when the linker map carries no `Cross Reference
+/// Table` block, so `referenced_by` and the object-level back-reference graph
+/// have no data (FastLED/fbuild#2657). Links built by fbuild pass `--cref`;
+/// an out-of-band builder or an older `ld` may not.
+pub const NO_CREF_TABLE_NOTICE: &str = "no cross-reference table in map: referenced_by unavailable";
+
+/// True when a linker map was supplied but it has no `Cross Reference Table`
+/// block, i.e. the link did not run with `--cref` (FastLED/fbuild#2657).
+pub fn lacks_cross_reference_table(map: &FineGrainedSymbolMap) -> bool {
+    map.map_path.is_some()
+        && map.reference_analysis.object_references.status
+            != fbuild_core::symbol_analysis::AnalysisStatus::Analyzed
+}
+
 /// Format a fine-grained per-symbol map as a human-readable text report
 /// suitable for streaming to a terminal or stashing in a log artifact.
 /// Shows the top `top_n` symbols in the flash image and the top `top_n` in RAM
@@ -397,6 +411,9 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     ));
     if let Some(ref m) = map.map_path {
         lines.push(format!("Map file: {m}"));
+    }
+    if lacks_cross_reference_table(map) {
+        lines.push(NO_CREF_TABLE_NOTICE.to_string());
     }
     lines.push(flash_summary(map));
     lines.push(ram_summary(map));

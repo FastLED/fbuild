@@ -818,6 +818,53 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
     );
 }
 
+/// FastLED/fbuild#2657: a linker map with no `Cross Reference Table` block
+/// must say so once in the report instead of silently rendering `-` for every
+/// `Referenced by` cell.
+#[test]
+fn reports_state_once_when_the_map_has_no_cross_reference_table() {
+    use fbuild_core::symbol_analysis::{AnalysisPass, AnalysisStatus, ReferenceAnalysis};
+    let empty = || FineGrainedSymbolMap {
+        reference_analysis: ReferenceAnalysis::default(),
+        demangler: None,
+        elf_path: "fw.elf".into(),
+        map_path: Some("fw.map".into()),
+        total_flash: 0,
+        total_ram: 0,
+        image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
+        attribution: Default::default(),
+        symbols: Vec::new(),
+        sections: Vec::new(),
+    };
+
+    let map = empty();
+    assert!(lacks_cross_reference_table(&map));
+    let text = format_text_report(&map, 5);
+    assert_eq!(text.matches(NO_CREF_TABLE_NOTICE).count(), 1, "{text}");
+    let md = format_markdown_report(&map, 5);
+    assert_eq!(md.matches(NO_CREF_TABLE_NOTICE).count(), 1, "{md}");
+
+    // A map that did carry the table stays quiet.
+    let mut analyzed = empty();
+    analyzed.reference_analysis.object_references = AnalysisPass {
+        status: AnalysisStatus::Analyzed,
+        ..Default::default()
+    };
+    assert!(!lacks_cross_reference_table(&analyzed));
+    assert!(!format_text_report(&analyzed, 5).contains(NO_CREF_TABLE_NOTICE));
+    assert!(!format_markdown_report(&analyzed, 5).contains(NO_CREF_TABLE_NOTICE));
+
+    // No map at all is already reported by the attribution pass; this notice
+    // is specifically about a map that lacks the table.
+    let mut no_map = empty();
+    no_map.map_path = None;
+    assert!(!lacks_cross_reference_table(&no_map));
+    assert!(!format_text_report(&no_map, 5).contains(NO_CREF_TABLE_NOTICE));
+}
+
 // ---- FastLED/fbuild#1456: image_flash from section headers ----
 
 fn write_sectioned_elf(path: &Path) {

@@ -254,7 +254,7 @@ impl Linker for Esp8266Linker {
 
         // Always emit a linker map next to firmware.elf for debugging (#305).
         let map_path = output_dir.join("firmware.map");
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects first
         for obj in objects {
@@ -548,6 +548,36 @@ mod tests {
         assert!(
             !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
             "{args:?}"
+        );
+    }
+
+    /// FastLED/fbuild#2657: the ESP8266 link line must ask for the Cross
+    /// Reference Table next to the map, or `fbuild bloat` reports no
+    /// `referenced_by` for every symbol.
+    #[test]
+    fn link_command_requests_the_cross_reference_table() {
+        let linker = Esp8266Linker::new(
+            PathBuf::from("/bin/xtensa-lx106-elf-gcc"),
+            PathBuf::from("/bin/xtensa-lx106-elf-ar"),
+            PathBuf::from("/bin/xtensa-lx106-elf-objcopy"),
+            PathBuf::from("/bin/xtensa-lx106-elf-size"),
+            PathBuf::from("/sdk/lib"),
+            PathBuf::from("/sdk/lib/NONOSDK305"),
+            PathBuf::from("/sdk/ld"),
+            LinkerScripts::single(PathBuf::from("/sdk/ld"), "eagle.flash.4m1m.ld"),
+            get_esp8266_config().unwrap(),
+            BuildProfile::Release,
+            Some("dio".to_string()),
+            "40m",
+            Some(4_194_304),
+            Some(81_920),
+            false,
+        );
+        let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::CREF_FLAG),
+            "expected {}. Args: {args:?}",
+            crate::linker::CREF_FLAG
         );
     }
 }

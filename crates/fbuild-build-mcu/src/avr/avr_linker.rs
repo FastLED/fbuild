@@ -112,7 +112,7 @@ impl AvrLinker {
 
         // Always emit a linker map next to firmware.elf for debugging (#305).
         let map_path = output_dir.join("firmware.map");
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects first
         for obj in objects {
@@ -462,6 +462,12 @@ mod tests {
             "expected map flag to reference {}, got {}",
             expected_map.display(),
             map_flag
+        );
+        assert!(
+            args.iter().any(|a| a == crate::linker::CREF_FLAG),
+            "link args must contain {} so referenced_by is populated (#2657): {:?}",
+            crate::linker::CREF_FLAG,
+            args
         );
     }
     /// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
