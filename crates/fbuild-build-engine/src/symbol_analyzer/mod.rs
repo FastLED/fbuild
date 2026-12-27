@@ -76,6 +76,36 @@ pub fn read_unsized_symbols(elf_path: &Path) -> Result<std::collections::BTreeSe
     Ok(zero_sized.difference(&sized).cloned().collect())
 }
 
+/// Every name the ELF's symbol table defines, sized or not.
+///
+/// A platform's mandatory-symbol check has to see exactly what the linker
+/// emitted, so it reads the table directly instead of the report, which drops
+/// linker markers, unsized labels and unallocated rows on purpose
+/// (FastLED/fbuild#2671).
+pub fn read_defined_symbol_names(elf_path: &Path) -> Result<std::collections::BTreeSet<String>> {
+    use object::{Object, ObjectSymbol};
+
+    let bytes = std::fs::read(elf_path).map_err(|e| {
+        FbuildError::BuildFailed(format!(
+            "could not read ELF at {} for symbol-name probe: {e}",
+            elf_path.display()
+        ))
+    })?;
+    let file = object::File::parse(&bytes[..]).map_err(|e| {
+        FbuildError::BuildFailed(format!("ELF parse failed for {}: {e}", elf_path.display()))
+    })?;
+    let mut names = std::collections::BTreeSet::new();
+    for symbol in file.symbols() {
+        if !symbol.is_definition() {
+            continue;
+        }
+        if let Ok(name) = symbol.name() {
+            names.insert(name.to_string());
+        }
+    }
+    Ok(names)
+}
+
 /// Auto-detect the cross-toolchain prefix from the directory containing
 /// an `nm` binary. e.g. `xtensa-esp32s3-elf-nm` → prefix
 /// `xtensa-esp32s3-elf-`, so `xtensa-esp32s3-elf-c++filt` can be derived.

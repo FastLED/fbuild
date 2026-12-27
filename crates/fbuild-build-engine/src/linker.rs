@@ -87,7 +87,7 @@ pub struct LinkResult {
     pub hex_path: Option<PathBuf>,
     pub bin_path: Option<PathBuf>,
     pub size_info: Option<SizeInfo>,
-    pub symbol_map: Option<fbuild_core::SymbolMap>,
+    pub symbol_map: Option<fbuild_core::symbol_analysis::FineGrainedSymbolMap>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -441,11 +441,25 @@ async fn finish_from_elf<L: Linker + ?Sized>(
     }
     let symbol_map = if symbol_analysis {
         let started = Instant::now();
-        let map = LinkerBase::analyze_symbols(linker.size_tool_path(), &elf_path)
-            .await
-            .ok();
+        // The `--symbol-analysis` report is the SAME analysis `fbuild symbols`
+        // prints (FastLED/fbuild#2671): it reads the ELF's own symbol table, so
+        // nothing here runs `nm` a second time or swallows a tool failure.
+        let nm_path = LinkerBase::nm_path_from_size_path(linker.size_tool_path());
+        let cppfilt = crate::symbol_analyzer::derive_cppfilt_path(&nm_path);
+        let map_path = crate::symbol_analyzer::default_map_path(&elf_path);
+        let map = crate::symbol_analyzer::analyze_elf(crate::symbol_analyzer::AnalyzeConfig {
+            elf_path: &elf_path,
+            map_path: map_path.as_deref(),
+            nm_path: None,
+            cppfilt_path: cppfilt.exists().then_some(cppfilt.as_path()),
+            objdump_path: None,
+        })
+        .await;
         perf.record("link-symbols", started.elapsed());
-        map
+        // A requested analysis that cannot run is a reported failure: the old
+        // path ended in `.ok()`, so a broken `nm` printed nothing and the build
+        // still claimed `--symbol-analysis` had run.
+        Some(map?)
     } else {
         None
     };
@@ -714,43 +728,6 @@ impl LinkerBase {
         } else {
             parent.join(format!("{nm_stem}.{}", ext.to_string_lossy()))
         }
-    }
-
-    /// Run `nm --print-size --size-sort --reverse-sort` on an ELF and parse the output.
-    pub async fn analyze_symbols(
-        size_path: &Path,
-        elf_path: &Path,
-    ) -> Result<fbuild_core::SymbolMap> {
-        use fbuild_core::subprocess::run_command;
-
-        let nm_path = Self::nm_path_from_size_path(size_path);
-        let args = [
-            nm_path.to_string_lossy().to_string(),
-            "--print-size".to_string(),
-            "--size-sort".to_string(),
-            "--reverse-sort".to_string(),
-            elf_path.to_string_lossy().to_string(),
-        ];
-        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        // FastLED/fbuild#809: bound the symbol-map analysis nm invocation.
-        let result = run_command(
-            &args_ref,
-            None,
-            None,
-            Some(std::time::Duration::from_secs(30)),
-        )
-        .await?;
-
-        if !result.success() {
-            return Err(fbuild_core::FbuildError::BuildFailed(format!(
-                "nm failed: {}",
-                result.stderr
-            )));
-        }
-
-        fbuild_core::SymbolMap::parse_nm_output(&result.stdout).ok_or_else(|| {
-            fbuild_core::FbuildError::BuildFailed("nm produced no parseable symbols".into())
-        })
     }
 
     /// Convert ELF to firmware using objcopy (shared by AVR and Teensy).

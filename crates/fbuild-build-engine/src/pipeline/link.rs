@@ -7,6 +7,16 @@ use fbuild_core::BuildLog;
 use crate::BuildResult;
 use crate::linker::LinkResult;
 
+/// How many rows the streamed `--symbol-analysis` report shows per region.
+const SYMBOL_REPORT_TOP: usize = 20;
+
+/// Append a formatted report to the build log, line by line.
+fn stream_report(build_log: &mut BuildLog, report: &str) {
+    for line in report.lines() {
+        build_log.push(line.to_string());
+    }
+}
+
 /// Log size report and artifacts from a link result.
 ///
 /// When `symbol_analysis_path` is `Some`, the report is written to that path
@@ -43,7 +53,9 @@ pub fn handle_link_result(
     }
 
     if let Some(ref symbols) = link_result.symbol_map {
-        let report = crate::build_output::format_symbol_report(symbols);
+        // The same text `fbuild symbols` prints for this ELF
+        // (FastLED/fbuild#2671), not a second, differently-totalled one.
+        let report = crate::symbol_analyzer::format_text_report(symbols, SYMBOL_REPORT_TOP);
 
         if let Some(path) = symbol_analysis_path {
             // User gave an explicit path — write there, log a one-liner
@@ -54,11 +66,11 @@ pub fn handle_link_result(
             }
             // Also stream full report when --verbose
             if verbose {
-                crate::build_output::log_symbol_report(build_log, symbols);
+                stream_report(build_log, &report);
             }
         } else {
             // No path — stream to console and write to artifacts dir
-            crate::build_output::log_symbol_report(build_log, symbols);
+            stream_report(build_log, &report);
             if let Some(ref elf) = link_result.elf_path {
                 if let Some(build_dir) = elf.parent() {
                     let txt_path = build_dir.join("symbol_analysis.txt");

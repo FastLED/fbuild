@@ -219,13 +219,16 @@ async fn a_changed_builtin_link_flag_relinks() {
     );
 }
 
+/// `--symbol-analysis` used to end in `.ok()`: an analysis that could not run
+/// printed nothing and the build still claimed it had (FastLED/fbuild#2671).
 #[tokio::test]
-async fn requested_symbol_analysis_is_attributed() {
+async fn requested_symbol_analysis_is_attributed_and_reports_failure() {
     let (tmp, linker, objects) = project();
     let mut perf = PerfTimer::new("link-symbols");
     perf.activate();
 
-    linker
+    // `FakeLinker` writes `\x7fELF fake`, which no ELF reader can parse.
+    let error = linker
         .link_all(
             &objects,
             &[],
@@ -235,11 +238,15 @@ async fn requested_symbol_analysis_is_attributed() {
             &mut perf,
         )
         .await
-        .unwrap();
+        .unwrap_err();
 
     assert!(
         perf.recorded("link-symbols").is_some(),
-        "a requested symbol pass must be timed even when the tool is missing"
+        "a requested symbol pass must be timed even when it fails"
+    );
+    assert!(
+        error.to_string().contains("cannot analyze"),
+        "the failure must name the analysis: {error}"
     );
 }
 
@@ -494,4 +501,155 @@ fn over_budget_elf_keeps_only_a_surviving_elf() {
     let empty = work.path().join("empty.elf");
     std::fs::write(&empty, b"").unwrap();
     assert_eq!(LinkerBase::over_budget_elf(&bloat, &empty), None);
+}
+
+/// A linker that writes one real firmware image instead of a fake one, so the
+/// post-link legs run against an image a board actually links.
+struct FixtureLinker {
+    elf_bytes: Vec<u8>,
+    map_bytes: Vec<u8>,
+    size_tool: PathBuf,
+}
+
+#[async_trait::async_trait]
+impl Linker for FixtureLinker {
+    async fn archive(&self, _objects: &[PathBuf], _output: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    async fn link(
+        &self,
+        _objects: &[PathBuf],
+        _archives: &[PathBuf],
+        output: &Path,
+        _extra: &LinkExtraArgs,
+    ) -> Result<PathBuf> {
+        let elf = output.join("firmware.elf");
+        std::fs::write(&elf, &self.elf_bytes)?;
+        // A real link writes the map beside the ELF; the engine deletes the
+        // previous one before every fresh link.
+        std::fs::write(output.join("firmware.map"), &self.map_bytes)?;
+        Ok(elf)
+    }
+
+    fn link_command(
+        &self,
+        objects: &[PathBuf],
+        archives: &[PathBuf],
+        output_dir: &Path,
+        extra: &LinkExtraArgs,
+    ) -> Vec<String> {
+        fake_command(&[], objects, archives, output_dir, extra)
+    }
+
+    async fn convert_firmware(&self, _elf: &Path, output_dir: &Path) -> Result<PathBuf> {
+        let bin = output_dir.join("firmware.bin");
+        std::fs::write(&bin, b"fake image")?;
+        Ok(bin)
+    }
+
+    async fn report_size(&self, _elf: &Path) -> Result<SizeInfo> {
+        Ok(SizeInfo {
+            text: 1024,
+            data: 0,
+            bss: 0,
+            total_flash: 1024,
+            total_ram: 0,
+            max_flash: None,
+            max_ram: None,
+            ram_warning: None,
+        })
+    }
+
+    fn size_tool_path(&self) -> &Path {
+        self.size_tool.as_path()
+    }
+}
+
+/// Unpack one `testdata/symbols` fixture into `dir` and return its bytes.
+fn fixture(name: &str) -> Vec<u8> {
+    let packed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("testdata/symbols")
+        .join(name);
+    zstd::decode_all(std::fs::File::open(packed).unwrap()).unwrap()
+}
+
+/// `fbuild build --symbol-analysis` must emit the SAME numbers `fbuild symbols`
+/// prints for the same ELF (FastLED/fbuild#2671).
+///
+/// The old second analyzer reported this image as 3_424 B of flash (the image
+/// holds 3_582) and 126 B of RAM (110 real), because it summed `nm` sizes by
+/// type letter: no `PT_LOAD` filter, no linker-marker stripping, no union
+/// totals. The fixture is uno's real firmware, so both figures are known.
+#[tokio::test]
+async fn symbol_analysis_matches_the_standalone_report() {
+    let work = tempfile::TempDir::new().unwrap();
+    let linker = FixtureLinker {
+        elf_bytes: fixture("uno.elf.zst"),
+        map_bytes: fixture("uno.map.zst"),
+        size_tool: work.path().join("avr-size"),
+    };
+    let object = work.path().join("sketch.o");
+    std::fs::write(&object, b"obj").unwrap();
+
+    let mut perf = PerfTimer::new("link-symbols-route");
+    let linked = linker
+        .link_all(
+            &[object],
+            &[],
+            work.path(),
+            &LinkExtraArgs::default(),
+            true,
+            &mut perf,
+        )
+        .await
+        .unwrap();
+
+    let map = linked
+        .symbol_map
+        .as_ref()
+        .expect("--symbol-analysis must produce a map");
+    // The invariants the old report broke.
+    assert_eq!(map.image_flash, Some(3_582));
+    assert_eq!(map.static_ram, Some(110));
+    assert!(map.total_flash <= 3_582, "flash total {}", map.total_flash);
+    assert!(map.total_ram <= 110, "ram total {}", map.total_ram);
+    assert_eq!(
+        fbuild_core::symbol_analysis::check_report(map),
+        Vec::<String>::new()
+    );
+
+    // The standalone entry point on the same ELF must agree, exactly.
+    let elf_file = work.path().join("firmware.elf");
+    let map_file = work.path().join("firmware.map");
+    let standalone = crate::symbol_analyzer::analyze_elf(crate::symbol_analyzer::AnalyzeConfig {
+        elf_path: &elf_file,
+        map_path: Some(map_file.as_path()),
+        nm_path: None,
+        cppfilt_path: None,
+        objdump_path: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(standalone.total_flash, map.total_flash);
+    assert_eq!(standalone.total_ram, map.total_ram);
+
+    // And the report the build writes is that analysis's text, not a second
+    // hand-rolled table.
+    let mut log = fbuild_core::BuildLog::new();
+    let report_path = work.path().join("symbol_analysis.txt");
+    crate::pipeline::handle_link_result(&linked, &mut log, Some(&report_path), false);
+    let report = std::fs::read_to_string(&report_path).unwrap();
+    assert!(
+        report.contains("Flash: 3582 B"),
+        "report does not name the image: {report}"
+    );
+    assert!(
+        report.contains(&format!("Static RAM: {} B", 110)),
+        "report does not name the static RAM: {report}"
+    );
+    assert_eq!(
+        report,
+        crate::symbol_analyzer::format_text_report(&standalone, 20)
+    );
 }
