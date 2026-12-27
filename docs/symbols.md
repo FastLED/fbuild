@@ -313,3 +313,37 @@ instruction references. Sidecars root at the exact selected row, so data pools
 sharing a function's name remain distinct. For ambiguous local names, the CLI
 accepts `--symbol 'name@0xADDRESS'`; it rejects an ambiguous name instead of
 choosing an arbitrary function.
+
+## Single-symbol queries (`fbuild bloat lookup` / `fbuild bloat graph`)
+
+Both subcommands exist for scripts and agents, so they answer on stdout and in
+the exit code, not in log lines ([#2658](https://github.com/FastLED/fbuild/issues/2658)).
+
+`fbuild bloat lookup <input> --symbol <name> [--json]` prints exactly one JSON
+document on stdout and nothing else — diagnostics go to stderr:
+
+```json
+{
+  "status": "hit",
+  "query": "show",
+  "matches": [ { "demangled": "show", "node_id": "sym_...", "callers": [], "callees": [], "data_references": [] } ]
+}
+```
+
+- `status` is `hit` (one row), `ambiguous` (several rows in `matches`) or
+  `miss` (`matches: []`).
+- Exit codes: `0` hit, `1` miss, `2` ambiguous. An ambiguous query is a
+  choice the caller has to make, because `name` alone does not identify a
+  `static` function in two translation units — re-run with
+  `name@0xADDRESS` (or `--symbol-mangled`); the candidate rows are printed on
+  stderr in that same qualified form.
+- `--symbol` / `--symbol-mangled` is a required clap group: a lookup without
+  either is refused before any analysis runs.
+- `callees` are symbols whose bytes this one calls (`nm` type `T t W w`);
+  `data_references` are symbols it only addresses (`R r D d B b`), so a data
+  object a function reads is never reported as a callee.
+
+`fbuild bloat graph <input> --symbol <name>` renders the same selection to
+`.dot`. An unknown symbol is an error (exit `1`) and several matches are an
+error (exit `2`) naming the qualified selectors — it never emits a one-node
+graph for a symbol that does not exist.

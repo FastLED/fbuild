@@ -12,11 +12,13 @@ use std::path::PathBuf;
 use crate::output;
 use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
 use fbuild_core::symbol_analysis::{
-    FineGrainedSymbol, ReferenceKind, SymbolIdentity, SymbolLookup, SymbolQuery, TuIndex,
-    graph::node_id,
+    FineGrainedSymbol, ReferenceKind, SymbolIdentity, SymbolQuery, TuIndex, graph::node_id,
 };
 use fbuild_core::{FbuildError, Result};
 
+use super::bloat_symbol::{
+    Selection, ambiguous_error, ambiguous_report, is_code_type, miss_error, select_symbol,
+};
 use super::map_source::MapSource;
 use super::symbols_cmd::resolve_tool_paths_public;
 
@@ -81,14 +83,12 @@ pub async fn run_bloat_lookup(
         (None, None) => unreachable!("guarded above"),
     };
 
-    match report.find_symbol(&query) {
-        SymbolLookup::Hit(sym) => {
+    match select_symbol(&report, &query) {
+        Selection::Hit(sym) => {
             let index = TuIndex::build(&report);
             let row = LookupRow::new(sym, &index);
             if json {
-                let rendered = serde_json::to_string_pretty(&row)
-                    .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))?;
-                output::result(rendered);
+                emit_envelope("hit", &query_str, vec![row])?;
             } else {
                 // format_symbol_block already terminates lines with '\n'; strip
                 // the trailing newline so result()'s newline doesn't double up.
@@ -96,49 +96,59 @@ pub async fn run_bloat_lookup(
             }
             Ok(())
         }
-        SymbolLookup::Ambiguous(candidates) => {
+        Selection::Ambiguous(candidates) => {
+            // stdout carries the whole answer (the envelope), stderr carries the
+            // human hint. A script can parse the rows and read the exit code.
             if json {
                 let index = TuIndex::build(&report);
-                let payload: Vec<_> = candidates
+                let rows: Vec<_> = candidates
                     .into_iter()
                     .map(|sym| LookupRow::new(sym, &index))
                     .collect();
-                let rendered = serde_json::to_string_pretty(&payload)
-                    .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))?;
-                output::result(rendered);
+                emit_envelope("ambiguous", &query_str, rows)?;
             } else {
-                output::error(format!(
-                    "ambiguous: {} symbols match `{}`:",
-                    candidates.len(),
-                    query_str
-                ));
-                for c in &candidates {
-                    output::error(format_candidate(c, &query));
-                }
-                output::error(
-                    "re-run with a qualified name above, including its address and section.",
-                );
+                output::error(ambiguous_report(&query, &candidates));
             }
-            Err(FbuildError::BuildFailed(format!(
+            Err(ambiguous_error(format!(
                 "ambiguous symbol query `{query_str}`"
             )))
         }
-        SymbolLookup::Miss => Err(FbuildError::BuildFailed(format!(
-            "no symbol matched `{query_str}` (try a substring of the demangled name)"
-        ))),
+        Selection::Miss => {
+            if json {
+                emit_envelope("miss", &query_str, Vec::new())?;
+            }
+            Err(miss_error(format!(
+                "no symbol matched `{query_str}` (try a substring of the demangled name)"
+            )))
+        }
     }
 }
 
-fn format_candidate(symbol: &FineGrainedSymbol, query: &SymbolQuery<'_>) -> String {
-    let object = symbol.object.as_deref().unwrap_or("unknown object");
-    let mangled = matches!(query, SymbolQuery::ExactMangled(_));
-    let place = symbol.lookup_selector(mangled);
-    let alternative = if !mangled && symbol.mangled != symbol.demangled {
-        format!("  (--symbol-mangled {})", symbol.lookup_selector(true))
-    } else {
-        String::new()
+/// One JSON answer on stdout for every outcome, so a consumer never has to
+/// tell "no rows" from "the command also logged something above the rows"
+/// (FastLED/fbuild#2658). `status` is `hit`, `ambiguous` or `miss`; the exit
+/// code distinguishes a miss (1) from an ambiguous query (2).
+#[derive(serde::Serialize)]
+struct LookupEnvelope<'a> {
+    status: &'static str,
+    query: &'a str,
+    matches: Vec<LookupRow<'a>>,
+}
+
+fn emit_envelope<'a>(
+    status: &'static str,
+    query: &'a str,
+    matches: Vec<LookupRow<'a>>,
+) -> Result<()> {
+    let envelope = LookupEnvelope {
+        status,
+        query,
+        matches,
     };
-    format!("  {} B  {place}  {object}{alternative}", symbol.size)
+    let rendered = serde_json::to_string_pretty(&envelope)
+        .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))?;
+    output::result(rendered);
+    Ok(())
 }
 
 /// Preserve the original symbol fields (including the name-only arrays) for
@@ -149,7 +159,11 @@ struct LookupRow<'a> {
     symbol: &'a FineGrainedSymbol,
     node_id: String,
     callers: Vec<Neighbor<'a>>,
+    /// Symbols whose bytes this one calls (nm type `T t W w`).
     callees: Vec<Neighbor<'a>>,
+    /// Symbols whose bytes this one only addresses (`R r D d B b`): data a
+    /// function reads is not a callee (FastLED/fbuild#2658).
+    data_references: Vec<Neighbor<'a>>,
 }
 
 #[derive(serde::Serialize)]
@@ -172,18 +186,31 @@ impl<'a> LookupRow<'a> {
             .iter()
             .filter(|edge| edge.kind == ReferenceKind::Disassembly)
             .map(|edge| &edge.source);
-        let callees = index
+        let outgoing: std::collections::BTreeSet<_> = index
             .outgoing(&id)
             .iter()
             .filter(|edge| edge.kind == ReferenceKind::Disassembly)
-            .map(|edge| &edge.target);
+            .map(|edge| &edge.target)
+            .collect();
+        let (callees, data_references): (Vec<_>, Vec<_>) = outgoing
+            .into_iter()
+            .partition(|target| target_is_code(index, target));
         Self {
             symbol,
             node_id: index.symbol_node_id(symbol),
             callers: neighbors(index, callers),
-            callees: neighbors(index, callees),
+            callees: neighbors(index, callees.into_iter()),
+            data_references: neighbors(index, data_references.into_iter()),
         }
     }
+}
+
+/// True when the edge target is executable code. A target the map does not
+/// carry keeps the old "could be a call" reading rather than guessing data.
+fn target_is_code(index: &TuIndex<'_>, target: &SymbolIdentity) -> bool {
+    index
+        .symbol(target)
+        .is_none_or(|sym| is_code_type(sym.sym_type))
 }
 
 fn neighbors<'a>(
@@ -234,7 +261,11 @@ fn format_symbol_block(row: &LookupRow<'_>) -> String {
     let _ = writeln!(out, "  source:      {}", sym.source);
     let _ = writeln!(out);
 
-    for (heading, rows) in [("Callers", &row.callers), ("Callees", &row.callees)] {
+    for (heading, rows) in [
+        ("Callers", &row.callers),
+        ("Calls", &row.callees),
+        ("Data references", &row.data_references),
+    ] {
         if rows.is_empty() {
             continue;
         }
@@ -291,7 +322,7 @@ fn format_symbol_block(row: &LookupRow<'_>) -> String {
 mod tests {
     use super::*;
     use fbuild_core::symbol_analysis::{
-        BackrefGraph, GraphConfig, ReferenceEdge, build_fine_grained_map,
+        BackrefGraph, GraphConfig, ReferenceEdge, SymbolLookup, build_fine_grained_map,
     };
 
     #[test]
@@ -362,14 +393,63 @@ mod tests {
             );
             assert_eq!(row.node_id, graph.root_id);
             let selector = row.symbol.lookup_selector(true);
-            let message = format_candidate(row.symbol, &SymbolQuery::ExactMangled("_ZL5state"));
+            let message = crate::cli::bloat_symbol::candidate_line(row.symbol, true);
             assert!(message.contains(&selector));
-            let message = format_candidate(row.symbol, &SymbolQuery::SubstringDemangled("state"));
+            let message = crate::cli::bloat_symbol::candidate_line(row.symbol, false);
             assert!(message.contains(&row.symbol.lookup_selector(false)));
             assert!(
                 matches!(map.find_symbol(&SymbolQuery::ExactMangled(&selector)), SymbolLookup::Hit(s) if s.output_section == row.symbol.output_section)
             );
         }
+    }
+
+    #[test]
+    fn data_references_are_not_reported_as_calls() {
+        let mut map = build_fine_grained_map(
+            "test.elf".into(),
+            None,
+            vec![
+                (256, 4, 'T', "render".into()),
+                (512, 8, 'D', "leds".into()),
+                (768, 6, 't', "helper".into()),
+            ],
+            vec!["render".into(), "leds".into(), "helper".into()],
+            vec![],
+        );
+        let row_of = |name: &str| {
+            map.symbols
+                .iter()
+                .find(|symbol| symbol.demangled == name)
+                .expect("fixture defines this symbol")
+        };
+        let root = row_of("render");
+        map.reference_analysis.disassembly.status =
+            fbuild_core::symbol_analysis::AnalysisStatus::Analyzed;
+        for target in ["leds", "helper"] {
+            map.reference_analysis.edges.push(ReferenceEdge {
+                source: SymbolIdentity::from(root),
+                target: SymbolIdentity::from(row_of(target)),
+                kind: ReferenceKind::Disassembly,
+                offset: None,
+            });
+        }
+        let index = TuIndex::build(&map);
+        let row = LookupRow::new(root, &index);
+        assert_eq!(
+            row.callees.len(),
+            1,
+            "{:?}",
+            row.callees.iter().map(|n| n.demangled).collect::<Vec<_>>()
+        );
+        assert_eq!(row.callees[0].demangled, "helper");
+        assert_eq!(row.data_references.len(), 1);
+        assert_eq!(row.data_references[0].demangled, "leds");
+        let text = format_symbol_block(&row);
+        assert!(text.contains("Calls (per-symbol, 1 direct):"), "{text}");
+        assert!(
+            text.contains("Data references (per-symbol, 1 direct):"),
+            "{text}"
+        );
     }
 
     #[test]

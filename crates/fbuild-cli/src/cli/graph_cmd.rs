@@ -13,14 +13,14 @@
 use std::path::PathBuf;
 
 use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
-use fbuild_core::symbol_analysis::{
-    BackrefGraph, FineGrainedSymbol, FineGrainedSymbolMap, GraphConfig, GraphDepth, SymbolLookup,
-    SymbolQuery,
-};
+use fbuild_core::symbol_analysis::{BackrefGraph, GraphConfig, GraphDepth, SymbolQuery, TuIndex};
 use fbuild_core::{FbuildError, Result};
 
 use crate::output as cli_output;
 
+use super::bloat_symbol::{
+    Selection, ambiguous_error, ambiguous_report, miss_error, select_symbol,
+};
 use super::map_source::MapSource;
 use super::symbols_cmd::resolve_tool_paths_public;
 
@@ -80,13 +80,25 @@ pub async fn run_bloat_graph(
         &collapse_archive,
         &exclude_archive,
     )?;
-    let selected = select_symbol(&report, &symbol)?;
-    let graph = if let Some(root) = selected {
-        let index = fbuild_core::symbol_analysis::TuIndex::build(&report);
-        BackrefGraph::build_for_symbol_with_index(&report, &index, root, &graph_config)
-    } else {
-        BackrefGraph::build(&report, &symbol, &graph_config)
+    // A missing symbol is a miss, never a one-node graph: `BackrefGraph::build`
+    // used to emit `1 nodes, 0 edges` and exit 0 for a symbol that does not
+    // exist, which is exactly the "did this work?" question scripts ask
+    // (FastLED/fbuild#2658).
+    let query = SymbolQuery::Exact(&symbol);
+    let root = match select_symbol(&report, &query) {
+        Selection::Hit(root) => root,
+        Selection::Ambiguous(candidates) => {
+            return Err(ambiguous_error(ambiguous_report(&query, &candidates)));
+        }
+        Selection::Miss => {
+            return Err(miss_error(format!(
+                "no symbol matched `{symbol}` in {} (pass a mangled or demangled name)",
+                elf_path.display()
+            )));
+        }
     };
+    let index = TuIndex::build(&report);
+    let graph = BackrefGraph::build_for_symbol_with_index(&report, &index, root, &graph_config);
     let dot = graph.to_dot();
 
     match output {
@@ -107,26 +119,6 @@ pub async fn run_bloat_graph(
         }
     }
     Ok(())
-}
-
-fn select_symbol<'a>(
-    report: &'a FineGrainedSymbolMap,
-    symbol: &str,
-) -> Result<Option<&'a FineGrainedSymbol>> {
-    match report.find_symbol(&SymbolQuery::Exact(symbol)) {
-        SymbolLookup::Hit(hit) => Ok(Some(hit)),
-        SymbolLookup::Miss => Ok(None),
-        SymbolLookup::Ambiguous(matches) => {
-            let matches: Vec<String> = matches
-                .iter()
-                .map(|s| format!("{} ({} B)", s.lookup_selector(true), s.size))
-                .collect();
-            Err(FbuildError::BuildFailed(format!(
-                "Ambiguous symbol {symbol}; select name@0xADDRESS@SECTION. Matches: {}",
-                matches.join(", ")
-            )))
-        }
-    }
 }
 
 /// Parse the user-facing flag strings into a fully-populated
