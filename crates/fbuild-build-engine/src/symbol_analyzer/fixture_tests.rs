@@ -102,6 +102,78 @@ async fn no_allocated_section_is_missing_from_the_roll_up() {
     }
 }
 
+/// The image entry is a root whatever the ELF types it as
+/// (FastLED/fbuild#2669): uno's `__vectors` and CH32V's `_start` are NOTYPE,
+/// Teensy's `ImageVectorTable` is OBJECT, and the old Text-only rule found
+/// none of them.
+#[tokio::test]
+async fn the_image_entry_is_a_retention_root() {
+    for (board, name) in [
+        ("uno", "__vectors"),
+        ("teensy41", "ImageVectorTable"),
+        ("ch32v003", "_start"),
+    ] {
+        let report = report(board, true).await;
+        assert!(
+            report
+                .reference_analysis
+                .roots
+                .iter()
+                .any(|r| r.symbol.name == name && r.kind == "entry_point"),
+            "{board}: {name} is not an entry_point root: {:?} limits {:?}",
+            report.reference_analysis.roots,
+            report.reference_analysis.limitations
+        );
+    }
+}
+
+/// A vector table anchors the reset handlers even though it is not a function
+/// (FastLED/fbuild#2669).
+#[tokio::test]
+async fn a_vector_table_is_a_retention_root() {
+    let report = report("uno", true).await;
+    let root = report
+        .reference_analysis
+        .roots
+        .iter()
+        .find(|r| r.symbol.name == "__vectors" && r.kind == "vector_table")
+        .unwrap_or_else(|| {
+            panic!(
+                "__vectors must be a vector_table root: {:?} {:?}",
+                report.reference_analysis.roots, report.reference_analysis.limitations
+            )
+        });
+    // Zero-sized in `nm`, so the root carries the ELF provenance.
+    assert_eq!(root.symbol.source, "elf");
+}
+
+/// Static constructors are only reachable through a constructor array
+/// (FastLED/fbuild#2669).
+#[tokio::test]
+async fn constructor_arrays_are_retention_roots() {
+    for (board, kind, name) in [
+        ("ch32v003", "init_array", "_sub_I_65535_0.0"),
+        ("teensy41", "init_array", "frame_dummy"),
+        (
+            "uno",
+            "ctors",
+            "_GLOBAL__sub_I__ZN2fl6detail12gDitherFrameE",
+        ),
+    ] {
+        let report = report(board, true).await;
+        assert!(
+            report
+                .reference_analysis
+                .roots
+                .iter()
+                .any(|r| r.kind == kind && r.symbol.name == name),
+            "{board}: {name} is not a {kind} root: {:?} limits {:?}",
+            report.reference_analysis.roots,
+            report.reference_analysis.limitations
+        );
+    }
+}
+
 /// EEPROM and fuses are programmed apart from flash (FastLED/fbuild#2688).
 #[tokio::test]
 async fn avr_eeprom_and_fuses_are_neither_flash_nor_ram() {
