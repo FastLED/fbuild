@@ -65,6 +65,20 @@ struct Args {
     spawner_cwd: String,
 }
 
+/// If this process was started as the internal native `espflash` worker
+/// (`--__fbuild-espflash-worker`), run it and return its exit code before
+/// daemon or CLI startup initializes any runtime (FastLED/fbuild#2709).
+pub fn run_espflash_worker_if_requested() -> Option<i32> {
+    #[cfg(feature = "espflash-native")]
+    {
+        fbuild_deploy::esp32_native::run_native_worker_if_requested()
+    }
+    #[cfg(not(feature = "espflash-native"))]
+    {
+        None
+    }
+}
+
 /// Run the daemon in-process and return its process exit code.
 ///
 /// Called by the `fbuild-daemon` binary shim today, and by `fbuild`'s
@@ -77,6 +91,11 @@ pub fn run() -> i32 {
     fbuild_core::platform::process::run_embedded_compiler_spawn_helper_if_requested();
     // FastLED/fbuild#2209: this image doubles as the daemon's spawn helper.
     if let Some(code) = fbuild_core::platform::process::run_spawn_helper_if_requested() {
+        return code;
+    }
+    // FastLED/fbuild#2709: this image also serves the one-shot espflash worker
+    // so a stalled `tcdrain(fd)` can be killed without leaking a serial FD.
+    if let Some(code) = run_espflash_worker_if_requested() {
         return code;
     }
     // FastLED/fbuild#1361 — first statement in the process, ahead of the tokio
@@ -212,6 +231,10 @@ async fn run_async(
     }
     // FastLED/fbuild#2209: a small helper, not this daemon, forks contained children.
     fbuild_core::platform::process::enable_spawn_helper();
+    // FastLED/fbuild#2709: run native espflash verify/write in a killable child
+    // worker so a kernel-blocked `tcdrain(fd)` never leaks a serial FD in-process.
+    #[cfg(feature = "espflash-native")]
+    fbuild_deploy::esp32_native::enable_native_worker();
     // FastLED/fbuild#2392: give embedded zccache the same small-helper launch
     // path for compiler spawns — the #2209 helper above only covers the
     // subprocesses fbuild itself starts. A failure falls back to in-process.

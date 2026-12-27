@@ -105,33 +105,9 @@ pub struct Esp32Deployer {
 pub(super) const DEFAULT_FLASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[cfg(feature = "espflash-native")]
-pub(super) fn native_write_or_fallback_outcome(
-    port: &str,
-    label: &str,
-    outcome: Result<DeploymentResult>,
-) -> Option<DeploymentResult> {
-    match outcome {
-        Ok(result) if result.success => Some(result),
-        Ok(result) => {
-            tracing::warn!(
-                port,
-                "native {} failed ({}); falling back to esptool",
-                label,
-                result.message
-            );
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                port,
-                "native {} failed ({}); falling back to esptool",
-                label,
-                e
-            );
-            None
-        }
-    }
-}
+pub(super) use super::native_fallback::{
+    native_verify_or_fallback_outcome, native_write_or_fallback_outcome,
+};
 
 fn bytes_to_flash_size(bytes: Option<u64>, default: &str) -> String {
     match bytes {
@@ -414,15 +390,9 @@ impl Esp32Deployer {
     ) -> Result<VerifyOutcome> {
         #[cfg(feature = "espflash-native")]
         if self.use_native_verify {
-            match self.try_verify_deployment_native(firmware_path, port).await {
-                Ok(outcome) => return Ok(outcome),
-                Err(e) => {
-                    tracing::warn!(
-                        port,
-                        "native verify-flash failed ({}); falling back to esptool",
-                        e
-                    );
-                }
+            let native = self.try_verify_deployment_native(firmware_path, port).await;
+            if let Some(outcome) = native_verify_or_fallback_outcome(port, native)? {
+                return Ok(outcome);
             }
         }
 
@@ -554,6 +524,22 @@ impl Esp32Deployer {
         // budget. The blocking thread cannot be cancelled, so on timeout
         // `run_port_bound` waits for it to release the port before the
         // caller falls back to esptool (FastLED/fbuild#1614).
+        let budget = std::time::Duration::from_secs(30);
+        if crate::esp32_native::is_native_worker_enabled() {
+            return crate::esp32_native::run_verify_in_worker(
+                &self.chip,
+                port,
+                baud,
+                &self.before_reset,
+                &self.after_reset,
+                &regions,
+                boot_off,
+                parts_off,
+                fw_off,
+                budget,
+            )
+            .await;
+        }
         let chip = self.chip.clone();
         let port_str = port.to_string();
         let before_reset = self.before_reset.clone();
@@ -561,7 +547,7 @@ impl Esp32Deployer {
         crate::esp32_native::run_port_bound(
             "native verify",
             port,
-            std::time::Duration::from_secs(30),
+            budget,
             crate::esp32_native::PORT_RELEASE_GRACE,
             move || {
                 crate::esp32_native::try_verify_deployment_native(
@@ -632,6 +618,21 @@ impl Esp32Deployer {
         // bounding the wedge surface; on timeout `run_port_bound` waits
         // for the uncancellable thread to release the port before we
         // surface the error (FastLED/fbuild#1614).
+        let budget = std::time::Duration::from_secs(180);
+        if crate::esp32_native::is_native_worker_enabled() {
+            return crate::esp32_native::run_write_in_worker(
+                "native write",
+                &self.chip,
+                port,
+                baud,
+                &self.before_reset,
+                &self.after_reset,
+                &regions,
+                /* selective */ false,
+                budget,
+            )
+            .await;
+        }
         let chip = self.chip.clone();
         let port_str = port.to_string();
         let before_reset = self.before_reset.clone();
@@ -639,7 +640,7 @@ impl Esp32Deployer {
         crate::esp32_native::run_port_bound(
             "native write",
             port,
-            std::time::Duration::from_secs(180),
+            budget,
             crate::esp32_native::PORT_RELEASE_GRACE,
             move || {
                 crate::esp32_native::try_write_deployment_native(
@@ -699,6 +700,21 @@ impl Esp32Deployer {
         // (FastLED/fbuild#804). Selective writes are typically faster
         // (firmware-only ≪ 2.4 MB), but the worst case is identical
         // bytes-wise, so reuse the same budget for predictability.
+        let budget = std::time::Duration::from_secs(180);
+        if crate::esp32_native::is_native_worker_enabled() {
+            return crate::esp32_native::run_write_in_worker(
+                "native write (selective)",
+                &self.chip,
+                port,
+                baud,
+                &self.before_reset,
+                &self.after_reset,
+                &write_regions,
+                /* selective */ true,
+                budget,
+            )
+            .await;
+        }
         let chip = self.chip.clone();
         let port_str = port.to_string();
         let before_reset = self.before_reset.clone();
@@ -706,7 +722,7 @@ impl Esp32Deployer {
         crate::esp32_native::run_port_bound(
             "native write (selective)",
             port,
-            std::time::Duration::from_secs(180),
+            budget,
             crate::esp32_native::PORT_RELEASE_GRACE,
             move || {
                 crate::esp32_native::try_write_deployment_native(
@@ -860,7 +876,7 @@ impl Esp32Deployer {
                 .try_deploy_regions_native(firmware_path, port, regions)
                 .await;
             if let Some(result) =
-                native_write_or_fallback_outcome(port, "selective write-flash", native)
+                native_write_or_fallback_outcome(port, "selective write-flash", native)?
             {
                 return Ok(result);
             }
@@ -920,7 +936,7 @@ impl Deployer for Esp32Deployer {
         #[cfg(feature = "espflash-native")]
         if self.use_native_write {
             let native = self.try_deploy_native(firmware_path, port).await;
-            if let Some(result) = native_write_or_fallback_outcome(port, "write-flash", native) {
+            if let Some(result) = native_write_or_fallback_outcome(port, "write-flash", native)? {
                 return Ok(result);
             }
         }
