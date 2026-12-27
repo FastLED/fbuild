@@ -1,8 +1,10 @@
-//! Verified static function pointers in allocated Itanium C++ vtables.
-//! This deliberately does not scan arbitrary data for address-shaped integers.
+//! Verified static function pointers: allocated Itanium C++ vtables, and sized
+//! data objects whose words are exactly a function's entry address. An
+//! address-shaped integer that is not a function entry is not a pointer.
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use fbuild_core::symbol_analysis::ReferenceKind;
 use fbuild_core::{FbuildError, Result};
 use object::{Object, ObjectSection, ObjectSymbol};
 
@@ -13,6 +15,7 @@ pub struct StaticDataReference {
     pub target_name: String,
     pub target_address: u64,
     pub offset: u64,
+    pub kind: ReferenceKind,
 }
 
 pub fn read_vtable_references(elf_path: &Path) -> Result<Vec<StaticDataReference>> {
@@ -57,6 +60,35 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
         }
     };
     let functions = function_symbols(&file, normalize)?;
+    let mut edges = vtable_edges(&file, width, &functions, normalize)?;
+    edges.extend(data_pointer_edges(&file, width, &functions, normalize)?);
+    edges.sort_by(|a, b| {
+        (
+            &a.source_name,
+            a.source_address,
+            a.offset,
+            &a.target_name,
+            &a.kind,
+        )
+            .cmp(&(
+                &b.source_name,
+                b.source_address,
+                b.offset,
+                &b.target_name,
+                &b.kind,
+            ))
+    });
+    edges.dedup();
+    Ok(edges)
+}
+
+/// Absolute method pointers in allocated Itanium vtables.
+fn vtable_edges(
+    file: &object::File<'_>,
+    width: usize,
+    functions: &BTreeMap<u64, Vec<String>>,
+    normalize: impl Fn(u64) -> u64,
+) -> Result<Vec<StaticDataReference>> {
     let mut edges = Vec::new();
     for symbol in file.symbols() {
         let Ok(name) = symbol.name() else { continue };
@@ -111,6 +143,7 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
                         target_name: target.clone(),
                         target_address: address,
                         offset: (slot * width) as u64,
+                        kind: ReferenceKind::StaticData,
                     });
                 }
             }
@@ -124,7 +157,94 @@ fn references_from_bytes(bytes: &[u8]) -> Result<Vec<StaticDataReference>> {
             &b.target_name,
         ))
     });
-    edges.dedup();
+    Ok(edges)
+}
+
+/// Every sized data object, which is how a driver table or a callback struct
+/// stores the function pointers it dispatches through (FastLED/fbuild#2670).
+fn data_objects(file: &object::File<'_>) -> Result<Vec<(String, u64, Vec<u8>)>> {
+    let mut objects = Vec::new();
+    for symbol in file.symbols() {
+        let Ok(name) = symbol.name() else { continue };
+        if symbol.kind() != object::SymbolKind::Data
+            || !symbol.is_definition()
+            || symbol.size() == 0
+            || name.starts_with("_ZTV")
+        {
+            continue;
+        }
+        let Some(index) = symbol.section_index() else {
+            continue;
+        };
+        let section = file
+            .section_by_index(index)
+            .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
+        let allocated = u64::from(object::elf::SHF_ALLOC);
+        if !matches!(
+            section.flags(),
+            object::SectionFlags::Elf { sh_flags } if sh_flags & allocated != 0
+        ) {
+            continue;
+        }
+        let Some(start) = symbol.address().checked_sub(section.address()) else {
+            continue;
+        };
+        let data = section
+            .data()
+            .map_err(|e| FbuildError::BuildFailed(e.to_string()))?;
+        let Some(end) = start.checked_add(symbol.size()) else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+            continue;
+        };
+        let Some(table) = data.get(start..end) else {
+            continue;
+        };
+        objects.push((name.to_owned(), symbol.address(), table.to_vec()));
+    }
+    Ok(objects)
+}
+
+/// Words of sized data objects that are exactly a function's entry. Nothing
+/// else is a pointer: a coincidence would have to land on a real entry
+/// address, and the Thumb bit is part of the ARM encoding, not the value.
+fn data_pointer_edges(
+    file: &object::File<'_>,
+    width: usize,
+    functions: &BTreeMap<u64, Vec<String>>,
+    normalize: impl Fn(u64) -> u64,
+) -> Result<Vec<StaticDataReference>> {
+    let avr = file.architecture() == object::Architecture::Avr;
+    let mut edges = Vec::new();
+    for (name, address, table) in data_objects(file)? {
+        for (slot, word) in table.chunks_exact(width).enumerate() {
+            let pointer = read_pointer(word, file.is_little_endian());
+            if pointer == 0 {
+                continue;
+            }
+            let pointer = if avr {
+                pointer.checked_mul(2)
+            } else {
+                Some(pointer)
+            };
+            let Some(pointer) = pointer else { continue };
+            let target_address = normalize(pointer);
+            let Some(targets) = functions.get(&target_address) else {
+                continue;
+            };
+            for target in targets {
+                edges.push(StaticDataReference {
+                    source_name: name.clone(),
+                    source_address: address,
+                    target_name: target.clone(),
+                    target_address,
+                    offset: (slot * width) as u64,
+                    kind: ReferenceKind::DataPointer,
+                });
+            }
+        }
+    }
     Ok(edges)
 }
 
@@ -245,10 +365,25 @@ mod tests {
             (Architecture::Avr, Endianness::Little, 2),
         ] {
             let edges = references_from_bytes(&fixture(architecture, endian, width)).unwrap();
-            assert_eq!(edges.len(), 2, "{architecture:?}");
-            assert!(edges.iter().all(|edge| edge.source_name == "_ZTV1A"
+            let vtable: Vec<_> = edges
+                .iter()
+                .filter(|edge| edge.kind == ReferenceKind::StaticData)
+                .collect();
+            assert_eq!(vtable.len(), 2, "{architecture:?}");
+            assert!(vtable.iter().all(|edge| edge.source_name == "_ZTV1A"
                 && edge.target_address == 16
                 && edge.offset == 2 * width as u64));
+            // `ordinary_scalar` is not a vtable, so every word in it is a
+            // candidate: all three hold the function's entry address, and each
+            // is reported once per alias (FastLED/fbuild#2670).
+            let data: Vec<_> = edges
+                .iter()
+                .filter(|edge| edge.kind == ReferenceKind::DataPointer)
+                .collect();
+            assert_eq!(data.len(), 6, "{architecture:?}");
+            assert!(data.iter().all(|edge| edge.source_name == "ordinary_scalar"
+                && edge.target_address == 16
+                && edge.offset < 3 * width as u64));
         }
     }
 

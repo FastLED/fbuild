@@ -184,12 +184,22 @@ impl<'a> LookupRow<'a> {
         let callers = index
             .incoming(&id)
             .iter()
-            .filter(|edge| edge.kind == ReferenceKind::Disassembly)
+            .filter(|edge| {
+                matches!(
+                    edge.kind,
+                    ReferenceKind::Disassembly | ReferenceKind::LiteralPool
+                )
+            })
             .map(|edge| &edge.source);
         let outgoing: std::collections::BTreeSet<_> = index
             .outgoing(&id)
             .iter()
-            .filter(|edge| edge.kind == ReferenceKind::Disassembly)
+            .filter(|edge| {
+                matches!(
+                    edge.kind,
+                    ReferenceKind::Disassembly | ReferenceKind::LiteralPool
+                )
+            })
             .map(|edge| &edge.target)
             .collect();
         let (callees, data_references): (Vec<_>, Vec<_>) = outgoing

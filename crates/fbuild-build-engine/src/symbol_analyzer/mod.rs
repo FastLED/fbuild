@@ -34,6 +34,9 @@ mod tests;
 #[cfg(test)]
 mod tests_discovery;
 
+#[cfg(test)]
+mod literal_pool_tests;
+
 // Re-export the markdown-side public surface so existing call sites
 // (`fbuild_build::symbol_analyzer::format_markdown_report`, etc.)
 // keep resolving unchanged after the split.
@@ -165,7 +168,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
             elf.normalize_tls(&mut rows);
             rows
         }
-        None => elf.symbols,
+        None => elf.symbols.clone(),
     };
     let (ranges, cref_map) = read_map_attribution(checked_map.as_ref());
 
@@ -241,7 +244,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     map.reference_analysis.disassembly.tool =
         cfg.objdump_path.map(|p| p.to_string_lossy().into_owned());
     if let Some(objdump_path) = cfg.objdump_path {
-        match run_objdump_and_attribute(objdump_path, cfg.elf_path, &mut map, arm).await {
+        match run_objdump_and_attribute(objdump_path, cfg.elf_path, &mut map, arm, &elf).await {
             Ok(_) => map.reference_analysis.disassembly.status = AnalysisStatus::Analyzed,
             Err(e) => {
                 map.reference_analysis.disassembly.status = AnalysisStatus::Error;
@@ -307,6 +310,7 @@ async fn run_objdump_and_attribute(
     elf_path: &Path,
     map: &mut FineGrainedSymbolMap,
     arm: bool,
+    elf: &elf_image::ElfImage,
 ) -> Result<usize> {
     use fbuild_core::subprocess::run_command;
 
@@ -346,6 +350,7 @@ async fn run_objdump_and_attribute(
         map,
         &result.stdout,
         arm,
+        Some(elf),
     ))
 }
 

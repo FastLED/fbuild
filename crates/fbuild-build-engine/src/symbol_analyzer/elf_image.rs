@@ -23,6 +23,40 @@ pub(super) struct ElfImage {
     /// Defined symbols that have a size and a type letter.
     pub symbols: Vec<SymbolRow>,
     tls: TlsAddresses,
+    /// Backing bytes plus the address range each one is stored at, so a word a
+    /// machine instruction loads from the image can be read back
+    /// (FastLED/fbuild#2670).
+    image: ImageBytes,
+}
+
+/// The ELF's bytes and the `[address, file offset)` ranges that hold them.
+struct ImageBytes {
+    data: Vec<u8>,
+    spans: Vec<FileSpan>,
+    little_endian: bool,
+}
+
+struct FileSpan {
+    addr: u64,
+    offset: u64,
+    len: u64,
+}
+
+impl ImageBytes {
+    /// The 32-bit word the image holds at `address`, when it holds one.
+    fn word32(&self, at: u64) -> Option<u64> {
+        let span = self
+            .spans
+            .iter()
+            .find(|span| at >= span.addr && at - span.addr + 4 <= span.len)?;
+        let start = span.offset + (at - span.addr);
+        let bytes = self.data.get(start as usize..(start + 4) as usize)?;
+        Some(if self.little_endian {
+            bytes.iter().rev().fold(0, |n, b| (n << 8) | u64::from(*b))
+        } else {
+            bytes.iter().fold(0, |n, b| (n << 8) | u64::from(*b))
+        })
+    }
 }
 
 struct Segment {
@@ -61,10 +95,12 @@ impl ElfImage {
         match FileKind::parse(&bytes[..]).map_err(parse)? {
             FileKind::Elf32 => Self::from_elf(
                 &object::read::elf::ElfFile32::<Endianness>::parse(&bytes[..]).map_err(parse)?,
+                &bytes,
             )
             .map_err(parse),
             FileKind::Elf64 => Self::from_elf(
                 &object::read::elf::ElfFile64::<Endianness>::parse(&bytes[..]).map_err(parse)?,
+                &bytes,
             )
             .map_err(parse),
             other => Err(fail(format!("it is {other:?}"))),
@@ -73,6 +109,7 @@ impl ElfImage {
 
     fn from_elf<Elf: FileHeader<Endian = Endianness>>(
         elf: &ElfFile<'_, Elf>,
+        bytes: &[u8],
     ) -> object::Result<Self> {
         let endian = elf.endian();
         let mut segments = Vec::new();
@@ -98,6 +135,7 @@ impl ElfImage {
         }
 
         let mut sections = Vec::new();
+        let mut spans = Vec::new();
         let mut ordinals = BTreeMap::new();
         let mut thread_local_base = None;
         for section in elf.sections() {
@@ -123,6 +161,18 @@ impl ElfImage {
                     })
                 })
                 .map_or(addr, |s| s.phys.wrapping_add(addr.wrapping_sub(s.virt)));
+            if let Some((offset, len)) = contents {
+                // Startup code copies some sections to a second address; a
+                // literal slot is named at whichever one objdump prints.
+                spans.push(FileSpan { addr, offset, len });
+                if load_addr != addr {
+                    spans.push(FileSpan {
+                        addr: load_addr,
+                        offset,
+                        len,
+                    });
+                }
+            }
             ordinals.insert(section.index().0, sections.len());
             sections.push(ElfSection {
                 name: String::from_utf8_lossy(section.name_bytes()?).into_owned(),
@@ -137,7 +187,13 @@ impl ElfImage {
         let avr = elf.architecture() == object::Architecture::Avr;
         let mut tls = TlsAddresses::new();
         let mut sections = SectionTable::new(sections, avr);
+        let image = ImageBytes {
+            data: bytes.to_vec(),
+            spans,
+            little_endian: endian == Endianness::Little,
+        };
         Ok(Self {
+            image,
             symbols: symbol_rows(
                 elf,
                 thread_local_base.unwrap_or(0),
@@ -149,6 +205,19 @@ impl ElfImage {
             sections,
             loaded,
         })
+    }
+}
+
+/// Where the word a machine instruction loads from the image is read back
+/// from: `ElfImage` for a real build, a stub where no ELF is at hand
+/// (FastLED/fbuild#2670).
+pub(super) trait ImageWord {
+    fn word32(&self, at: u64) -> Option<u64>;
+}
+
+impl ImageWord for ElfImage {
+    fn word32(&self, at: u64) -> Option<u64> {
+        self.image.word32(at)
     }
 }
 

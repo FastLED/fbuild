@@ -40,12 +40,18 @@ fn in_image(map: &FineGrainedSymbolMap, address: u64) -> bool {
 struct NmRows {
     exact: std::collections::BTreeMap<(String, u64), SymbolIdentity>,
     ranges: std::collections::BTreeMap<String, Vec<(u64, u64, SymbolIdentity)>>,
+    /// Rows by start address, executables first. A pointer word names no
+    /// symbol, so only the address it holds can identify it
+    /// (FastLED/fbuild#2670).
+    by_address: std::collections::BTreeMap<u64, Vec<(u8, SymbolIdentity)>>,
 }
 
 impl NmRows {
     fn new(map: &FineGrainedSymbolMap, arm: bool) -> Self {
         let mut exact = std::collections::BTreeMap::new();
         let mut ranges: std::collections::BTreeMap<String, Vec<(u64, u64, SymbolIdentity)>> =
+            std::collections::BTreeMap::new();
+        let mut by_address: std::collections::BTreeMap<u64, Vec<(u8, SymbolIdentity)>> =
             std::collections::BTreeMap::new();
         for symbol in map.symbols.iter().filter(|s| s.source == "nm") {
             let start = normalized(symbol.address, arm);
@@ -55,14 +61,30 @@ impl NmRows {
                 ranges.entry(symbol.mangled.clone()).or_default().push((
                     start,
                     start + symbol.size,
-                    row,
+                    row.clone(),
                 ));
             }
+            let rank = if matches!(symbol.sym_type, 'T' | 't' | 'W' | 'w') {
+                0
+            } else {
+                1
+            };
+            by_address
+                .entry(start)
+                .or_default()
+                .push((rank, row.clone()));
         }
         for candidates in ranges.values_mut() {
             candidates.sort_by_key(|(start, _, _)| *start);
         }
-        Self { exact, ranges }
+        for candidates in by_address.values_mut() {
+            candidates.sort_by_key(|(rank, _)| *rank);
+        }
+        Self {
+            exact,
+            ranges,
+            by_address,
+        }
     }
 
     /// The `nm` row a name is reported at, or an external identity.
@@ -75,6 +97,14 @@ impl NmRows {
                 address,
                 source: "external".into(),
             })
+    }
+
+    /// The row that starts exactly at `address`, preferring an executable.
+    fn at_address(&self, at: u64) -> Option<SymbolIdentity> {
+        self.by_address
+            .get(&at)
+            .and_then(|rows| rows.first())
+            .map(|(_, row)| row.clone())
     }
 
     /// The nearest row of `name` whose `[start, start + size)` covers `base`.
@@ -135,6 +165,7 @@ pub(super) fn attribute_disassembly(
     map: &mut FineGrainedSymbolMap,
     text: &str,
     arm: bool,
+    image: Option<&dyn super::elf_image::ImageWord>,
 ) -> usize {
     let rows = NmRows::new(map, arm);
     let mut current: Option<SymbolIdentity> = None;
@@ -180,6 +211,23 @@ pub(super) fn attribute_disassembly(
         let Some(annotation) = parse_annotation(instruction) else {
             continue;
         };
+        // A PC-relative literal load (`ldr rX, [pc, #n]`) names the pool slot,
+        // not the value in it, so the annotation's offset identifies the slot's
+        // owner and the word read back from the image identifies the target
+        // (FastLED/fbuild#2670).
+        if instruction.contains("[pc,") {
+            if let Some(target) = literal_pool_target(&rows, image, annotation.address, arm) {
+                if source != &target && seen.insert((source.clone(), target.clone(), None)) {
+                    map.reference_analysis.edges.push(ReferenceEdge {
+                        source: source.clone(),
+                        target,
+                        kind: ReferenceKind::LiteralPool,
+                        offset: None,
+                    });
+                }
+                continue;
+            }
+        }
         let (target, offset) = match annotation.offset {
             Some(offset) => {
                 // Only an offset landing inside a reported row is evidence; a
@@ -218,13 +266,28 @@ pub(super) fn attribute_disassembly(
     seen.len()
 }
 
+/// The symbol whose entry address a literal-pool slot holds.
+fn literal_pool_target(
+    rows: &NmRows,
+    image: Option<&dyn super::elf_image::ImageWord>,
+    slot: u64,
+    arm: bool,
+) -> Option<SymbolIdentity> {
+    let word = image.and_then(|image| image.word32(slot))?;
+    rows.at_address(normalized(word, arm))
+}
+
 fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
-    // Legacy name lists retain instruction references only. Static pointer
-    // owners remain separately typed so they are never advertised as callers.
+    // Legacy name lists retain instruction references only, including the
+    // value a PC-relative literal load reached. Static pointer owners remain
+    // separately typed so they are never advertised as callers.
     let mut forward = std::collections::BTreeMap::<SymbolIdentity, BTreeSet<String>>::new();
     let mut backward = std::collections::BTreeMap::<SymbolIdentity, BTreeSet<String>>::new();
     for edge in &map.reference_analysis.edges {
-        if edge.kind != ReferenceKind::Disassembly {
+        if !matches!(
+            edge.kind,
+            ReferenceKind::Disassembly | ReferenceKind::LiteralPool
+        ) {
             continue;
         }
         forward
@@ -473,7 +536,7 @@ pub(super) fn static_edges(map: &mut FineGrainedSymbolMap, path: &Path, arm: boo
                 map.reference_analysis.edges.push(ReferenceEdge {
                     source,
                     target,
-                    kind: ReferenceKind::StaticData,
+                    kind: edge.kind,
                     offset: Some(edge.offset),
                 });
             }
@@ -581,7 +644,7 @@ mod tests {
         );
         let disassembly = "00000100 <ctor>:\n\
             100:\taddi\ta5,a5,-248 # 1f008 <_ZTV1A+0x8>\n";
-        assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
+        assert_eq!(attribute_disassembly(&mut map, disassembly, false, None), 1);
         let edge = &map.reference_analysis.edges[0];
         assert_eq!(edge.kind, ReferenceKind::Disassembly);
         assert_eq!(edge.target.name, "_ZTV1A");
@@ -606,7 +669,11 @@ mod tests {
             "l32r\ta8, 1f600 <_iram_text_start+0x1fc>",
         ] {
             let text = format!("00000100 <caller>:\n 100:\t{line}\n");
-            assert_eq!(attribute_disassembly(&mut map, &text, false), 0, "{line}");
+            assert_eq!(
+                attribute_disassembly(&mut map, &text, false, None),
+                0,
+                "{line}"
+            );
         }
     }
     #[test]
@@ -624,7 +691,12 @@ mod tests {
         map.symbols.push(map.symbols[1].clone());
         map.symbols[1].output_section = Some(".bss".into());
         map.symbols[2].output_section = Some(".tbss".into());
-        attribute_disassembly(&mut map, "100 <caller>:\n 100: load 200 <state>\n", false);
+        attribute_disassembly(
+            &mut map,
+            "100 <caller>:\n 100: load 200 <state>\n",
+            false,
+            None,
+        );
         assert!(map.symbols.iter().all(|s| s.called_by.is_empty()));
         assert_eq!(map.symbols[0].references_to, ["state"]);
     }
@@ -647,7 +719,8 @@ mod tests {
             attribute_disassembly(
                 &mut map,
                 "00000100 <caller>:\n 100: call 200 <target>\n",
-                false
+                false,
+                None
             ),
             1
         );
@@ -668,7 +741,8 @@ mod tests {
             attribute_disassembly(
                 &mut map,
                 "00000100 <caller>:\n 100: call 400 <rom_func>\n",
-                false
+                false,
+                None
             ),
             1
         );
@@ -693,7 +767,7 @@ mod tests {
         let disassembly = "403763f4 <call_start_cpu0>:\n\
             403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
             403763fd:\t0008e0        \tcallx8\ta8\n";
-        assert_eq!(attribute_disassembly(&mut map, disassembly, false), 1);
+        assert_eq!(attribute_disassembly(&mut map, disassembly, false, None), 1);
         let target = map
             .symbols
             .iter()
@@ -720,7 +794,11 @@ mod tests {
                 vec![],
             );
             let text = format!("00000100 <caller>:\n 100:\t{line}\n");
-            assert_eq!(attribute_disassembly(&mut map, &text, false), 0, "{line}");
+            assert_eq!(
+                attribute_disassembly(&mut map, &text, false, None),
+                0,
+                "{line}"
+            );
         }
     }
     #[test]
@@ -736,7 +814,7 @@ mod tests {
             vec![],
         );
         let text = "00000100 <caller>:\n 100:\tbl\t0 <itcm_first>\n";
-        assert_eq!(attribute_disassembly(&mut map, text, true), 1);
+        assert_eq!(attribute_disassembly(&mut map, text, true, None), 1);
     }
     #[test]
     fn a_disassembly_header_inside_the_image_is_a_source_without_a_row() {
@@ -760,7 +838,7 @@ Linker script and memory map
             ranges,
         );
         let text = "00000000 <__vectors>:\n 0:\tjmp\t0xaae <__vector_16>\n";
-        assert_eq!(attribute_disassembly(&mut map, text, false), 1);
+        assert_eq!(attribute_disassembly(&mut map, text, false, None), 1);
         let edge = &map.reference_analysis.edges[0];
         assert_eq!(edge.source.name, "__vectors");
         assert_eq!(edge.source.source, "elf");
@@ -787,7 +865,7 @@ Linker script and memory map
             ranges,
         );
         let text = "000f000 <stray>:\n f000:\tjmp\t0xaae <__vector_16>\n";
-        assert_eq!(attribute_disassembly(&mut map, text, false), 0);
+        assert_eq!(attribute_disassembly(&mut map, text, false, None), 0);
     }
 
     #[test]
