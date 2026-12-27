@@ -93,10 +93,10 @@ impl SamLinker {
         if self.mcu_config.required_link_symbols.is_empty() {
             return Ok(());
         }
-        let map = crate::linker::LinkerBase::analyze_symbols(&self.size_path, elf_path).await?;
+        let names = crate::symbol_analyzer::read_defined_symbol_names(elf_path)?;
         let missing = missing_required_symbols(
             &self.mcu_config.required_link_symbols,
-            map.symbols.iter().map(|entry| entry.name.as_str()),
+            names.iter().map(|name| name.as_str()),
         );
         if missing.is_empty() {
             return Ok(());

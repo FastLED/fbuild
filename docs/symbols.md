@@ -7,6 +7,11 @@ build orchestrator emits when you pass `--symbol-analysis` to
 `fbuild build`, but as a standalone subcommand that works against any
 ELF — fbuild-built, PlatformIO-built, or hand-compiled.
 
+`--symbol-analysis` writes that same report — the same analyzer, the same
+text — to `symbol_analysis.txt` in the build directory (or to your
+`--symbol-analysis-path`), so the totals in a build log and in a later
+`fbuild symbols` run cannot disagree (FastLED/fbuild#2671).
+
 ## TL;DR
 
 Point it at a project directory:
