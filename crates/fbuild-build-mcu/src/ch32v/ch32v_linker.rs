@@ -109,7 +109,7 @@ impl Ch32vLinker {
             "-o".to_string(),
             elf_path.to_string_lossy().to_string(),
         ]);
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(map_path));
 
         args.extend(
             objects
@@ -461,6 +461,37 @@ mod tests {
         assert!(
             !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
             "{args:?}"
+        );
+    }
+
+    /// FastLED/fbuild#2657: the CH32V link line must ask for the Cross
+    /// Reference Table next to the map, or `fbuild bloat` reports no
+    /// `referenced_by` for every symbol.
+    #[test]
+    fn link_args_request_the_cross_reference_table() {
+        let linker = Ch32vLinker::new(
+            PathBuf::from("gcc"),
+            PathBuf::from("ar"),
+            PathBuf::from("objcopy"),
+            PathBuf::from("size"),
+            PathBuf::from("link.ld"),
+            get_ch32v_config_for_mcu("ch32v003").unwrap(),
+            BuildProfile::Release,
+            None,
+            None,
+            false,
+        );
+        let args = linker.build_link_args(
+            &[],
+            &[],
+            Path::new("firmware.elf"),
+            Path::new("firmware.map"),
+            &LinkExtraArgs::default(),
+        );
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::CREF_FLAG),
+            "expected {}. Args: {args:?}",
+            crate::linker::CREF_FLAG
         );
     }
 }

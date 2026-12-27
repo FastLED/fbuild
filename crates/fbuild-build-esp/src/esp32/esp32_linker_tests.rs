@@ -197,6 +197,14 @@ fn test_esp32_link_command_emits_linker_map_next_to_elf() {
         "expected -Wl,-Map=/build/firmware.map next to firmware.elf. Args: {:?}",
         args,
     );
+    // FastLED/fbuild#2657: `--cref` is what puts the Cross Reference Table in
+    // that map, and `referenced_by` is empty without it.
+    assert!(
+        args.iter().any(|a| a == crate::linker::CREF_FLAG),
+        "expected {} so the map carries a Cross Reference Table. Args: {:?}",
+        crate::linker::CREF_FLAG,
+        args,
+    );
 }
 
 #[test]

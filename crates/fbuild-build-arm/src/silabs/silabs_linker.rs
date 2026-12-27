@@ -89,7 +89,7 @@ impl Linker for SilabsLinker {
 
         // Always emit a linker map next to firmware.elf for debugging (#305).
         let map_path = output_dir.join("firmware.map");
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects first
         for obj in objects {

@@ -570,7 +570,7 @@ impl Esp32Linker {
         // `fbuild bloat` / `fbuild symbols` for archive / object / section
         // attribution (#491, #508).
         let map_path = elf_path.with_extension("map");
-        link_args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        link_args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects
         for obj in objects {

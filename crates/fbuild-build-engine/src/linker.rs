@@ -61,6 +61,24 @@ where
     Some(output_dir)
 }
 
+/// GNU `ld` writes the `Cross Reference Table` block only when `--cref` is on
+/// the command line, and it is off by default (FastLED/fbuild#2657). That
+/// table is the only source of `referenced_by` and the object-level
+/// back-reference graph in `fbuild bloat` / `fbuild symbols`, so every
+/// platform linker emits this flag next to `-Wl,-Map=`.
+pub const CREF_FLAG: &str = "-Wl,--cref";
+
+/// Linker-map attribution flags for `map_path`: the map itself
+/// (`-Wl,-Map=<path>`) and [`CREF_FLAG`]. Emitted by every platform linker so
+/// `fbuild bloat` / `fbuild symbols` always find archive + object attribution
+/// and back-references in the map (FastLED/fbuild#305, #2657).
+pub fn map_attribution_flags(map_path: &Path) -> Vec<String> {
+    vec![
+        format!("-Wl,-Map={}", map_path.to_string_lossy()),
+        CREF_FLAG.to_string(),
+    ]
+}
+
 /// Result of a link operation.
 #[derive(Debug)]
 pub struct LinkResult {
