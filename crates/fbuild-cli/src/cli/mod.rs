@@ -11,6 +11,7 @@
 
 pub mod args;
 pub mod bloat_lookup;
+mod bloat_symbol;
 pub mod boards;
 pub mod bringup;
 pub mod build;

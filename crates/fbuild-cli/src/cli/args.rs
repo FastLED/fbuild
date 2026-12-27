@@ -1300,6 +1300,10 @@ pub enum BloatCmd {
     /// `fbuild symbols` (#459) outward, applying cross-archive
     /// termination + per-node fan-out caps + collapse-archive rules
     /// so dense hubs like `printf` stay readable.
+    ///
+    /// An unknown symbol is an error (exit 1), and several matches are
+    /// an error (exit 2) naming the qualified selectors — never a
+    /// one-node graph (FastLED/fbuild#2658).
     Graph {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).
@@ -1352,6 +1356,13 @@ pub enum BloatCmd {
     /// substring search; `--symbol-mangled` is always exact. Either
     /// name can match multiple symbols; append `@0xADDRESS` or
     /// `@0xADDRESS@SECTION` for overlapping output sections.
+    ///
+    /// Machine output (FastLED/fbuild#2658): stdout carries exactly one
+    /// JSON envelope `{status: hit|ambiguous|miss, query, matches: [...]}`
+    /// and nothing else; diagnostics go to stderr. Exit codes: 0 hit,
+    /// 1 miss, 2 ambiguous (several rows matched; re-run with a
+    /// qualified `name@0xADDRESS`).
+    #[command(group = clap::ArgGroup::new("lookup_key").required(true))]
     Lookup {
         /// ELF file OR project directory (same resolution as
         /// `fbuild symbols`).
