@@ -238,7 +238,7 @@ impl Linker for Esp8266Linker {
         if let Some(profile) = self.mcu_config.profiles.get(self.profile.as_dir_name()) {
             args.extend(profile.link_flags.iter().cloned());
         }
-        args.extend(extra.flags.iter().cloned());
+        args.extend(extra.resolved_flags());
 
         // Build output dir â€” contains generated local.eagle.app.v6.common.ld
         args.push(format!("-L{}", output_dir.to_string_lossy()));
@@ -339,6 +339,18 @@ impl Linker for Esp8266Linker {
         .await?;
 
         if !result.success() {
+            // Bloat-analysis recovery: `resolved_flags` asked GNU ld for
+            // `--noinhibit-exec`, which writes firmware.elf even when a region
+            // overflows, and only the exit status reports the overflow. Keep
+            // the ELF so the bloat pipeline can measure it
+            // (FastLED/fbuild#594, FastLED/fbuild#2656).
+            if let Some(elf) = crate::linker::LinkerBase::over_budget_elf(extra, &elf_path) {
+                tracing::warn!(
+                    "bloat-analysis: xtensa-lx106-elf-gcc returned non-zero but firmware.elf survived; \
+                     proceeding with bloat measurement"
+                );
+                return Ok(elf);
+            }
             return Err(fbuild_core::FbuildError::BuildFailed(format!(
                 "xtensa-lx106-elf-gcc link failed:\n{}",
                 result.stderr
@@ -496,5 +508,46 @@ mod tests {
         assert_eq!(linker.max_flash, Some(4_194_304));
         assert_eq!(linker.max_ram, Some(81_920));
         assert_eq!(linker.flash_mode, "dio");
+    }
+    /// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
+    /// needs `-Wl,--noinhibit-exec` on this platform's argv too — it used to be
+    /// pushed by the generic ARM linker alone.
+    #[test]
+    fn bloat_analysis_appends_noinhibit_exec_flag() {
+        let linker = Esp8266Linker::new(
+            PathBuf::from("/bin/xtensa-lx106-elf-gcc"),
+            PathBuf::from("/bin/xtensa-lx106-elf-ar"),
+            PathBuf::from("/bin/xtensa-lx106-elf-objcopy"),
+            PathBuf::from("/bin/xtensa-lx106-elf-size"),
+            PathBuf::from("/sdk/lib"),
+            PathBuf::from("/sdk/lib/NONOSDK305"),
+            PathBuf::from("/sdk/ld"),
+            LinkerScripts::single(PathBuf::from("/sdk/ld"), "eagle.flash.4m1m.ld"),
+            get_esp8266_config().unwrap(),
+            BuildProfile::Release,
+            Some("dio".to_string()),
+            "40m",
+            Some(4_194_304),
+            Some(81_920),
+            false,
+        );
+        let args = linker.link_command(
+            &[],
+            &[],
+            Path::new("out"),
+            &LinkExtraArgs {
+                bloat_analysis: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
+        let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+        assert!(
+            !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
     }
 }

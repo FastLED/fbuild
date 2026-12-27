@@ -133,6 +133,31 @@ impl LinkExtraArgs {
     }
 }
 
+/// GNU ld flag that writes the image even when a memory region overflows.
+///
+/// The link still exits non-zero, so every platform linker keeps the ELF it
+/// produced through [`LinkerBase::over_budget_elf`] when `--bloat-analysis`
+/// asked for it (FastLED/fbuild#594, FastLED/fbuild#2656).
+pub const NOINHIBIT_EXEC: &str = "-Wl,--noinhibit-exec";
+
+impl LinkExtraArgs {
+    /// Link flags the argv should carry: the caller's flags plus, under
+    /// `--bloat-analysis`, `-Wl,--noinhibit-exec`.
+    ///
+    /// Every platform linker appends these, so bloat-analysis keeps an
+    /// over-budget ELF on AVR, ESP32, ESP8266, Teensy, SAMD, nRF52, Silabs,
+    /// Renesas, CH32V and generic ARM alike — it used to reach only the
+    /// generic ARM linker (FastLED/fbuild#2656). A caller that already passed
+    /// the flag gets it once.
+    pub fn resolved_flags(&self) -> Vec<String> {
+        let mut flags = self.flags.clone();
+        if self.bloat_analysis && !flags.iter().any(|flag| flag == NOINHIBIT_EXEC) {
+            flags.push(NOINHIBIT_EXEC.to_string());
+        }
+        flags
+    }
+}
+
 /// Check whether `elf_path` is newer than every file in `inputs`.
 ///
 /// Returns `true` when the ELF can be reused (no input was modified since
@@ -530,6 +555,24 @@ pub struct LinkerBase {
 }
 
 impl LinkerBase {
+    /// The ELF a bloat-analysis link left behind despite a non-zero exit.
+    ///
+    /// `--bloat-analysis` passes `-Wl,--noinhibit-exec`, so GNU ld writes
+    /// `firmware.elf` even when a region overflows and only the exit status
+    /// reports it. Linkers call this before turning that exit into an error:
+    /// `Some(path)` means the ELF survived and the bloat pipeline can measure
+    /// it (FastLED/fbuild#594, FastLED/fbuild#2656). `None` — no bloat mode,
+    /// no ELF, or an empty one — keeps the failure fatal.
+    pub fn over_budget_elf(extra: &LinkExtraArgs, elf_path: &Path) -> Option<PathBuf> {
+        if !extra.bloat_analysis {
+            return None;
+        }
+        match std::fs::metadata(elf_path) {
+            Ok(metadata) if metadata.len() > 0 => Some(elf_path.to_path_buf()),
+            _ => None,
+        }
+    }
+
     /// Put archive inputs in one GNU ld rescan group. Some platform configs
     /// already add group markers around their libraries; fold those into the
     /// outer group so project archives participate in the same rescan.

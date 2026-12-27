@@ -79,7 +79,7 @@ impl Linker for SilabsLinker {
         if let Some(profile) = self.mcu_config.get_profile(self.profile.as_dir_name()) {
             args.extend(profile.link_flags.iter().cloned());
         }
-        args.extend(extra.flags.iter().cloned());
+        args.extend(extra.resolved_flags());
 
         args.extend([
             format!("-T{}", self.linker_script_path.display()),
@@ -170,6 +170,18 @@ impl Linker for SilabsLinker {
         .await?;
 
         if !result.success() {
+            // Bloat-analysis recovery: `resolved_flags` asked GNU ld for
+            // `--noinhibit-exec`, which writes firmware.elf even when a region
+            // overflows, and only the exit status reports the overflow. Keep
+            // the ELF so the bloat pipeline can measure it
+            // (FastLED/fbuild#594, FastLED/fbuild#2656).
+            if let Some(elf) = crate::linker::LinkerBase::over_budget_elf(extra, &elf_path) {
+                tracing::warn!(
+                    "bloat-analysis: arm-none-eabi-gcc returned non-zero but firmware.elf survived; \
+                     proceeding with bloat measurement"
+                );
+                return Ok(elf);
+            }
             return Err(fbuild_core::FbuildError::BuildFailed(format!(
                 "arm-none-eabi-gcc link failed:\n{}",
                 result.stderr
@@ -296,6 +308,44 @@ mod tests {
                 .linker_script_path
                 .to_string_lossy()
                 .contains("efr32mg24")
+        );
+    }
+    /// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
+    /// needs `-Wl,--noinhibit-exec` on this platform's argv too — it used to be
+    /// pushed by the generic ARM linker alone.
+    #[test]
+    fn bloat_analysis_appends_noinhibit_exec_flag() {
+        let linker = SilabsLinker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/silabs/efr32mg24.ld"),
+            None,
+            Vec::new(),
+            get_silabs_config_for_mcu("efr32mg24").unwrap(),
+            BuildProfile::Release,
+            Some(1572864),
+            Some(262144),
+            false,
+        );
+        let args = linker.link_command(
+            &[],
+            &[],
+            Path::new("out"),
+            &LinkExtraArgs {
+                bloat_analysis: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
+        let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+        assert!(
+            !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
         );
     }
 }
