@@ -21,24 +21,43 @@ fn identity(map: &FineGrainedSymbolMap, name: &str, address: u64, arm: bool) -> 
         })
 }
 
-pub(super) fn attribute_disassembly(
-    map: &mut FineGrainedSymbolMap,
-    text: &str,
-    arm: bool,
-) -> usize {
-    let index: std::collections::BTreeMap<_, _> = map
-        .symbols
-        .iter()
-        .filter(|s| s.source == "nm")
-        .map(|s| {
-            (
-                (s.mangled.clone(), normalized(s.address, arm)),
-                SymbolIdentity::from(s),
-            )
-        })
-        .collect();
-    let resolve = |name: &str, address: u64| {
-        index
+/// `nm` rows keyed by name and start address, so an annotation that names a
+/// symbol at an interior offset can resolve to the row that covers it.
+///
+/// A constructor loads a vtable at its ABI address point (two pointer words
+/// in), so the load is always interior and the vtable otherwise has no
+/// incoming edge (FastLED/fbuild#2668).
+struct NmRows {
+    exact: std::collections::BTreeMap<(String, u64), SymbolIdentity>,
+    ranges: std::collections::BTreeMap<String, Vec<(u64, u64, SymbolIdentity)>>,
+}
+
+impl NmRows {
+    fn new(map: &FineGrainedSymbolMap, arm: bool) -> Self {
+        let mut exact = std::collections::BTreeMap::new();
+        let mut ranges: std::collections::BTreeMap<String, Vec<(u64, u64, SymbolIdentity)>> =
+            std::collections::BTreeMap::new();
+        for symbol in map.symbols.iter().filter(|s| s.source == "nm") {
+            let start = normalized(symbol.address, arm);
+            let row = SymbolIdentity::from(symbol);
+            exact.insert((symbol.mangled.clone(), start), row.clone());
+            if symbol.size > 0 {
+                ranges.entry(symbol.mangled.clone()).or_default().push((
+                    start,
+                    start + symbol.size,
+                    row,
+                ));
+            }
+        }
+        for candidates in ranges.values_mut() {
+            candidates.sort_by_key(|(start, _, _)| *start);
+        }
+        Self { exact, ranges }
+    }
+
+    /// The `nm` row a name is reported at, or an external identity.
+    fn resolve(&self, name: &str, address: u64) -> SymbolIdentity {
+        self.exact
             .get(&(name.to_string(), address))
             .cloned()
             .unwrap_or_else(|| SymbolIdentity {
@@ -46,38 +65,68 @@ pub(super) fn attribute_disassembly(
                 address,
                 source: "external".into(),
             })
-    };
-    // Rows by name and address range, so an annotation that names a symbol at
-    // an interior offset can resolve to the row that covers it. A constructor
-    // loads a vtable at its ABI address point (two pointer words in), so the
-    // load is always interior and the vtable otherwise has no incoming edge
-    // (FastLED/fbuild#2668).
-    let mut ranges: std::collections::BTreeMap<String, Vec<(u64, u64, SymbolIdentity)>> =
-        std::collections::BTreeMap::new();
-    for symbol in map
-        .symbols
-        .iter()
-        .filter(|s| s.source == "nm" && s.size > 0)
-    {
-        let start = normalized(symbol.address, arm);
-        ranges.entry(symbol.mangled.clone()).or_default().push((
-            start,
-            start + symbol.size,
-            SymbolIdentity::from(symbol),
-        ));
     }
-    for candidates in ranges.values_mut() {
-        candidates.sort_by_key(|(start, _, _)| *start);
-    }
-    let interior = |name: &str, base: u64| -> Option<SymbolIdentity> {
-        let candidates = ranges.get(name)?;
+
+    /// The nearest row of `name` whose `[start, start + size)` covers `base`.
+    fn covering(&self, name: &str, base: u64) -> Option<SymbolIdentity> {
+        let candidates = self.ranges.get(name)?;
         let position = candidates.partition_point(|(start, _, _)| *start <= base);
         candidates[..position]
             .iter()
             .rev()
             .find(|(_, end, _)| base < *end)
             .map(|(_, _, id)| id.clone())
+    }
+}
+
+/// An address-qualified annotation on a disassembly instruction, e.g.
+/// `# 100cc <_ZTV7Derived+0x8>` or `l32r a8, 1f600 <_iram_text_start+0x1fc>`.
+struct Annotation<'a> {
+    name: &'a str,
+    /// The `+0xN` interior offset the annotation names, when it carries one.
+    offset: Option<u64>,
+    address: u64,
+}
+
+/// Parse an instruction's trailing `<...>` annotation. `-0x`, `@plt` and
+/// `$...` forms name no row they start inside and are dropped.
+fn parse_annotation(instruction: &str) -> Option<Annotation<'_>> {
+    let close = instruction.rfind('>')?;
+    let open = instruction[..close].rfind('<')?;
+    let annotation = &instruction[open + 1..close];
+    if annotation.ends_with("@plt") || annotation.starts_with('$') {
+        return None;
+    }
+    // `<name+0x8>` names a symbol at an interior offset: a vtable's ABI address
+    // point, or a data row picked out of a larger object. Keep dropping `-0x`
+    // annotations (a branch one byte back, or the end of a preceding function).
+    let (name, offset) = match annotation.rsplit_once("+0x") {
+        Some((name, offset)) => match u64::from_str_radix(offset, 16) {
+            Ok(offset) => (name, Some(offset)),
+            Err(_) => return None,
+        },
+        None if annotation.contains("-0x") => return None,
+        None => (annotation, None),
     };
+    let address_text = instruction[..open].split_whitespace().last()?;
+    // Xtensa prints an `l32r` literal's value as `(4200cee4 <name>)`.
+    let address_text = address_text
+        .trim_start_matches('(')
+        .trim_start_matches("0x");
+    let address = u64::from_str_radix(address_text, 16).ok()?;
+    Some(Annotation {
+        name,
+        offset,
+        address,
+    })
+}
+
+pub(super) fn attribute_disassembly(
+    map: &mut FineGrainedSymbolMap,
+    text: &str,
+    arm: bool,
+) -> usize {
+    let rows = NmRows::new(map, arm);
     let mut current: Option<SymbolIdentity> = None;
     let mut seen: BTreeSet<(SymbolIdentity, SymbolIdentity, Option<u64>)> = BTreeSet::new();
     for line in text.lines() {
@@ -91,7 +140,7 @@ pub(super) fn attribute_disassembly(
                 u64::from_str_radix(header.0.trim_start_matches("0x"), 16),
                 header.1.strip_suffix('>'),
             ) {
-                current = Some(resolve(name, normalized(address, arm)));
+                current = Some(rows.resolve(name, normalized(address, arm)));
                 continue;
             }
         }
@@ -104,52 +153,26 @@ pub(super) fn attribute_disassembly(
         let Some((_, instruction)) = trimmed.split_once(':') else {
             continue;
         };
-        let Some(close) = instruction.rfind('>') else {
+        let Some(annotation) = parse_annotation(instruction) else {
             continue;
         };
-        let Some(open) = instruction[..close].rfind('<') else {
-            continue;
-        };
-        let annotation = &instruction[open + 1..close];
-        if annotation.ends_with("@plt") || annotation.starts_with('$') {
-            continue;
-        }
-        // `<name+0x8>` names a symbol at an interior offset: a vtable's ABI
-        // address point, or a data row picked out of a larger object. Keep
-        // dropping `-0x` annotations (a branch one byte back, or the end of a
-        // preceding function), which name no row they start inside.
-        let (name, interior_offset) = match annotation.rsplit_once("+0x") {
-            Some((name, offset)) => match u64::from_str_radix(offset, 16) {
-                Ok(offset) => (name, Some(offset)),
-                Err(_) => continue,
-            },
-            None if annotation.contains("-0x") => continue,
-            None => (annotation, None),
-        };
-        let Some(address_text) = instruction[..open].split_whitespace().last() else {
-            continue;
-        };
-        // Xtensa prints an `l32r` literal's value as `(4200cee4 <name>)`.
-        let address_text = address_text
-            .trim_start_matches('(')
-            .trim_start_matches("0x");
-        let Ok(address) = u64::from_str_radix(address_text, 16) else {
-            continue;
-        };
-        let (target, offset) = match interior_offset {
+        let (target, offset) = match annotation.offset {
             Some(offset) => {
                 // Only an offset landing inside a reported row is evidence; a
                 // branch within the same function, or a linker marker without a
                 // row, stays dropped.
-                let Some(base) = address.checked_sub(offset) else {
+                let Some(base) = annotation.address.checked_sub(offset) else {
                     continue;
                 };
-                let Some(target) = interior(name, normalized(base, arm)) else {
+                let Some(target) = rows.covering(annotation.name, normalized(base, arm)) else {
                     continue;
                 };
                 (target, Some(offset))
             }
-            None => (resolve(name, normalized(address, arm)), None),
+            None => (
+                rows.resolve(annotation.name, normalized(annotation.address, arm)),
+                None,
+            ),
         };
         // A null pointer, printed with the name of a symbol whose value is 0.
         if target.address == 0 && target.source == "external" {
