@@ -39,6 +39,9 @@ libraries = [{ path = "dylints/fbuild_dylints" }]
 # no longer carries cargo-zigbuild or cargo-xwin for any of them.
 # See agents/docs/cross-compilation.md.
 [workspace.metadata.soldr]
+# The root builds on a nightly; rejecting `#![feature(...)]` in workspace crates
+# keeps a return to stable possible.
+allow_features = []
 targets = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
@@ -57,11 +60,10 @@ targets = [
 steps = ["fmt", "clippy", "dylint"]
 
 [workspace.package]
-version = "2.5.60"
+version = "2.5.61"
 edition = "2021"
 rust-version = "1.98.1"
 license = "AGPL-3.0-only"
-repository = "https://github.com/fastled/fbuild"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "fs", "signal"] }
@@ -77,10 +79,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-hyper = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "stream", "rustls-tls"] }
 semver = "1"
-tokio-serial = "5"
 # `usbportinfo-interface` exposes `UsbPortInfo.interface` (the composite
 # `MI_xx` index), used by fbuild-serial's Windows enumerator to disambiguate
 # multi-function devices (e.g. Teensy Serial vs Serial+MIDI). FastLED/fbuild#962.
@@ -99,6 +99,7 @@ zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 xz2 = "0.1"
 bzip2 = "0.5"
 zstd = "0.13"
+cpp_demangle = "0.5"
 bytes = "1"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
@@ -336,13 +337,19 @@ codegen-units = 1
 # It only reads the dynamic symbol table, so the full `release` optimization and
 # `split-debuginfo = "packed"` are pure wall-clock there -- measured 16+ min cold
 # for the daemon alone. soldr's `_build-and-test.yml` uses the same shape.
+# The workspace crates stay at `opt-level = 2`: below that rustc does not inline
+# across crates, and an error that only an optimizing build reports stays hidden
+# until the release. Dependencies need no such check.
 [profile.ci-release]
 inherits = "release"
-opt-level = 1
+opt-level = 2
 lto = false
 codegen-units = 16
 debug = false
 strip = "symbols"
+
+[profile.ci-release.package."*"]
+opt-level = 1
 
 [workspace.lints.clippy]
 cognitive_complexity = "warn"
@@ -353,3 +360,9 @@ await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 await_holding_invalid_type = "deny"
 large_futures = "warn"
+# RUST-036 (issue #2637): a concurrent caller makes create_dir fail on an
+# existing directory. RUST-037 (let_underscore_must_use) is sized there, not
+# adopted yet: it flags ~81 sites in fbuild-core alone.
+create_dir = "deny"
+# One guarded SQLite open; the allowlist lives in .clippy.toml.
+disallowed_methods = "deny"

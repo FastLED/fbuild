@@ -21,6 +21,10 @@ fn index_path(cache_root: &std::path::Path) -> PathBuf {
 /// Hand-craft the legacy schema that production caches from before the
 /// `leases.refcount` column existed. No `refcount`, no `schema_migrations`
 /// table, but a legacy `cache_meta.schema_version = '1'` marker.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "raw connection: writes the pre-refcount schema the production open must migrate"
+)]
 fn seed_legacy_schema(db_path: &std::path::Path) {
     std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
     let raw = Connection::open(db_path).unwrap();

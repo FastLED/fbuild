@@ -27,6 +27,7 @@ PlatformIO-compatible test projects for each supported hardware platform. Each s
 | `esp32p4/` | ESP32-P4 | RISC-V | Arduino |
 | `esp32s2/` | ESP32-S2 | Xtensa LX7 | Arduino |
 | `esp32s3/` | ESP32-S3 | Xtensa LX7 | Arduino |
+| `esp32s3_pie/` | ESP32-S3 | Xtensa LX7 | Arduino (PIE inline assembly, run in QEMU) |
 | `esp8266/` | ESP8266 | Xtensa L106 | Arduino |
 | `leonardo/` | ATmega32U4 | AVR | Arduino |
 | `mega/` | ATmega2560 | AVR | Arduino |

@@ -100,6 +100,15 @@ mod tests {
 """
         self.assertEqual(guard.scan_text("crates/demo/src/lib.rs", source), [])
 
+    def test_daemon_test_module_file_name_is_allowed(self):
+        source = 'let body = r#"{"status":"healthy","pid":42}"#;'
+        self.assertEqual(
+            guard.scan_text("crates/demo/src/spawn_watch_tests.rs", source), []
+        )
+        self.assertIn(
+            "VID/PID field", self.reasons("crates/demo/src/spawn_watch.rs", source)
+        )
+
     def test_test_path_and_frozen_fixture_are_allowed(self):
         source = "const ID: (u16, u16) = (0x1234, 0x5678);"
         self.assertEqual(guard.scan_text("crates/demo/tests/fixture.rs", source), [])

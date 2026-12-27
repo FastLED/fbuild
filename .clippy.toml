@@ -15,3 +15,10 @@ await-holding-invalid-types = [
 # state); 32 KiB still catches real mistakes such as a 64 KiB stack buffer
 # held across `.await`.
 future-size-threshold = 32768
+
+# RUST-036: the only production SQLite open must configure busy_timeout
+# before switching to WAL (CacheIndex::open_and_init).
+disallowed-methods = [
+    { path = "rusqlite::Connection::open", reason = "use CacheIndex::open_and_init so busy_timeout and WAL are configured" },
+    { path = "rusqlite::Connection::open_with_flags", reason = "use CacheIndex::open_and_init so busy_timeout and WAL are configured" },
+]

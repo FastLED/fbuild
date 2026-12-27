@@ -60,7 +60,7 @@ The four rules an agent must internalize before doing anything else (all listed 
 - **Always use a globally-installed `soldr` to execute Rust commands.** Bare cargo/rustc and legacy `uv run cargo` shims are blocked by hook. soldr uses `rustup which` to pick the rustup-managed toolchain from `rust-toolchain.toml`. The standard Cargo path is `soldr cargo ...`, so repo Rust builds get soldr's managed zccache path by default; do not add repo-specific `RUSTC_WRAPPER` wiring for normal builds. Install soldr globally via `uv tool install soldr` (or see https://github.com/zackees/soldr).
 - **Always use `uv` for Python.** Bare `python`/`pip` are blocked by hook. Use `uv run ...` or `uv pip ...`.
 - **All Python must pass basedpyright.** Every tracked `.py` is type-checked by `ci/check_python_types.py` (pinned basedpyright, `[tool.basedpyright]` in `pyproject.toml`, `standard` mode, zero errors and warnings) in `check-ubuntu.yml`, and the PostToolUse lint hook checks each edited `.py`. Fix the type, don't silence it: a `# pyright: ignore[rule]` must name the rule, and an unnecessary one is itself an error. Tighten the mode, never loosen it.
-- MSRV: 1.98.1 | Edition: 2021 | Toolchain: 1.98.1 pinned in `rust-toolchain.toml` (clippy + rustfmt)
+- MSRV: 1.98.1 | Edition: 2021 | Toolchain: nightly-2026-11-13 pinned in `rust-toolchain.toml` (clippy + rustfmt), the same nightly as `dylints/`; unstable features are rejected
 - CI hosts: Linux and Windows for routine PRs and `main`; `ci-full` and release
   validation also run tests on hosted Intel and Apple Silicon macOS. All warnings
   denied (`RUSTFLAGS="-D warnings"`). Every apple-darwin release binary is still
@@ -80,28 +80,17 @@ Dell pool through a Signal lease (fleet rule RUN-007, forge-ci/ci.yml#633).
 Each heavy job `needs:` its own selector job that runs
 `forge-ci/ci.yml/actions/pool-select` with `source: lease`,
 `lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}`, a distinct `lease-job` and
-a hosted `fallback:`; the selector has `id-token: write` and
-`timeout-minutes: 2`. Never give a heavy job a bare `[self-hosted, forge-pool]`
-/ `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
+`fallback: ${{ vars.FORGE_POOL_LABELS }}`; the selector has `id-token: write`
+and `timeout-minutes: 2`. A `lease-job` must be unique within a run: the ledger
+answers a repeated key with the same lease, so matrix legs and repeated calls
+would wait for each other. A declined lease falls back to the Dell pool, not to
+a hosted runner (#2276); a job runs hosted only when its selector is skipped
+(forks, or no pool configured) or fails. Never give a heavy job a bare
+`[self-hosted, forge-pool]` / `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
 path (no lease, `internal` trust, read-only tenant caches, no repo-cache
 snapshot). A reusable workflow's caller must grant `id-token: write`. Cook and
-dependency caches are on when `runner.environment == 'self-hosted'`; the hosted
-fallback keeps the conservative settings. `ci/test_pool_selector.py` guards this.
-
-## CI runs forge-ci first (RUN-007)
-
-Heavy CI jobs (build, test, clippy, dylint, compiling lint) run on the forge-ci
-Dell pool through a Signal lease (fleet rule RUN-007, forge-ci/ci.yml#633).
-Each heavy job `needs:` its own selector job that runs
-`forge-ci/ci.yml/actions/pool-select` with `source: lease`,
-`lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}`, a distinct `lease-job` and
-a hosted `fallback:`; the selector has `id-token: write` and
-`timeout-minutes: 2`. Never give a heavy job a bare `[self-hosted, forge-pool]`
-/ `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
-path (no lease, `internal` trust, read-only tenant caches, no repo-cache
-snapshot). A reusable workflow's caller must grant `id-token: write`. Cook and
-dependency caches are on when `runner.environment == 'self-hosted'`; the hosted
-fallback keeps the conservative settings. `ci/test_pool_selector.py` guards this.
+dependency caches are on when `runner.environment == 'self-hosted'`; hosted runs
+keep the conservative settings. `ci/test_pool_selector.py` guards this.
 
 ## Commands
 

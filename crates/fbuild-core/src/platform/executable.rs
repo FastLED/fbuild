@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn find_tool_accepts_an_extensionless_ape_on_windows_and_skips_directories() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("tool.exe")).unwrap();
+        std::fs::create_dir_all(dir.path().join("tool.exe")).unwrap();
         write_ape(&dir.path().join("tool"));
         assert_eq!(
             super::find_tool_in_for(WINDOWS, dir.path(), "tool"),

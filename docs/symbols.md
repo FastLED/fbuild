@@ -15,6 +15,11 @@ Point it at a project directory:
 fbuild symbols .
 ```
 
+`fbuild bloat .` is the same report under the `bloat` name (the parent
+`bloat` command runs it when no nested subcommand is given); the full
+flag surface — `--json`, `--output-dir`, the graph options — stays on
+`fbuild symbols`. FastLED/fbuild#2654.
+
 Or at an ELF directly:
 
 ```bash
@@ -26,11 +31,64 @@ No `--nm`. No `--cppfilt`. No manual ELF / map paths. Toolchain paths
 come from the `build_info.json` fbuild (or PlatformIO) wrote next to
 the ELF.
 
+## The linker map
+
+Archive and object names come from the linker map, `<elf>.map` or
+`firmware.map` beside the ELF, or the file given with `--map`. The map must
+describe the ELF: if the address or size of an output section differs, or the
+file is empty or not a GNU ld map, the command fails and names the difference.
+
+`--no-map` runs without a map. Without one, the report has no archive and
+object names, and `attribution.status` in the JSON is `unavailable`. If no map
+is found, a warning on stderr says so.
+
+## Flash and RAM
+
+The ELF section headers decide where a symbol lives. Initialised data and code
+that runs from RAM are stored in flash *and* take RAM, so they are in both
+tables. In `report.json`:
+
+| Field | Meaning |
+|---|---|
+| `image_flash` | bytes programmed into flash: all sections with contents, without AVR EEPROM, fuses and lock bits |
+| `static_ram` | RAM taken by variables and by code that runs from RAM, without heap, stack and `.tbss` (zeroed thread-local variables, of which each thread gets its own copy) |
+| `output_sections` | every section with `in_image`, `in_ram`, and how many of its bytes the symbols explain (`attributed`) or not (`unattributed`) |
+| `symbols[].in_image`, `symbols[].in_ram` | the same two facts for one symbol |
+| `total_flash`, `total_ram` | bytes covered by rows with `region` `flash` or `ram`. Each row has one region: RAM code is `flash`, initialised data is `ram`. Kept for existing size limits; prefer the fields above |
+
+`region` is `nvm` for AVR EEPROM, fuses and lock bits; they are in no total.
+
+## Bytes by archive
+
+The last table, and `rollups.by_archive` and `rollups.by_object` in
+`report.json`, count each address once per column across symbols marked
+`in_image` (flash) or `in_ram` (RAM). Two names of one function count once.
+Initialized data counts in both columns, unlike `total_flash` and `total_ram`.
+Unlike `image_flash` and `static_ram`, these sums omit bytes not covered by symbols.
+
+| Row | Meaning |
+|---|---|
+| `libfoo.a` | bytes from that archive |
+| `[objects not in an archive]` | the sketch, the core and LTO output; `by_object` names each object |
+| `(unattributed)` | a symbol whose object the map does not tell |
+| `(N more)`, `Total` | the archives that `--top` cut off, and the sum of all |
+
+**Merged strings.** The linker folds equal strings and constants of all objects
+into one pool. A pool of several objects is one symbol,
+`[merged strings] .flash.rodata`, without an object. Its `shares` say how much
+each object put in, in proportion to the sizes before merging, and the tables
+use these shares. `[string pool] main.cpp.o` holds the strings of one object.
+
+**LTO.** With `-flto` GCC compiles the program again at link time, and the map
+names only the partitions it did that in. They are shown as
+`[LTO partition N]`, and the report says how much of the flash is affected.
+Build without `-flto` to get numbers per library.
+
 ## Where toolchain paths come from
 
-The analyzer needs four binaries: `nm` (lists symbol sizes), `c++filt`
-(demangles C++ names), and optionally `readelf` / `objdump` for
-downstream tools. These are looked up in this order:
+The symbols come from the ELF's own symbol table; no `nm` is run unless
+`--nm` names one. Two tools are optional: `c++filt` (readable C++ names) and
+`objdump` (references between symbols). They are looked up in this order:
 
 1. **`--nm <path>` / `--cppfilt <path>` flags** (highest precedence;
    the user's explicit override always wins).
@@ -39,8 +97,10 @@ downstream tools. These are looked up in this order:
 3. **Auto-discovery** — walk up from the ELF's directory looking for
    `build_info.json` or `build_info_<env>.json`. Both fbuild and
    PlatformIO write one next to `platformio.ini`.
-4. **PATH lookup** of bare `nm` (and derive `c++filt` from its stem).
-5. Hard error with a message pointing at all four sources.
+4. **PATH lookup**: the tools beside the `nm` found there.
+
+A tool that is missing leaves its part of the report empty; it does not stop
+the report.
 
 `fbuild build` populates the `nm_path`, `cppfilt_path`, `readelf_path`,
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring
@@ -72,19 +132,30 @@ reads the toolchain paths from there. No `--nm` needed.
 ## Metadata selection and PATH fallback
 
 Multi-environment metadata selects the environment whose `prog_path` matches
-this ELF, or the ELF's `build/<env>/` directory (including nested build profiles).
+this ELF, or the ELF's `build/<env>/` directory (including nested build
+profiles such as `build/<env>/release/`). When nothing matches and the file
+carries exactly one environment, that environment is used with a note;
+otherwise the error names every environment and its `prog_path` together with
+the flags that settle the choice (`--environment`, `--build-info`). Pass
+`-e/--environment <name>` to pick one yourself; directory input then searches
+that environment's own `<env>` build subdirectory.
 Automatic discovery prefers the matching `build_info_<env>.json`, then
 `build_info.json`. Ambiguous
 metadata files or environments and malformed metadata are explicit errors;
 fbuild does not silently substitute host tools.
 
+For a directory input, a `prog_path` that names a file **outside** that
+directory is ignored with a warning: it belongs to the tree the project was
+copied from, and analysing it would report on a different build. Pass the ELF
+path itself to analyse another tree.
+
 An explicit `--nm` also selects its sibling `c++filt` and `objdump`, rather
 than mixing that toolchain with tools from build metadata. `--cppfilt` still
 has highest precedence.
 
-When no metadata exists, the analyzer falls back to bare `nm` on `PATH`,
-which works only for host ELFs. For a copied cross-toolchain ELF, pass
-`--nm` or `--build-info` explicitly.
+When no metadata exists, the tools on `PATH` are used, which work only for
+host ELFs. For a copied cross-toolchain ELF, pass `--nm` or `--build-info`
+explicitly to get readable names and references. The sizes are right either way.
 
 ## Schema: the `aliases` block
 
@@ -150,9 +221,13 @@ linked?" without grepping the map file by hand.
 
 `report.md` exposes the same data as a `Referenced by` column on the
 top-N tables, rendered as `archive(object)` strings truncated to the
-top three with a `(… and N more)` overflow. The cell is `-` when the
-linker map has no `Cross Reference Table` block — possible with older
-`ld` versions or when the build was linked with `-Wl,--no-cref`.
+top three with a `(… and N more)` overflow. Every platform's link line
+carries `-Wl,--cref` next to `-Wl,-Map=` (FastLED/fbuild#2657), so the
+table is always present in an fbuild-built map. When a map has no
+`Cross Reference Table` block — an ELF produced out of band, by an
+older `ld`, or linked with `-Wl,--no-cref` — every cell is `-` and the
+report prints `no cross-reference table in map: referenced_by
+unavailable` once.
 
 cref granularity is **archive-member (`.o`), not symbol** — that's a
 property of `ld --cref` itself. fbuild does not synthesize per-symbol
@@ -200,7 +275,7 @@ sanctioned answer is "use `fbuild bloat .` and skip the awk".
 - PR [#424] / PR [#427] — the fine-grained analyzer and map-derived
   rodata attribution this CLI drives.
 
-## Final-image reference evidence (schema 1)
+## Final-image reference evidence (schema 2)
 
 Reports include `reference_analysis` alongside the legacy name lists. Each
 analysis pass (`disassembly`, `static_data`, `object_references`) records
@@ -213,25 +288,42 @@ map-derived literal/string pools cannot be confused. Edge kinds are:
 
 - `disassembly`: an address-qualified symbol annotation in the final ELF's
   disassembly, which may be a code or data reference, not necessarily a call.
+- `literal_pool`: the value in the slot an ARM PC-relative load (`ldr rX,
+  [pc, #n]`) names. The annotation only identifies the slot, so the word is
+  read back from the image and resolved by the address it holds. A Thumb bit
+  means function code ([#2670](https://github.com/FastLED/fbuild/issues/2670)).
 - `static_data`: an absolute function pointer in an allocated Itanium vtable;
   `offset` is the pointer slot's byte offset from the owning vtable.
+- `data_pointer`: a word of a sized data object (a driver table, a callback
+  struct) that is exactly a function's entry address; `offset` is the word's
+  byte offset from the object's start ([#2670](https://github.com/FastLED/fbuild/issues/2670)).
 - `fragment_owner`: ownership recorded by the compiler's map input-section
-  name. This is attribution evidence, not proof of a runtime access.
+  name. This is attribution evidence, not proof of a runtime access. A
+  linker-merged string pool is reported as `[merged strings] <output section>`
+  and apportioned across the objects that contributed to it, so the function
+  whose section name the linker kept does not own the pool
+  ([#2651](https://github.com/FastLED/fbuild/issues/2651)).
 
 Allocated `V`/`v` weak objects are included and classified using their ELF
 sections. AVR's two-byte word-addressed function pointers and ARM's Thumb bit
 are handled explicitly. Relative vtables and function-descriptor ABIs are not
-reconstructed. Arbitrary integers in data are not guessed to be pointers.
+reconstructed. An integer in data is not guessed to be a pointer: it must name
+a function's entry exactly.
 Static extraction reports an error for position-independent/shared ELFs until
 their dynamic relocations are supported, rather than claiming an empty analysis.
 
-`roots` records confirmed ELF entry points, including unsized entries omitted
-from the byte tables. `unresolved` retains external/ROM/local targets with their
-addresses; `unexplained` retains positive-size rows without a recorded incoming
-edge, object reference, or confirmed root. Empty lists do not prove unused code:
-indirect dispatch, generic callback tables, `KEEP` directives and additional
-platform linker roots may remain unexplained. `limitations` states that scope
-in the transport so consumers can show it alongside the graph.
+`roots` records every confirmed anchor of the image: `entry_point` for any
+symbol defined at `e_entry` whatever its ELF type (`__vectors` on AVR,
+`ImageVectorTable` on Teensy, `_start` on CH32V), `vector_table` for an
+interrupt table, and `init_array` / `ctors` for each function pointer a
+constructor array holds. A root that has no row in the byte tables (a zero-size
+symbol) carries the `elf` provenance. `unresolved` retains external/ROM/local
+targets with their addresses; `unexplained` retains positive-size rows without a
+recorded incoming edge, object reference, or confirmed root. Empty lists do not
+prove unused code: indirect dispatch, generic callback tables, `KEEP` directives
+and additional platform linker roots may remain unexplained. `limitations`
+states that scope in the transport so consumers can show it alongside the
+graph.
 
 Tool discovery accepts the diagnostic paths in native build metadata and the
 partial per-environment `aliases` metadata used by external builders. It
@@ -245,3 +337,37 @@ instruction references. Sidecars root at the exact selected row, so data pools
 sharing a function's name remain distinct. For ambiguous local names, the CLI
 accepts `--symbol 'name@0xADDRESS'`; it rejects an ambiguous name instead of
 choosing an arbitrary function.
+
+## Single-symbol queries (`fbuild bloat lookup` / `fbuild bloat graph`)
+
+Both subcommands exist for scripts and agents, so they answer on stdout and in
+the exit code, not in log lines ([#2658](https://github.com/FastLED/fbuild/issues/2658)).
+
+`fbuild bloat lookup <input> --symbol <name> [--json]` prints exactly one JSON
+document on stdout and nothing else — diagnostics go to stderr:
+
+```json
+{
+  "status": "hit",
+  "query": "show",
+  "matches": [ { "demangled": "show", "node_id": "sym_...", "callers": [], "callees": [], "data_references": [] } ]
+}
+```
+
+- `status` is `hit` (one row), `ambiguous` (several rows in `matches`) or
+  `miss` (`matches: []`).
+- Exit codes: `0` hit, `1` miss, `2` ambiguous. An ambiguous query is a
+  choice the caller has to make, because `name` alone does not identify a
+  `static` function in two translation units — re-run with
+  `name@0xADDRESS` (or `--symbol-mangled`); the candidate rows are printed on
+  stderr in that same qualified form.
+- `--symbol` / `--symbol-mangled` is a required clap group: a lookup without
+  either is refused before any analysis runs.
+- `callees` are symbols whose bytes this one calls (`nm` type `T t W w`);
+  `data_references` are symbols it only addresses (`R r D d B b`), so a data
+  object a function reads is never reported as a callee.
+
+`fbuild bloat graph <input> --symbol <name>` renders the same selection to
+`.dot`. An unknown symbol is an error (exit `1`) and several matches are an
+error (exit `2`) naming the qualified selectors — it never emits a one-node
+graph for a symbol that does not exist.

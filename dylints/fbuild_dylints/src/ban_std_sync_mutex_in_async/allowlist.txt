@@ -47,3 +47,16 @@ crates/fbuild-daemon/src/handlers/operations/common.rs
 # `tokio::sync::broadcast` channel; this lock only protects the
 # in-memory snapshot used for late-joiner replay.
 crates/fbuild-serial/src/manager.rs
+
+# The next two files gained their locks while this lint could not fire
+# (FastLED/fbuild#2539).
+
+# The preemption map is locked from `clear_sync`, which RAII `Drop` guards
+# call, so an async lock cannot replace it. Guards never cross `.await`, and
+# every caller recovers a poisoned lock.
+crates/fbuild-serial/src/preemption.rs
+
+# The startup phase is one `&'static str`, written by the sync `set_phase` and
+# copied out by the `/health` handler. No guard crosses `.await`, and both
+# callers recover a poisoned lock.
+crates/fbuild-daemon/src/startup.rs

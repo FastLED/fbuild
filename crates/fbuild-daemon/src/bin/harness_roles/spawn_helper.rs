@@ -60,7 +60,7 @@ pub(super) fn run_parent() {
         .expect("write line");
     std::io::stdout().flush().ok();
     std::mem::forget(child);
-    std::thread::sleep(Duration::from_secs(120));
+    fbuild_core::time::sleep_blocking(Duration::from_secs(120));
 }
 
 /// Spawn, stdio, exit-code, timeout and kill checks through the helper.

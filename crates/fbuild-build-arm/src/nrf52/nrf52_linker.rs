@@ -76,7 +76,7 @@ impl Linker for Nrf52Linker {
         if let Some(profile) = self.mcu_config.get_profile(self.profile.as_dir_name()) {
             args.extend(profile.link_flags.iter().cloned());
         }
-        args.extend(extra.flags.iter().cloned());
+        args.extend(extra.resolved_flags());
 
         // The Adafruit nRF52 core's FreeRTOS port uses `ldr rN, =symbol` in
         // naked functions. With LTO's default partitioner the merged unit
@@ -107,7 +107,7 @@ impl Linker for Nrf52Linker {
 
         // Always emit a linker map next to firmware.elf for debugging (#305).
         let map_path = output_dir.join("firmware.map");
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects first
         for obj in objects {
@@ -178,6 +178,18 @@ impl Linker for Nrf52Linker {
         .await?;
 
         if !result.success() {
+            // Bloat-analysis recovery: `resolved_flags` asked GNU ld for
+            // `--noinhibit-exec`, which writes firmware.elf even when a region
+            // overflows, and only the exit status reports the overflow. Keep
+            // the ELF so the bloat pipeline can measure it
+            // (FastLED/fbuild#594, FastLED/fbuild#2656).
+            if let Some(elf) = crate::linker::LinkerBase::over_budget_elf(extra, &elf_path) {
+                tracing::warn!(
+                    "bloat-analysis: arm-none-eabi-gcc returned non-zero but firmware.elf survived; \
+                     proceeding with bloat measurement"
+                );
+                return Ok(elf);
+            }
             return Err(fbuild_core::FbuildError::BuildFailed(format!(
                 "arm-none-eabi-gcc link failed:\n{}",
                 result.stderr
@@ -293,6 +305,7 @@ mod tests {
             flags: extra_flags.iter().map(|f| f.to_string()).collect(),
             libs: vec![],
             bloat_analysis: false,
+            ..Default::default()
         };
         test_linker().link_command(&[], &[], Path::new("/tmp/out"), &extra)
     }
@@ -353,5 +366,42 @@ mod tests {
         let args = command_with_extra(&["-flto", "-flto-partition=one"]);
         assert!(!args.iter().any(|a| a == "-flto-partition=max"));
         assert!(args.iter().any(|a| a == "-flto-partition=one"));
+    }
+    /// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
+    /// needs `-Wl,--noinhibit-exec` on this platform's argv too — it used to be
+    /// pushed by the generic ARM linker alone.
+    #[test]
+    fn bloat_analysis_appends_noinhibit_exec_flag() {
+        let linker = Nrf52Linker::new(
+            PathBuf::from("/bin/arm-none-eabi-gcc"),
+            PathBuf::from("/bin/arm-none-eabi-ar"),
+            PathBuf::from("/bin/arm-none-eabi-objcopy"),
+            PathBuf::from("/bin/arm-none-eabi-size"),
+            PathBuf::from("/nrf52/nrf52840.ld"),
+            vec![],
+            get_nrf52_config_for_mcu("nrf52840").unwrap(),
+            BuildProfile::Release,
+            Some(1048576),
+            Some(262144),
+            false,
+        );
+        let args = linker.link_command(
+            &[],
+            &[],
+            Path::new("out"),
+            &LinkExtraArgs {
+                bloat_analysis: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
+        let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+        assert!(
+            !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
     }
 }

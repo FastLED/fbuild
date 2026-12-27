@@ -422,7 +422,7 @@ mod manifest_filter_tests {
         ] {
             let temp = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(temp.path().join("code/nested")).unwrap();
-            std::fs::create_dir(temp.path().join("src")).unwrap();
+            std::fs::create_dir_all(temp.path().join("src")).unwrap();
             for path in [
                 "code/keep.cpp",
                 "code/poison.cpp",
@@ -511,7 +511,7 @@ mod explicit_src_dir_tests {
             let temp = tempfile::tempdir().unwrap();
             let root = if let Some(directory) = directory {
                 let root = temp.path().join(directory);
-                std::fs::create_dir(&root).unwrap();
+                std::fs::create_dir_all(&root).unwrap();
                 std::fs::write(
                     temp.path().join("library.json"),
                     serde_json::to_vec(

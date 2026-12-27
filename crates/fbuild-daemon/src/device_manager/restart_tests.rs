@@ -170,7 +170,7 @@ async fn expired_exclusive_lease_does_not_restore_after_restart() {
 async fn failed_exclusive_lease_write_preserves_current_owner() {
     let cache = tempfile::tempdir().unwrap();
     let directory = cache.path().join("daemon");
-    std::fs::create_dir(&directory).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("device-leases.json");
     let manager = DeviceManager::with_lease_store(&path).await.unwrap();
     manager.refresh_from_discovered(vec![usb_device("COM3")]);

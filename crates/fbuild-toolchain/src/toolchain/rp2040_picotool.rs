@@ -219,7 +219,7 @@ mod tests {
     fn finds_nested_archive_root() {
         let temp = tempfile::tempdir().unwrap();
         let nested = temp.path().join("picotool");
-        std::fs::create_dir(&nested).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(
             nested.join(fbuild_core::platform::executable::native_name(PICOTOOL)),
             [],

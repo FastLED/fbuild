@@ -78,7 +78,7 @@ unsafe extern "system" fn console_ctrl_handler(control_type: u32) -> i32 {
             // Windows gives close handlers about five seconds and shutdown
             // handlers longer. Hold the native callback while the neutral
             // daemon shutdown path runs; normal process exit cuts this short.
-            std::thread::sleep(std::time::Duration::from_millis(3500));
+            crate::time::sleep_blocking(std::time::Duration::from_millis(3500));
         }
         1
     } else {

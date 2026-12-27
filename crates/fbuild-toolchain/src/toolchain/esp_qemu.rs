@@ -20,9 +20,13 @@ use fbuild_core::{FbuildError, Result};
 
 use crate::{CacheSubdir, Package, PackageBase, PackageInfo};
 
-const QEMU_RELEASE_TAG: &str = "esp-develop-9.2.2-20250817";
-const QEMU_XTENSA_ARCHIVE_STEM: &str = "qemu-xtensa-softmmu-esp_develop_9.2.2_20250817";
-const QEMU_RISCV32_ARCHIVE_STEM: &str = "qemu-riscv32-softmmu-esp_develop_9.2.2_20250817";
+// Older builds than 20260417 mis-emulate the ESP32-S3 PIE instructions
+// (FastLED/fbuild#2627). Before moving this pin, check that the published Linux
+// runtime bundle still satisfies the new binaries; see `RUNTIME_VERSION` in
+// `esp_qemu_runtime.rs`.
+const QEMU_RELEASE_TAG: &str = "esp-develop-9.2.2-20261109";
+const QEMU_XTENSA_ARCHIVE_STEM: &str = "qemu-xtensa-softmmu-esp_develop_9.2.2_20261109";
+const QEMU_RISCV32_ARCHIVE_STEM: &str = "qemu-riscv32-softmmu-esp_develop_9.2.2_20261109";
 
 /// Which Espressif QEMU binary this package represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,27 +336,27 @@ fn xtensa_platform_package(host: HostPlatform) -> Result<PlatformPackage> {
     if host.is_windows() && host.arch() == HostArch::X86_64 {
         Ok(PlatformPackage {
             archive_suffix: "x86_64-w64-mingw32",
-            sha256: "ef550b912726997f3c1ff4a4fb13c1569e2b692efdc5c9f9c3c926a8f7c540fa",
+            sha256: "1ffa852b5f80ac6d51cdfac463658323c27a22b94c0d7e74b58065b00b2bf25f",
         })
     } else if host.is_linux() && host.arch() == HostArch::X86_64 {
         Ok(PlatformPackage {
             archive_suffix: "x86_64-linux-gnu",
-            sha256: "588bfaccd0f929650655d10a580f020c6ba9c131712d8fa519280081b8d126eb",
+            sha256: "fbc3bffa9fa71192847969a627a584aabe2e86d85bed4902a096ff06c2b8a815",
         })
     } else if host.is_linux() && host.arch() == HostArch::Aarch64 {
         Ok(PlatformPackage {
             archive_suffix: "aarch64-linux-gnu",
-            sha256: "317f6e0fd1dba0886d8110709823d909593ef29438822a14f81ebe19d72ce7cd",
+            sha256: "dad4a8f44b5649b1f110963d479a77edb0ad2484cde79403e3a19c50efdd5281",
         })
     } else if host.is_macos() && host.arch() == HostArch::X86_64 {
         Ok(PlatformPackage {
             archive_suffix: "x86_64-apple-darwin",
-            sha256: "00b9dbc2124cf7633cb86f264fbc524226ad4001bce68bbdba43c9bdc4eb026e",
+            sha256: "f0d0e055fb4e190cc2c652f0591f74ea00e543acd7b88cde7e34d24f51f87d11",
         })
     } else if host.is_macos() && host.arch() == HostArch::Aarch64 {
         Ok(PlatformPackage {
             archive_suffix: "aarch64-apple-darwin",
-            sha256: "aa92e337461d482f5d9f31cd8efc0bd67b3de8fcfcfb567289cb43a59c184651",
+            sha256: "35d0b68908c90697f997543e0c604d4462b46abff7c4bcb07ba513dcc300c792",
         })
     } else {
         Err(FbuildError::PackageError(format!(
@@ -367,27 +371,27 @@ fn riscv32_platform_package(host: HostPlatform) -> Result<PlatformPackage> {
     if host.is_windows() && host.arch() == HostArch::X86_64 {
         Ok(PlatformPackage {
             archive_suffix: "x86_64-w64-mingw32",
-            sha256: "9474015f24d27acb7516955ec932e5307226bd9d6652cdc870793ed36010ab73",
+            sha256: "2ad104a99f4db4ec16faf016910562738522b0b63d9ab485358e8f6f95604708",
         })
     } else if host.is_linux() && host.arch() == HostArch::X86_64 {
         Ok(PlatformPackage {
             archive_suffix: "x86_64-linux-gnu",
-            sha256: "373b37a68bae3ef441ead24a7bfc950fcbfc274cbdd2b628fc6915f179eb1d8e",
+            sha256: "afa59465495295b8aa4f804768983fa30b0bbf33d0f68a047f9caa436b9164c0",
         })
     } else if host.is_linux() && host.arch() == HostArch::Aarch64 {
         Ok(PlatformPackage {
             archive_suffix: "aarch64-linux-gnu",
-            sha256: "f907a54313058f8a9681d2f48257d518950ff98bcd5a319194b4bee7c10cf223",
+            sha256: "4038e03d6e312b2372106516855a2c72eda02b49f6480917c55e56e04d958781",
         })
     } else if host.is_macos() && host.arch() == HostArch::X86_64 {
         Ok(PlatformPackage {
             archive_suffix: "x86_64-apple-darwin",
-            sha256: "820028ee7cd2dd8fe8cd8ca5519ab6e792d15fea9367c4525cf63c0f707c0b1f",
+            sha256: "9c5b23881f68b74138a40e687e3d1acb31f7907e5ff9b2f2ee28e5e3f963ef9e",
         })
     } else if host.is_macos() && host.arch() == HostArch::Aarch64 {
         Ok(PlatformPackage {
             archive_suffix: "aarch64-apple-darwin",
-            sha256: "234690b6fa7c1d5dfe3dbb2bdd0c2810755e7c98999a9f21c389a6046b7eb76d",
+            sha256: "18b6b9dc75463abce3a2f4c41feb93cc3c400938ced7d60e2cd7634622e250d7",
         })
     } else {
         Err(FbuildError::PackageError(format!(

@@ -86,15 +86,13 @@ impl ArmLinker {
         if let Some(profile) = self.mcu_config.get_profile(self.profile.as_dir_name()) {
             args.extend(profile.link_flags.iter().cloned());
         }
-        args.extend(extra.flags.iter().cloned());
+        args.extend(extra.resolved_flags());
 
-        // Bloat-analysis mode: `-Wl,--noinhibit-exec` tells GNU ld to write
-        // firmware.elf even when a memory region overflows. The link exit
-        // code is still non-zero, but the ELF survives so downstream `nm` /
-        // symbol analysis has something to chew on. See FastLED/fbuild#594.
-        if extra.bloat_analysis {
-            args.push("-Wl,--noinhibit-exec".to_string());
-        }
+        // Bloat-analysis mode: `resolved_flags` added `-Wl,--noinhibit-exec`
+        // above, which tells GNU ld to write firmware.elf even when a memory
+        // region overflows. The exit code is still non-zero, but `link()`
+        // keeps the ELF so downstream `nm` / symbol analysis has something to
+        // chew on (FastLED/fbuild#594, FastLED/fbuild#2656).
 
         // Linker-script search dirs (-L). ld resolves a relative `INCLUDE`
         // in the linker script against these paths.
@@ -109,7 +107,7 @@ impl ArmLinker {
         ]);
 
         // Always emit a linker map next to firmware.elf for debugging (#305).
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(map_path));
 
         // Sketch objects first
         for obj in objects {
@@ -367,6 +365,7 @@ mod tests {
             flags: Vec::new(),
             libs: Vec::new(),
             bloat_analysis: true,
+            ..Default::default()
         };
         let args_on = linker.build_link_args(&[], &[], &elf, &map, &with_bloat);
         assert!(

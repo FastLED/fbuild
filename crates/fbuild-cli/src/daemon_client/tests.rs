@@ -20,6 +20,16 @@ fn launcher_path_accepts_windows_spelling() {
     assert_eq!(path, "C:\\tools");
 }
 
+/// The daemon outlives the checkout it was started from (FastLED/fbuild#2638).
+#[test]
+fn the_daemon_does_not_start_in_the_callers_directory() {
+    let (_, command) = super::daemon_command().unwrap();
+    let directory = command.get_current_dir().expect("a working directory");
+    assert!(directory.is_absolute());
+    assert_eq!(directory, fbuild_paths::get_daemon_dir());
+    assert_ne!(directory, std::env::current_dir().unwrap());
+}
+
 #[test]
 fn forwarded_daemon_env_preserves_fbuild_and_allowlisted_zccache_controls() {
     let forwarded = forwarded_daemon_env([
@@ -356,5 +366,41 @@ fn capture_pio_env_for_project_survives_a_project_without_an_ini() {
         env.keys()
             .all(|key| key.starts_with("PLATFORMIO_") || !key.contains("PLATFORMIO")),
         "forwarded keys are either PLATFORMIO_* or explicitly referenced: {env:?}"
+    );
+}
+
+/// A port nothing listens on: a bind that is closed again gives the number
+/// back while every later connect is refused at once.
+fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("bind ephemeral port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+    port
+}
+
+/// FastLED/fbuild#2640, through the retry loop rather than the helper: a
+/// daemon that is gone at once must not spend the readiness budget of its
+/// attempt, or the three attempts take `3 x readiness` (30 s by default) while
+/// a later spawn works immediately. The spawner here reports a PID that never
+/// existed, which is the fail-closed case `pid_is_alive` rejects, so the
+/// attempt ends the moment the watchdog sees it.
+#[tokio::test]
+async fn a_daemon_that_is_gone_at_once_does_not_spend_the_readiness_budget() {
+    let client = DaemonClient::with_port(closed_port());
+    let started = tokio::time::Instant::now();
+    let attempts = super::spawn_attempts(&client, || async { Ok(0_u32) })
+        .await
+        .expect("three attempts against a silent endpoint is not an error");
+    let waited = started.elapsed();
+    assert_eq!(attempts.healthy, None);
+    assert!(
+        attempts.died_early,
+        "the loop must record that the daemon it spawned exited"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(5),
+        "the three attempts must cost the backoff only (0.5 s + 2 s), not \
+         3 x the readiness budget, waited {waited:?}"
     );
 }

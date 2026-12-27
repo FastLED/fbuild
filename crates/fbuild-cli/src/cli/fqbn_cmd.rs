@@ -70,11 +70,11 @@ pub struct CompileQuery<'a> {
 pub fn run(query: &FqbnQuery<'_>, compile: Option<&CompileQuery<'_>>) -> i32 {
     match prepare(query, compile) {
         Ok(prepared) => {
-            print!("{}", prepared.text);
+            crate::output::result_text(prepared.text);
             prepared.exit
         }
         Err(message) => {
-            eprintln!("fqbn: {message}");
+            crate::output::diagnostic(format!("fqbn: {message}"));
             1
         }
     }
@@ -111,11 +111,11 @@ pub struct FqbnInstall<'a> {
 pub async fn run_install(request: &FqbnInstall<'_>) -> i32 {
     match install_and_render(request).await {
         Ok(text) => {
-            print!("{text}");
+            crate::output::result_text(text);
             0
         }
         Err(message) => {
-            eprintln!("fqbn install: {message}");
+            crate::output::diagnostic(format!("fqbn install: {message}"));
             1
         }
     }
@@ -136,7 +136,7 @@ pub async fn install_and_render(request: &FqbnInstall<'_>) -> Result<String, Str
     let index = NormalizedPath::from(request.index);
     let plan = fqbn_install::plan(index.as_path(), &fqbn, request.version, &data_dir)
         .map_err(|error| error.to_string())?;
-    eprint!("{}", plan.render());
+    crate::output::diagnostic(plan.render());
     let report = fqbn_install::install(&plan)
         .await
         .map_err(|error| error.to_string())?;
@@ -319,11 +319,11 @@ pub fn sources_and_render(query: &FqbnQuery<'_>) -> Result<String, String> {
 pub fn run_sources(query: &FqbnQuery<'_>) -> i32 {
     match sources_and_render(query) {
         Ok(text) => {
-            print!("{text}");
+            crate::output::result_text(text);
             0
         }
         Err(message) => {
-            eprintln!("fqbn sources: {message}");
+            crate::output::diagnostic(format!("fqbn sources: {message}"));
             1
         }
     }

@@ -92,12 +92,12 @@ fn is_platformio_debug_cleanup_flag(flag: &str) -> bool {
     }
     if flag.len() == 3 {
         let bytes = flag.as_bytes();
-        if bytes[0] == b'-' && matches!(bytes[2], b'0' | b'1' | b'2' | b'3') {
+        if bytes[0] == b'-' && matches!(bytes[2], b'0'..=b'3') {
             return matches!(bytes[1], b'O' | b'g');
         }
     }
     if flag.len() == 6 && flag.starts_with("-ggdb") {
-        return matches!(flag.as_bytes()[5], b'0' | b'1' | b'2' | b'3');
+        return matches!(flag.as_bytes()[5], b'0'..=b'3');
     }
     false
 }

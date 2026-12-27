@@ -12,21 +12,23 @@
 
 use std::path::PathBuf;
 
-use fbuild_build::symbol_analyzer::{
-    AnalyzeConfig, analyze_elf, default_map_path, discover_elf_in_project,
-};
-use fbuild_core::symbol_analysis::{BackrefGraph, GraphConfig, GraphDepth};
+use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
+use fbuild_core::symbol_analysis::{BackrefGraph, GraphConfig, GraphDepth, SymbolQuery, TuIndex};
 use fbuild_core::{FbuildError, Result};
 
 use crate::output as cli_output;
 
+use super::bloat_symbol::{
+    Selection, ambiguous_error, ambiguous_report, miss_error, select_symbol,
+};
+use super::map_source::MapSource;
 use super::symbols_cmd::resolve_tool_paths_public;
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_bloat_graph(
     input: String,
     symbol: String,
-    map: Option<String>,
+    map: MapSource,
     nm: Option<String>,
     cppfilt: Option<String>,
     build_info: Option<String>,
@@ -60,14 +62,12 @@ pub async fn run_bloat_graph(
     )
     .await?;
 
-    let map_path_owned = map
-        .map(PathBuf::from)
-        .or_else(|| default_map_path(&elf_path));
+    let map_path_owned = map.resolve(&elf_path);
 
     let cfg = AnalyzeConfig {
         elf_path: &elf_path,
         map_path: map_path_owned.as_deref(),
-        nm_path: &nm_path,
+        nm_path: nm_path.as_deref(),
         cppfilt_path: cppfilt_path.as_deref(),
         objdump_path: objdump_path.as_deref(),
     };
@@ -80,13 +80,25 @@ pub async fn run_bloat_graph(
         &collapse_archive,
         &exclude_archive,
     )?;
-    let selected = select_symbol(&report.symbols, &symbol)?;
-    let graph = if let Some(root) = selected {
-        let index = fbuild_core::symbol_analysis::TuIndex::build(&report);
-        BackrefGraph::build_for_symbol_with_index(&report, &index, root, &graph_config)
-    } else {
-        BackrefGraph::build(&report, &symbol, &graph_config)
+    // A missing symbol is a miss, never a one-node graph: `BackrefGraph::build`
+    // used to emit `1 nodes, 0 edges` and exit 0 for a symbol that does not
+    // exist, which is exactly the "did this work?" question scripts ask
+    // (FastLED/fbuild#2658).
+    let query = SymbolQuery::Exact(&symbol);
+    let root = match select_symbol(&report, &query) {
+        Selection::Hit(root) => root,
+        Selection::Ambiguous(candidates) => {
+            return Err(ambiguous_error(ambiguous_report(&query, &candidates)));
+        }
+        Selection::Miss => {
+            return Err(miss_error(format!(
+                "no symbol matched `{symbol}` in {} (pass a mangled or demangled name)",
+                elf_path.display()
+            )));
+        }
     };
+    let index = TuIndex::build(&report);
+    let graph = BackrefGraph::build_for_symbol_with_index(&report, &index, root, &graph_config);
     let dot = graph.to_dot();
 
     match output {
@@ -107,42 +119,6 @@ pub async fn run_bloat_graph(
         }
     }
     Ok(())
-}
-
-fn select_symbol<'a>(
-    symbols: &'a [fbuild_core::symbol_analysis::FineGrainedSymbol],
-    symbol: &str,
-) -> Result<Option<&'a fbuild_core::symbol_analysis::FineGrainedSymbol>> {
-    let (query, address) = symbol
-        .rsplit_once("@0x")
-        .and_then(|(name, addr)| {
-            u64::from_str_radix(addr, 16)
-                .ok()
-                .map(|addr| (name, Some(addr)))
-        })
-        .unwrap_or((symbol, None));
-    let mut matches: Vec<_> = symbols
-        .iter()
-        .filter(|s| {
-            (s.mangled == query || s.demangled == query) && address.is_none_or(|a| s.address == a)
-        })
-        .collect();
-    if address.is_none() && matches.iter().any(|s| s.source == "nm") {
-        matches.retain(|s| s.source == "nm");
-    }
-    matches.sort_by_key(|s| (s.address, s.source.as_str(), s.mangled.as_str()));
-    matches.dedup_by_key(|s| (s.address, s.source.as_str(), s.mangled.as_str()));
-    if matches.len() > 1 {
-        return Err(FbuildError::BuildFailed(format!(
-            "Ambiguous symbol {query}; select name@0xADDRESS. Matches: {}",
-            matches
-                .iter()
-                .map(|s| format!("0x{:x} ({})", s.address, s.source))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
-    Ok(matches.first().copied())
 }
 
 /// Parse the user-facing flag strings into a fully-populated
@@ -230,62 +206,5 @@ mod tests {
     fn fan_out_zero_clamps_to_one() {
         let c = parse_graph_config("adaptive", 0, 4, "", "").unwrap();
         assert_eq!(c.fan_out, 1);
-    }
-}
-
-#[cfg(test)]
-mod identity_tests {
-    use super::select_symbol;
-    use fbuild_core::MemoryRegion;
-    use fbuild_core::symbol_analysis::FineGrainedSymbol;
-    fn fixture(address: u64, source: &str) -> FineGrainedSymbol {
-        FineGrainedSymbol {
-            mangled: "function".into(),
-            demangled: "function()".into(),
-            address,
-            size: 8,
-            sym_type: 'T',
-            region: MemoryRegion::Flash,
-            archive: None,
-            object: Some("main.o".into()),
-            output_section: None,
-            source: source.into(),
-            referenced_by: vec![],
-            references_to: vec![],
-            called_by: vec![],
-        }
-    }
-    #[test]
-    fn exact_selector_keeps_fragment_identity_and_rejects_ambiguous_functions() {
-        let symbols = vec![fixture(100, "map"), fixture(200, "nm")];
-        assert_eq!(
-            select_symbol(&symbols, "function")
-                .unwrap()
-                .unwrap()
-                .address,
-            200
-        );
-        assert_eq!(
-            select_symbol(&symbols, "function@0x64")
-                .unwrap()
-                .unwrap()
-                .source,
-            "map"
-        );
-        assert!(select_symbol(&symbols, "missing").unwrap().is_none());
-        let symbols = vec![fixture(200, "nm"), fixture(300, "nm")];
-        assert!(
-            select_symbol(&symbols, "function")
-                .unwrap_err()
-                .to_string()
-                .contains("Ambiguous symbol")
-        );
-        assert_eq!(
-            select_symbol(&symbols, "function()@0x12c")
-                .unwrap()
-                .unwrap()
-                .address,
-            300
-        );
     }
 }

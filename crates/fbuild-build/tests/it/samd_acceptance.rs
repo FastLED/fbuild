@@ -32,7 +32,7 @@ async fn samd_sketch_architecture_and_interrupt_override() {
             format!("[env:samd]\nplatform = atmelsam\nboard = {board}\nframework = arduino\nbuild_flags = {flags}\n"),
         )
         .unwrap();
-        std::fs::create_dir(project.join("src")).unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
         let source = if board == "clearcore" {
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),

@@ -41,9 +41,10 @@ RELEASE_SPLIT_DEBUGINFO = "packed"
 HOT_PACKAGES = ("blake3", "sha2", "constant_time_eq", "arrayvec", "cpufeatures")
 HOT_OPT_LEVEL = 3
 # `[profile.ci-release]`: same artifact semantics as `release`, cheap codegen.
+# Level 2 is the lowest one that shows errors only optimizing builds report.
 CI_RELEASE = {
     "inherits": "release",
-    "opt-level": 1,
+    "opt-level": 2,
     "lto": False,
     "codegen-units": 16,
     "debug": False,

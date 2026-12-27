@@ -54,23 +54,24 @@ A `DefId` path names the module an item is *defined* in. `OnceLock::set` reports
 `reqwest::async_impl::client::Client::new`. Comparing it segment for segment
 with the public path never matches and fails nothing. That had silently disarmed
 `require_oncelock_install_before_use`, four of the six constructors in
-`ban_bare_reqwest`, and all of `ban_runtime_new_outside_main`. Match through
+`ban_bare_reqwest`, and all of `ban_runtime_new_outside_main`,
+`ban_std_sync_mutex_in_async` and `ban_std_thread_sleep`. Match through
 `src/paths.rs::def_path_names`, which skips defining modules but never types.
 
-Grouped imports have a similar trap: `use tokio::{fs::File, time}` is one HIR item
+Spans have the same kind of trap. The call `println!` expands to has a span in
+std's `macros.rs`, so a lint scoped by file path must judge
+`expr.span.source_callsite()`.
+
+Grouped imports are a third: `use tokio::{fs::File, time}` is one HIR item
 whose nested trees hold relative prefixes, so `ban_tokio_fs_direct_import` and
 `ban_tokio_mpsc_direct_import` saw only `tokio`. Use `src/paths.rs::imports_of`.
 
 ### What still has no firing snapshot
 
-Four of 27 modules are dead on `nightly-2026-11-13`; each has live call sites to
-migrate before it can be revived (FastLED/fbuild#2539):
-
-- `ban_print_in_production`, `ban_std_sync_mutex_in_async`,
-  `ban_std_thread_sleep` -- their path or macro detection no longer matches.
-- `require_multi_thread_flavor_when_spawning` -- `#[tokio::test]` is consumed by
-  macro expansion before a late pass can see the attribute. Its inline unit test
-  covers only the attribute-path policy.
+One of 27 modules is dead on `nightly-2026-11-13` (FastLED/fbuild#2539).
+`require_multi_thread_flavor_when_spawning` looks for `#[tokio::test]`, which
+macro expansion consumes before a late pass can see it. Its inline unit test
+covers only the attribute-path policy.
 
 ## Local cost of the consolidated library
 

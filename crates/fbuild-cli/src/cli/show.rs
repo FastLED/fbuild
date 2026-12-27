@@ -45,7 +45,7 @@ pub fn show_daemon_logs(follow: bool, initial_lines: usize) -> fbuild_core::Resu
     ));
     let mut pos = content.len() as u64;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        fbuild_core::time::sleep_blocking(std::time::Duration::from_millis(100));
         let current_len = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(pos);
 
         if current_len > pos {

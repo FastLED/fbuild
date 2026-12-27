@@ -9,7 +9,8 @@ use crate::esp32::{FlashRegion, RegionVerifyResult};
 
 use super::progress::LoggingProgressBridge;
 use super::transport::{
-    local_md5, parse_after_reset, parse_before_reset, parse_chip, region_name, render_native_stdout,
+    find_usb_port_info, listed_usb_port, local_md5, parse_after_reset, parse_before_reset,
+    parse_chip, region_name, render_native_stdout,
 };
 use super::types::NativeWriteRegion;
 use super::verify::collect_standard_regions;
@@ -73,23 +74,19 @@ fn parse_after_reset_covers_esptool_spellings() {
     assert!(parse_after_reset("bogus").is_err());
 }
 
+/// RFC 1321 vectors, read the way espflash reads the chip's answer: the hex
+/// digest is one big-endian number.
 #[test]
-fn local_md5_matches_known_vector() {
-    // RFC 1321 test vector: MD5("") = d41d8cd98f00b204e9800998ecf8427e
-    let empty = local_md5(b"");
-    let expected_bytes: [u8; 16] = [
-        0xd4, 0x1d, 0x8c, 0xd9, 0x8f, 0x00, 0xb2, 0x04, 0xe9, 0x80, 0x09, 0x98, 0xec, 0xf8, 0x42,
-        0x7e,
-    ];
-    assert_eq!(empty, u128::from_le_bytes(expected_bytes));
-
-    // MD5("abc") = 900150983cd24fb0d6963f7d28e17f72
-    let abc = local_md5(b"abc");
-    let expected_bytes: [u8; 16] = [
-        0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f,
-        0x72,
-    ];
-    assert_eq!(abc, u128::from_le_bytes(expected_bytes));
+fn local_md5_compares_equal_to_the_digest_espflash_returns() {
+    let from_chip = |hex: &str| u128::from_str_radix(hex, 16).unwrap();
+    assert_eq!(
+        local_md5(b""),
+        from_chip("d41d8cd98f00b204e9800998ecf8427e")
+    );
+    assert_eq!(
+        local_md5(b"abc"),
+        from_chip("900150983cd24fb0d6963f7d28e17f72")
+    );
 }
 
 #[test]
@@ -328,4 +325,140 @@ fn region_name_is_stable() {
     assert_eq!(region_name(FlashRegion::Bootloader), "bootloader");
     assert_eq!(region_name(FlashRegion::Partitions), "partitions");
     assert_eq!(region_name(FlashRegion::Firmware), "firmware");
+}
+
+/// `/dev/serial/by-id/...` is a symlink to the device node the OS lists. Its USB
+/// identity picks espflash's reset sequence (FastLED/fbuild#2642).
+#[test]
+fn a_port_alias_has_the_usb_identity_of_its_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let by_id = root.join("serial/by-id");
+    std::fs::create_dir_all(&by_id).unwrap();
+    let usb_port = |name: &str, pid: u16| {
+        let node = root.join(name);
+        std::fs::write(&node, "").unwrap();
+        listed_usb_port(&node.to_string_lossy(), pid)
+    };
+    let ports = vec![usb_port("ttyACM0", 0x1001), usb_port("ttyACM1", 0x4001)];
+    let alias = by_id.join("usb-Espressif_USB_JTAG-if00");
+    if fbuild_core::platform::host::is_windows() {
+        return; // no such aliases, and creating a symlink needs extra rights
+    }
+    fbuild_core::platform::fs::symlink_file(std::path::Path::new("../../ttyACM0"), &alias).unwrap();
+
+    let pid = |port: &std::path::Path| {
+        find_usb_port_info(ports.clone(), &port.to_string_lossy()).map(|info| info.pid)
+    };
+    assert_eq!(pid(&alias), Some(0x1001));
+    assert_eq!(pid(&root.join("ttyACM1")), Some(0x4001));
+    assert_eq!(pid(&root.join("missing")), None);
+}
+
+#[test]
+fn worker_response_roundtrips_through_sentinel_with_noisy_stdout() {
+    use super::worker::{
+        WireDeployOutcome, WireDeploymentResult, WireFlashRegion, WireRegionVerifyResult,
+        WireVerifyOutcome, WorkerResponse, encode_worker_response, parse_worker_response,
+    };
+
+    let cases = vec![
+        WorkerResponse::Verify(WireVerifyOutcome::Match {
+            stdout: "native verify: firmware: ok\n".to_string(),
+            stderr: String::new(),
+        }),
+        WorkerResponse::Verify(WireVerifyOutcome::Mismatch {
+            stdout: "mismatch\n".to_string(),
+            stderr: String::new(),
+            regions: vec![
+                WireRegionVerifyResult {
+                    region: WireFlashRegion::Bootloader,
+                    matched: true,
+                },
+                WireRegionVerifyResult {
+                    region: WireFlashRegion::Firmware,
+                    matched: false,
+                },
+            ],
+        }),
+        WorkerResponse::Write(WireDeploymentResult {
+            success: true,
+            message: "ok".to_string(),
+            port: Some("/dev/ttyACM0".to_string()),
+            stdout: "written".to_string(),
+            stderr: String::new(),
+            outcome: WireDeployOutcome::SelectiveFlash {
+                regions: vec![WireFlashRegion::Firmware],
+            },
+        }),
+        WorkerResponse::Error("connect failed".to_string()),
+    ];
+
+    for expected in cases {
+        let frame = encode_worker_response(&expected).unwrap();
+        let noisy = format!("Binary successfully written to flash!\n{frame}");
+        let decoded = parse_worker_response(&noisy).unwrap();
+        assert_eq!(decoded, expected);
+    }
+}
+
+#[test]
+fn worker_response_errors_when_sentinel_missing() {
+    use super::worker::parse_worker_response;
+
+    let err = parse_worker_response("Binary successfully written to flash!\n").unwrap_err();
+    assert!(
+        err.to_string().contains("without emitting a result frame"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn worker_timeout_terminates_stalled_subprocess_and_reports_port_released() {
+    use std::time::Duration;
+
+    use super::worker::{WorkerRequest, invoke_worker_with_exe};
+
+    if fbuild_core::platform::host::is_windows() {
+        return;
+    }
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let fake_worker = tmp.path().join("fake-espflash-worker");
+    let staging = fake_worker.with_extension("staging");
+    std::fs::write(&staging, "#!/bin/sh\nsleep 30\n").unwrap();
+    fbuild_core::platform::fs::set_executable(&staging).unwrap();
+    std::fs::rename(&staging, &fake_worker).unwrap();
+
+    let req = WorkerRequest::Verify {
+        chip_name: "esp32c3".to_string(),
+        port: "/dev/ttyACM0".to_string(),
+        baud: 460_800,
+        before_reset: "default-reset".to_string(),
+        after_reset: "hard-reset".to_string(),
+        regions: Vec::new(),
+        bootloader_offset: 0x0,
+        partitions_offset: 0x8000,
+        firmware_offset: 0x10000,
+    };
+
+    let err = invoke_worker_with_exe(
+        &fake_worker.to_string_lossy(),
+        "native verify",
+        "/dev/ttyACM0",
+        Duration::from_millis(200),
+        &req,
+    )
+    .await
+    .unwrap_err();
+
+    let msg = err.to_string();
+    assert!(
+        !err.is_port_still_held(),
+        "killed worker releases the port immediately and must not report PortStillHeld: {msg}"
+    );
+    assert!(
+        msg.contains("worker terminated; port released"),
+        "expected worker-terminated timeout message, got: {msg}"
+    );
 }

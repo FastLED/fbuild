@@ -111,8 +111,53 @@ async fn timeout_stops_the_child_and_keeps_what_it_printed() {
     assert!(
         elapsed < Duration::from_secs(20),
         "timeout was not bounded: {elapsed:?}, spawn took {:?}",
-        report.spawn_elapsed
+        report.spawn_duration
     );
+    // Where the wall time went is part of the report: without the spawn and
+    // teardown halves a slow run cannot be attributed (FastLED/fbuild#2609).
+    assert!(
+        report.spawn_duration > Duration::ZERO,
+        "spawn time was not recorded: {report:?}"
+    );
+    assert!(
+        report.teardown_duration > Duration::ZERO,
+        "teardown time was not recorded for a stopped child: {report:?}"
+    );
+    assert!(
+        report.spawn_duration + report.teardown_duration <= elapsed,
+        "the recorded halves exceed the wall time: {report:?} after {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_expired_budget_does_not_schedule_a_spawn() {
+    let (sent, called) = tokio::sync::oneshot::channel();
+    let report = report_child(
+        move || {
+            let _ = sent.send(());
+            Err(std::io::Error::other("unexpected spawn"))
+        },
+        &["expired"],
+        Duration::ZERO,
+        STREAM_CAPTURE_LIMIT,
+    )
+    .await
+    .unwrap();
+    assert!(report.timed_out);
+    assert!(called.await.is_err());
+}
+
+#[tokio::test]
+async fn a_large_budget_does_not_overflow_the_clock() {
+    let err = report_child(
+        || Err(std::io::Error::other("expected spawn failure")),
+        &["missing"],
+        Duration::MAX,
+        STREAM_CAPTURE_LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("expected spawn failure"));
 }
 
 /// The deadline covers the spawn too: one stuck in the host must not hold the
@@ -120,28 +165,27 @@ async fn timeout_stops_the_child_and_keeps_what_it_printed() {
 /// the test lets it, so no wall-clock margin is involved.
 #[tokio::test]
 async fn a_stuck_spawn_times_out_instead_of_holding_the_caller() {
-    let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let released = std::sync::Arc::clone(&release);
-    let report = report_child(
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let budget = Duration::from_millis(50);
+    let pending = report_child(
         move || {
-            let give_up = std::time::Instant::now() + Duration::from_secs(10);
-            while !released.load(std::sync::atomic::Ordering::Relaxed)
-                && std::time::Instant::now() < give_up
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let _ = released.blocking_recv();
             Err(std::io::Error::other("the spawn was waited for"))
         },
         &["stuck"],
-        Duration::from_millis(50),
+        budget,
         STREAM_CAPTURE_LIMIT,
-    )
-    .await
-    .expect("a stuck spawn is a timeout, not a spawn error");
-    release.store(true, std::sync::atomic::Ordering::Relaxed);
+    );
+    let report = tokio::time::timeout(Duration::from_secs(10), pending)
+        .await
+        .expect("the spawn held the caller past its deadline")
+        .expect("a stuck spawn is a timeout, not a spawn error");
+    drop(release);
     assert!(report.timed_out, "{report:?}");
     assert_eq!(report.exit_code, None);
-    assert_eq!(report.spawn_elapsed, None);
+    assert!(report.spawn_duration >= budget, "{report:?}");
+    assert_eq!(report.teardown_duration, Duration::ZERO);
+    assert!(report.stdout.is_empty() && report.stderr.is_empty());
 }
 
 /// Each stream is bounded to its tail, and the report still states how much
@@ -199,5 +243,69 @@ async fn missing_program_is_an_error() {
     assert!(
         !matches!(error, crate::FbuildError::Timeout(_)),
         "{error:?}"
+    );
+}
+
+/// A child that ends inside its budget records what the spawn cost and reports
+/// no teardown, so a caller can tell a slow spawn from a slow child.
+#[tokio::test]
+async fn spawn_time_is_recorded_and_a_fast_child_needs_no_teardown() {
+    if crate::platform::host::is_windows() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let script = tmp.path().join("quick.sh");
+    write_script(&script, "#!/bin/sh\nexit 0\n");
+    let report = run_command_reporting(
+        &[script.to_str().unwrap()],
+        None,
+        None,
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    assert!(report.success(), "{report:?}");
+    assert!(
+        report.spawn_duration > Duration::ZERO,
+        "spawn time was not recorded: {report:?}"
+    );
+    assert!(
+        report.spawn_duration < Duration::from_secs(30),
+        "spawn time exceeds the deadline it was measured against: {report:?}"
+    );
+    assert_eq!(
+        report.teardown_duration,
+        Duration::ZERO,
+        "an exit within the budget has nothing to tear down: {report:?}"
+    );
+    assert!(
+        !report.spawn_outlasted(Duration::from_secs(30)),
+        "{report:?}"
+    );
+}
+
+/// The flag the warning is keyed on: a spawn longer than the deadline means the
+/// caller had already waited past its budget before the child ran.
+#[test]
+fn a_spawn_that_outlasted_the_deadline_is_flagged() {
+    let report = CommandReport {
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: Some(0),
+        timed_out: false,
+        stdout_bytes: 0,
+        stderr_bytes: 0,
+        stdout_truncated: false,
+        stderr_truncated: false,
+        spawn_duration: Duration::from_secs(3),
+        teardown_duration: Duration::ZERO,
+    };
+    assert!(
+        report.spawn_outlasted(Duration::from_millis(400)),
+        "{report:?}"
+    );
+    assert!(
+        !report.spawn_outlasted(Duration::from_secs(30)),
+        "a spawn inside the deadline is not flagged: {report:?}"
     );
 }

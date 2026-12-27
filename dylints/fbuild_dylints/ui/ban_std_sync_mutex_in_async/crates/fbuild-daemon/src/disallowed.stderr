@@ -1,0 +1,28 @@
+error: `std::sync::Mutex` in an async-reachable fbuild crate (daemon / serial) — holding a `std::sync::Mutex` / `RwLock` guard across `.await` starves the Tokio worker and a panic poisons the lock for every subsequent caller. Use `tokio::sync::Mutex` / `tokio::sync::RwLock` (or `parking_lot::Mutex` for hot non-async paths that never cross an await), or restructure so the lock is released before any `.await`. If this file is a genuinely-synchronous hot path that should keep using `std::sync`, allowlist it in `dylints/fbuild_dylints/src/ban_std_sync_mutex_in_async/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:5:11
+   |
+LL |     lock: Mutex<u32>,
+   |           ^^^^^^^^^^
+   |
+   = note: `#[deny(ban_std_sync_mutex_in_async)]` on by default
+
+error: `std::sync::RwLock` in an async-reachable fbuild crate (daemon / serial) — holding a `std::sync::Mutex` / `RwLock` guard across `.await` starves the Tokio worker and a panic poisons the lock for every subsequent caller. Use `tokio::sync::Mutex` / `tokio::sync::RwLock` (or `parking_lot::Mutex` for hot non-async paths that never cross an await), or restructure so the lock is released before any `.await`. If this file is a genuinely-synchronous hot path that should keep using `std::sync`, allowlist it in `dylints/fbuild_dylints/src/ban_std_sync_mutex_in_async/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:6:13
+   |
+LL |     shared: std::sync::RwLock<u32>,
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+error: `std::sync::Mutex` in an async-reachable fbuild crate (daemon / serial) — holding a `std::sync::Mutex` / `RwLock` guard across `.await` starves the Tokio worker and a panic poisons the lock for every subsequent caller. Use `tokio::sync::Mutex` / `tokio::sync::RwLock` (or `parking_lot::Mutex` for hot non-async paths that never cross an await), or restructure so the lock is released before any `.await`. If this file is a genuinely-synchronous hot path that should keep using `std::sync`, allowlist it in `dylints/fbuild_dylints/src/ban_std_sync_mutex_in_async/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:10:13
+   |
+LL |     let _ = Mutex::new(0);
+   |             ^^^^^
+
+error: `std::sync::RwLock` in an async-reachable fbuild crate (daemon / serial) — holding a `std::sync::Mutex` / `RwLock` guard across `.await` starves the Tokio worker and a panic poisons the lock for every subsequent caller. Use `tokio::sync::Mutex` / `tokio::sync::RwLock` (or `parking_lot::Mutex` for hot non-async paths that never cross an await), or restructure so the lock is released before any `.await`. If this file is a genuinely-synchronous hot path that should keep using `std::sync`, allowlist it in `dylints/fbuild_dylints/src/ban_std_sync_mutex_in_async/allowlist.txt` with a one-line reason.
+  --> $DIR/disallowed.rs:11:13
+   |
+LL |     let _ = RwLock::new(0);
+   |             ^^^^^^
+
+error: aborting due to 4 previous errors
+

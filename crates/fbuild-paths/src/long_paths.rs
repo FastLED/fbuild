@@ -501,14 +501,11 @@ fn ensure_sidecar(path: &Path) -> Result<()> {
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if let Err(error) = std::fs::create_dir(path) {
-                if error.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(fallback_error(
-                        &format!("create sidecar {}", path.display()),
-                        &error,
-                    ));
-                }
-            }
+            // `create_dir_all` tolerates a concurrent initializer winning the
+            // race; nothing else can report AlreadyExists here.
+            std::fs::create_dir_all(path).map_err(|error| {
+                fallback_error(&format!("create sidecar {}", path.display()), &error)
+            })?;
             // A concurrent initializer may have created it after our lookup.
             // Recheck the winner before allowing the writability probe.
             let metadata = std::fs::symlink_metadata(path)?;

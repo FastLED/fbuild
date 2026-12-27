@@ -109,7 +109,7 @@ async fn sdkconfig_overlay_fails_before_cleaning_build_directory() {
     )
     .unwrap();
     let build_dir = tmp.path().join("build");
-    std::fs::create_dir(&build_dir).unwrap();
+    std::fs::create_dir_all(&build_dir).unwrap();
     let marker = build_dir.join("keep.txt");
     std::fs::write(&marker, "keep").unwrap();
     let params = crate::BuildParams {

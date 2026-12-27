@@ -43,9 +43,13 @@ use fbuild_core::{FbuildError, Result};
 
 use crate::{CacheSubdir, PackageBase, PackageInfo};
 
-/// Release tag of the QEMU build this bundle was closed over. Kept in sync
-/// with `QEMU_RELEASE_TAG` in `esp_qemu.rs` and with
-/// `ci/build_qemu_linux_runtime.py`.
+/// Version of the published bundle: the QEMU release it was closed over. Equal
+/// to `BUNDLE_VERSION` in `ci/build_qemu_linux_runtime.py`.
+///
+/// This may trail `QEMU_RELEASE_TAG` in `esp_qemu.rs`. A QEMU bump needs a new
+/// bundle only when the new binaries need a library or symbol the published one
+/// lacks. The 20261109 binaries link the same five libraries, have the same
+/// `GLIBC_2.30` floor, and find every symbol they import in this bundle.
 const RUNTIME_VERSION: &str = "esp-develop-9.2.2-20250817";
 
 /// Release that hosts the prebuilt bundles.

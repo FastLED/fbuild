@@ -553,7 +553,7 @@ impl Esp32Linker {
 
         // Linker flags (from SDK flags/ld_flags or MCU config fallback)
         link_args.extend(self.linker_flags());
-        link_args.extend(extra.flags.iter().cloned());
+        link_args.extend(extra.resolved_flags());
 
         // Linker scripts (search dirs + script names from SDK)
         link_args.extend(self.linker_scripts.to_args());
@@ -570,7 +570,7 @@ impl Esp32Linker {
         // `fbuild bloat` / `fbuild symbols` for archive / object / section
         // attribution (#491, #508).
         let map_path = elf_path.with_extension("map");
-        link_args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        link_args.extend(crate::linker::map_attribution_flags(&map_path));
 
         // Sketch objects
         for obj in objects {
@@ -683,13 +683,24 @@ impl Linker for Esp32Linker {
             )
             .await?;
             let rsp_args = [link_args[0].as_str(), &format!("@{}", rsp_path.display())];
-            run_command(&rsp_args, None, Some(LINK_ENV), link_timeout).await?
+            run_command(&rsp_args, extra.project_cwd(), Some(LINK_ENV), link_timeout).await?
         } else {
             let args_ref: Vec<&str> = link_args.iter().map(|s| s.as_str()).collect();
-            run_command(&args_ref, None, Some(LINK_ENV), link_timeout).await?
+            run_command(&args_ref, extra.project_cwd(), Some(LINK_ENV), link_timeout).await?
         };
 
         if !result.success() {
+            // Bloat-analysis recovery: `resolved_flags` asked GNU ld for
+            // `--noinhibit-exec`, which writes firmware.elf even when a region
+            // overflows, and only the exit status reports the overflow
+            // (FastLED/fbuild#594, FastLED/fbuild#2656).
+            if let Some(elf) = crate::linker::LinkerBase::over_budget_elf(extra, &elf_path) {
+                tracing::warn!(
+                    "bloat-analysis: xtensa link returned non-zero but firmware.elf survived; \
+                     proceeding with bloat measurement"
+                );
+                return Ok(elf);
+            }
             return Err(link_failure(&result.stderr));
         }
 

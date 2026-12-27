@@ -633,7 +633,7 @@ mod tests {
         );
         drop(parent);
         let child = temp.path().join("untargeted");
-        std::fs::create_dir(&child).unwrap();
+        std::fs::create_dir_all(&child).unwrap();
         let before = dacl_bytes(&child);
         ensure_private_directory(temp.path()).unwrap();
         assert_eq!(dacl_bytes(&child), before);

@@ -91,7 +91,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
-      CARGO_BUILD_WARNINGS: deny
+      RUSTFLAGS: "-D warnings"
       SOLDR_TARGET_BLOCK_FREE_GB: "2"
       ZCCACHE_DURABILITY: none
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
@@ -126,6 +126,7 @@ jobs:
   dispatch:
     name: Dispatch board workflows
     needs: [plan, fbuild_bin]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.fbuild_bin.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write

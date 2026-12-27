@@ -61,6 +61,24 @@ where
     Some(output_dir)
 }
 
+/// GNU `ld` writes the `Cross Reference Table` block only when `--cref` is on
+/// the command line, and it is off by default (FastLED/fbuild#2657). That
+/// table is the only source of `referenced_by` and the object-level
+/// back-reference graph in `fbuild bloat` / `fbuild symbols`, so every
+/// platform linker emits this flag next to `-Wl,-Map=`.
+pub const CREF_FLAG: &str = "-Wl,--cref";
+
+/// Linker-map attribution flags for `map_path`: the map itself
+/// (`-Wl,-Map=<path>`) and [`CREF_FLAG`]. Emitted by every platform linker so
+/// `fbuild bloat` / `fbuild symbols` always find archive + object attribution
+/// and back-references in the map (FastLED/fbuild#305, #2657).
+pub fn map_attribution_flags(map_path: &Path) -> Vec<String> {
+    vec![
+        format!("-Wl,-Map={}", map_path.to_string_lossy()),
+        CREF_FLAG.to_string(),
+    ]
+}
+
 /// Result of a link operation.
 #[derive(Debug)]
 pub struct LinkResult {
@@ -120,6 +138,42 @@ pub struct LinkExtraArgs {
     ///
     /// See FastLED/fbuild#594.
     pub bloat_analysis: bool,
+    /// The project a relative path in `flags` or `libs` belongs to.
+    pub project_dir: PathBuf,
+}
+
+impl LinkExtraArgs {
+    /// Working directory for a linker that resolves the project's own relative
+    /// paths (`-Llib`, `-Tcustom.ld`), as PlatformIO does. `None` when the
+    /// project directory is unknown or relative itself.
+    pub fn project_cwd(&self) -> Option<&Path> {
+        self.project_dir.is_absolute().then_some(&*self.project_dir)
+    }
+}
+
+/// GNU ld flag that writes the image even when a memory region overflows.
+///
+/// The link still exits non-zero, so every platform linker keeps the ELF it
+/// produced through [`LinkerBase::over_budget_elf`] when `--bloat-analysis`
+/// asked for it (FastLED/fbuild#594, FastLED/fbuild#2656).
+pub const NOINHIBIT_EXEC: &str = "-Wl,--noinhibit-exec";
+
+impl LinkExtraArgs {
+    /// Link flags the argv should carry: the caller's flags plus, under
+    /// `--bloat-analysis`, `-Wl,--noinhibit-exec`.
+    ///
+    /// Every platform linker appends these, so bloat-analysis keeps an
+    /// over-budget ELF on AVR, ESP32, ESP8266, Teensy, SAMD, nRF52, Silabs,
+    /// Renesas, CH32V and generic ARM alike — it used to reach only the
+    /// generic ARM linker (FastLED/fbuild#2656). A caller that already passed
+    /// the flag gets it once.
+    pub fn resolved_flags(&self) -> Vec<String> {
+        let mut flags = self.flags.clone();
+        if self.bloat_analysis && !flags.iter().any(|flag| flag == NOINHIBIT_EXEC) {
+            flags.push(NOINHIBIT_EXEC.to_string());
+        }
+        flags
+    }
 }
 
 /// Check whether `elf_path` is newer than every file in `inputs`.
@@ -519,6 +573,24 @@ pub struct LinkerBase {
 }
 
 impl LinkerBase {
+    /// The ELF a bloat-analysis link left behind despite a non-zero exit.
+    ///
+    /// `--bloat-analysis` passes `-Wl,--noinhibit-exec`, so GNU ld writes
+    /// `firmware.elf` even when a region overflows and only the exit status
+    /// reports it. Linkers call this before turning that exit into an error:
+    /// `Some(path)` means the ELF survived and the bloat pipeline can measure
+    /// it (FastLED/fbuild#594, FastLED/fbuild#2656). `None` — no bloat mode,
+    /// no ELF, or an empty one — keeps the failure fatal.
+    pub fn over_budget_elf(extra: &LinkExtraArgs, elf_path: &Path) -> Option<PathBuf> {
+        if !extra.bloat_analysis {
+            return None;
+        }
+        match std::fs::metadata(elf_path) {
+            Ok(metadata) if metadata.len() > 0 => Some(elf_path.to_path_buf()),
+            _ => None,
+        }
+    }
+
     /// Put archive inputs in one GNU ld rescan group. Some platform configs
     /// already add group markers around their libraries; fold those into the
     /// outer group so project archives participate in the same rescan.

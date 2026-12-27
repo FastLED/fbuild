@@ -491,7 +491,7 @@ fn library_assembly_signature_tracks_c_driver_and_flags() {
 #[ignore = "#1885: requires native GCC and G++"]
 async fn library_assembly_real_compiler_consumes_c_flags() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tmp.path().join("obj")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("obj")).unwrap();
     let source = tmp.path().join("guard.S");
     std::fs::write(&source, "#if !defined(ASSEMBLY_C_FLAGS) || defined(ASSEMBLY_CPP_FLAGS)\n#error wrong language flags\n#endif\n.text\n.globl assembly_fixture_symbol\nassembly_fixture_symbol:\n").unwrap();
     let gcc = std::env::var("FBUILD_TEST_CC").unwrap_or_else(|_| "gcc".into());

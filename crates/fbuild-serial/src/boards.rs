@@ -852,7 +852,8 @@ pub fn family_for_port(name: &str) -> Option<BoardFamily> {
 fn lookup_port_vid_pid(name: &str) -> Option<(u16, u16, Option<BoardFamily>)> {
     let ports = crate::ports::available_ports().ok()?;
     for port in ports {
-        if port.health.is_known_unhealthy() || !serial_port_name_matches(&port.info.port_name, name)
+        if port.health.is_known_unhealthy()
+            || !crate::ports::port_name_matches(&port.info.port_name, name)
         {
             continue;
         }
@@ -941,14 +942,6 @@ fn family_for_port_via_kernel_class_inner(
 #[must_use]
 pub fn family_for_port_or_default(name: &str) -> BoardFamily {
     family_for_port(name).unwrap_or(BoardFamily::CdcAcmBridge)
-}
-
-fn serial_port_name_matches(candidate: &str, requested: &str) -> bool {
-    if fbuild_core::platform::host::is_windows() {
-        candidate.eq_ignore_ascii_case(requested)
-    } else {
-        candidate == requested
-    }
 }
 
 #[cfg(test)]

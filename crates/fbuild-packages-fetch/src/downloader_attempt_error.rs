@@ -18,6 +18,13 @@ pub(super) enum DownloadAttemptError {
     BodyStalled {
         filename: String,
     },
+    /// The server accepted the request but never sent response headers.
+    NoResponse,
+    /// Bytes kept arriving, but too few to be a working transfer.
+    BodyTooSlow {
+        got: u64,
+        waited: Duration,
+    },
     /// The part file on disk could not be opened, written, or flushed.
     PartFile {
         path: String,
@@ -100,7 +107,7 @@ impl DownloadAttemptError {
             Self::Request(error) | Self::Body(error) => is_transient(error),
             // 5xx, plus the two 4xx answers that mean "try again later".
             Self::HttpStatus(status, ..) => is_retryable_status(*status),
-            Self::BodyStalled { .. } => true,
+            Self::BodyStalled { .. } | Self::NoResponse | Self::BodyTooSlow { .. } => true,
             // A truncated body is the failure this retry loop exists for.
             Self::BodyTruncated { .. } => true,
             // Local disk trouble will not fix itself by asking the server
@@ -137,6 +144,9 @@ impl DownloadAttemptError {
                 CHUNK_READ_TIMEOUT.as_secs(),
                 filename
             )),
+            error @ (Self::NoResponse | Self::BodyTooSlow { .. }) => {
+                FbuildError::PackageError(format!("failed to download {url}: {error}"))
+            }
             Self::PartFile { path, error } => {
                 // A full volume is not a download failure, and retrying it
                 // writes the same bytes again (FastLED/fbuild#1750 item 4).
@@ -174,6 +184,16 @@ impl Display for DownloadAttemptError {
                 "body read stalled > {}s while downloading {}",
                 CHUNK_READ_TIMEOUT.as_secs(),
                 filename
+            ),
+            Self::NoResponse => write!(
+                f,
+                "no response headers within {}s",
+                http::DEFAULT_TIMEOUT.as_secs()
+            ),
+            Self::BodyTooSlow { got, waited } => write!(
+                f,
+                "transfer too slow: {got} bytes in {:.0}s",
+                waited.as_secs_f64()
             ),
             Self::PartFile { path, error } => {
                 write!(f, "partial-download write error at {path}: {error}")

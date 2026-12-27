@@ -68,6 +68,25 @@ fn short_path_hash(file: &str) -> String {
     digest[..16].to_string()
 }
 
+/// One raw file to turn into a linkable object.
+struct Conversion<'a> {
+    /// Input path as passed to `objcopy`, which derives the symbol names from it.
+    input_arg: &'a str,
+    obj_path: &'a Path,
+    /// Directory `input_arg` is relative to.
+    cwd: &'a Path,
+    log_prefix: &'a str,
+    err_kind: &'a str,
+    file: &'a str,
+}
+
+/// Turns a raw file into an object. Deciding what to convert is separate from
+/// running the tool, so the tests of that decision start no process and cannot
+/// hit its deadline when the host stalls (FastLED/fbuild#2624).
+trait EmbedConverter {
+    async fn convert(&self, conversion: Conversion<'_>) -> Result<()>;
+}
+
 struct ObjcopySpec<'a> {
     objcopy_path: &'a Path,
     output_target: &'a str,
@@ -76,16 +95,8 @@ struct ObjcopySpec<'a> {
 }
 
 impl ObjcopySpec<'_> {
-    async fn run(
-        &self,
-        input_arg: &str,
-        obj_path: &Path,
-        cwd: &Path,
-        log_prefix: &str,
-        err_kind: &str,
-        file: &str,
-    ) -> Result<()> {
-        let args = [
+    fn args(&self, input_arg: &str, obj_path: &Path) -> [String; 11] {
+        [
             self.objcopy_path.to_string_lossy().to_string(),
             "--input-target".to_string(),
             "binary".to_string(),
@@ -97,17 +108,23 @@ impl ObjcopySpec<'_> {
             ".data=.rodata.embedded".to_string(),
             input_arg.to_string(),
             obj_path.to_string_lossy().to_string(),
-        ];
+        ]
+    }
+}
+
+impl EmbedConverter for ObjcopySpec<'_> {
+    async fn convert(&self, conversion: Conversion<'_>) -> Result<()> {
+        let args = self.args(conversion.input_arg, conversion.obj_path);
 
         if self.verbose {
-            tracing::info!("{log_prefix}: {}", args.join(" "));
+            tracing::info!("{}: {}", conversion.log_prefix, args.join(" "));
         }
 
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
         // FastLED/fbuild#809: bound objcopy embed at 30s per file.
         let result = fbuild_core::subprocess::run_command(
             &args_ref,
-            Some(cwd),
+            Some(conversion.cwd),
             None,
             Some(std::time::Duration::from_secs(30)),
         )
@@ -115,8 +132,8 @@ impl ObjcopySpec<'_> {
 
         if !result.success() {
             return Err(fbuild_core::FbuildError::BuildFailed(format!(
-                "objcopy failed for {err_kind} {file}:\n{}",
-                result.stderr
+                "objcopy failed for {} {}:\n{}",
+                conversion.err_kind, conversion.file, result.stderr
             )));
         }
         Ok(())
@@ -127,7 +144,7 @@ async fn process_binary_embed_file(
     file: &str,
     project_dir: &Path,
     embed_dir: &Path,
-    spec: &ObjcopySpec<'_>,
+    converter: &impl EmbedConverter,
 ) -> Result<Option<PathBuf>> {
     let src_path = project_dir.join(file);
     if !src_path.exists() {
@@ -144,15 +161,16 @@ async fn process_binary_embed_file(
     // FastLED/fbuild#911 — path-shape slash normalization goes
     // through `NormalizedPath::display_slash()`.
     let input_arg = NormalizedPath::from(file).display_slash();
-    spec.run(
-        &input_arg,
-        &obj_path,
-        project_dir,
-        "embed",
-        "embed file",
-        file,
-    )
-    .await?;
+    converter
+        .convert(Conversion {
+            input_arg: &input_arg,
+            obj_path: &obj_path,
+            cwd: project_dir,
+            log_prefix: "embed",
+            err_kind: "embed file",
+            file,
+        })
+        .await?;
 
     tracing::info!("embedded binary file: {}", file);
     Ok(Some(obj_path))
@@ -162,7 +180,7 @@ async fn process_text_embed_file(
     file: &str,
     project_dir: &Path,
     embed_dir: &Path,
-    spec: &ObjcopySpec<'_>,
+    converter: &impl EmbedConverter,
 ) -> Result<Option<PathBuf>> {
     let src_path = project_dir.join(file);
     if !src_path.exists() {
@@ -195,15 +213,16 @@ async fn process_text_embed_file(
     // through `NormalizedPath::display_slash()`.
     let input_arg = NormalizedPath::from(staged_rel.as_path()).display_slash();
     // Run from embed_dir so objcopy generates symbols from the relative path.
-    spec.run(
-        &input_arg,
-        &obj_path,
-        embed_dir,
-        "embed txt",
-        "embed txtfile",
-        file,
-    )
-    .await?;
+    converter
+        .convert(Conversion {
+            input_arg: &input_arg,
+            obj_path: &obj_path,
+            cwd: embed_dir,
+            log_prefix: "embed txt",
+            err_kind: "embed txtfile",
+            file,
+        })
+        .await?;
 
     tracing::info!("embedded text file: {}", file);
     Ok(Some(obj_path))
@@ -228,24 +247,42 @@ pub(super) async fn process_embed_files(
     binary_arch: &str,
     verbose: bool,
 ) -> Result<Vec<PathBuf>> {
-    let mut objects = Vec::new();
-    let spec = ObjcopySpec {
+    let objcopy = ObjcopySpec {
         objcopy_path,
         output_target,
         binary_arch,
         verbose,
     };
+    convert_embed_files(
+        embed_files,
+        embed_txtfiles,
+        project_dir,
+        embed_dir,
+        &objcopy,
+    )
+    .await
+}
+
+async fn convert_embed_files(
+    embed_files: &[String],
+    embed_txtfiles: &[String],
+    project_dir: &Path,
+    embed_dir: &Path,
+    converter: &impl EmbedConverter,
+) -> Result<Vec<PathBuf>> {
+    let mut objects = Vec::new();
 
     for file in embed_files {
         if let Some(obj_path) =
-            process_binary_embed_file(file, project_dir, embed_dir, &spec).await?
+            process_binary_embed_file(file, project_dir, embed_dir, converter).await?
         {
             objects.push(obj_path);
         }
     }
 
     for file in embed_txtfiles {
-        if let Some(obj_path) = process_text_embed_file(file, project_dir, embed_dir, &spec).await?
+        if let Some(obj_path) =
+            process_text_embed_file(file, project_dir, embed_dir, converter).await?
         {
             objects.push(obj_path);
         }
@@ -264,189 +301,173 @@ mod tests {
     use filetime::{FileTime, set_file_mtime};
     use std::path::PathBuf;
 
-    /// Build a tiny stub `objcopy` executable that copies its second-to-last
-    /// argument (the input path, resolved against cwd) into its last argument
-    /// (the output `.o` path) and logs `<input_arg>` per invocation.
-    ///
-    /// Staged and renamed into place to avoid Linux `ETXTBSY` races when
-    /// another test thread forks concurrently.
-    fn write_stub_objcopy(dir: &Path, log_path: &Path) -> PathBuf {
-        let stub = dir.join("fake-objcopy");
-        let staging = dir.join("fake-objcopy.staging");
-        let script = format!(
-            "#!/bin/sh\n\
-             set -eu\n\
-             eval \"in_arg=\\${{$(($# - 1))}}\"\n\
-             eval \"out_arg=\\${{$#}}\"\n\
-             printf '%s\\n' \"$in_arg\" >> '{}'\n\
-             cp \"$in_arg\" \"$out_arg\"\n",
-            log_path.display()
-        );
-        std::fs::write(&staging, script).unwrap();
-        fbuild_core::platform::fs::set_executable(&staging).unwrap();
-        std::fs::rename(&staging, &stub).unwrap();
-        stub
+    /// Copies the input to the output in-process and records each input path.
+    #[derive(Default)]
+    struct CopyingConverter {
+        inputs: std::sync::Mutex<Vec<String>>,
     }
 
-    fn read_logged_inputs(log_path: &Path) -> Vec<String> {
-        if !log_path.exists() {
-            return Vec::new();
+    impl CopyingConverter {
+        fn inputs(&self) -> Vec<String> {
+            self.inputs.lock().unwrap().clone()
         }
-        std::fs::read_to_string(log_path)
-            .unwrap()
-            .lines()
-            .map(ToString::to_string)
-            .collect()
+    }
+
+    impl EmbedConverter for CopyingConverter {
+        async fn convert(&self, conversion: Conversion<'_>) -> Result<()> {
+            let input = conversion.cwd.join(conversion.input_arg);
+            std::fs::write(conversion.obj_path, std::fs::read(input)?)?;
+            let mut inputs = self.inputs.lock().unwrap();
+            inputs.push(conversion.input_arg.to_string());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn objcopy_receives_the_input_then_the_object_last() {
+        let spec = ObjcopySpec {
+            objcopy_path: Path::new("objcopy"),
+            output_target: "elf32-littleriscv",
+            binary_arch: "riscv",
+            verbose: false,
+        };
+        assert_eq!(
+            spec.args("config/msg.txt", Path::new("config_msg_txt.o")),
+            [
+                "objcopy",
+                "--input-target",
+                "binary",
+                "--output-target",
+                "elf32-littleriscv",
+                "--binary-architecture",
+                "riscv",
+                "--rename-section",
+                ".data=.rodata.embedded",
+                "config/msg.txt",
+                "config_msg_txt.o",
+            ]
+        );
     }
 
     #[tokio::test]
     async fn embed_files_regenerates_when_source_is_newer() {
-        if fbuild_core::platform::host::is_windows() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         let embed_dir = tmp.path().join("build/embed");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&embed_dir).unwrap();
 
-        let log_path = tmp.path().join("objcopy.log");
-        let objcopy = write_stub_objcopy(tmp.path(), &log_path);
+        let converter = CopyingConverter::default();
 
         let src = project_dir.join("data.bin");
         std::fs::write(&src, b"v1").unwrap();
         set_file_mtime(&src, FileTime::from_unix_time(1_700_000_000, 0)).unwrap();
 
-        let objs = process_embed_files(
+        let objs = convert_embed_files(
             &["data.bin".to_string()],
             &[],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
         assert_eq!(objs.len(), 1);
         assert_eq!(std::fs::read(&objs[0]).unwrap(), b"v1");
-        assert_eq!(read_logged_inputs(&log_path), vec!["data.bin"]);
+        assert_eq!(converter.inputs(), vec!["data.bin"]);
 
         // Re-running without changes must reuse the existing .o without invoking objcopy.
-        let objs_cached = process_embed_files(
+        let objs_cached = convert_embed_files(
             &["data.bin".to_string()],
             &[],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
         assert_eq!(objs_cached, objs);
-        assert_eq!(read_logged_inputs(&log_path).len(), 1);
+        assert_eq!(converter.inputs().len(), 1);
 
         // Modify data.bin with a newer mtime -> objcopy must re-run and update the .o.
         std::fs::write(&src, b"v2").unwrap();
         set_file_mtime(&src, FileTime::from_unix_time(2_000_000_000, 0)).unwrap();
 
-        let objs_updated = process_embed_files(
+        let objs_updated = convert_embed_files(
             &["data.bin".to_string()],
             &[],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
         assert_eq!(objs_updated, objs);
         assert_eq!(std::fs::read(&objs_updated[0]).unwrap(), b"v2");
-        assert_eq!(read_logged_inputs(&log_path).len(), 2);
+        assert_eq!(converter.inputs().len(), 2);
     }
 
     #[tokio::test]
     async fn embed_txtfiles_regenerates_when_source_is_newer_and_preserves_relative_symbol_path() {
-        if fbuild_core::platform::host::is_windows() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         let embed_dir = tmp.path().join("build/embed");
         std::fs::create_dir_all(project_dir.join("config")).unwrap();
         std::fs::create_dir_all(&embed_dir).unwrap();
 
-        let log_path = tmp.path().join("objcopy.log");
-        let objcopy = write_stub_objcopy(tmp.path(), &log_path);
+        let converter = CopyingConverter::default();
 
         let src = project_dir.join("config/msg.txt");
         std::fs::write(&src, b"hello v1").unwrap();
         set_file_mtime(&src, FileTime::from_unix_time(1_700_000_000, 0)).unwrap();
 
-        let objs = process_embed_files(
+        let objs = convert_embed_files(
             &[],
             &["config/msg.txt".to_string()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-xtensa-le",
-            "xtensa",
-            false,
+            &converter,
         )
         .await
         .unwrap();
         assert_eq!(objs.len(), 1);
         assert_eq!(std::fs::read(&objs[0]).unwrap(), b"hello v1\0");
         assert_eq!(
-            read_logged_inputs(&log_path),
+            converter.inputs(),
             vec!["config/msg.txt"],
             "relative embed_txtfiles must preserve input path for GNU objcopy symbol names"
         );
         // Unchanged source must not re-run objcopy.
-        process_embed_files(
+        convert_embed_files(
             &[],
             &["config/msg.txt".to_string()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-xtensa-le",
-            "xtensa",
-            false,
+            &converter,
         )
         .await
         .unwrap();
-        assert_eq!(read_logged_inputs(&log_path).len(), 1);
+        assert_eq!(converter.inputs().len(), 1);
 
         // Newer source must regenerate both staged text copy and .o output.
         std::fs::write(&src, b"hello v2").unwrap();
         set_file_mtime(&src, FileTime::from_unix_time(2_000_000_000, 0)).unwrap();
 
-        let objs_updated = process_embed_files(
+        let objs_updated = convert_embed_files(
             &[],
             &["config/msg.txt".to_string()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-xtensa-le",
-            "xtensa",
-            false,
+            &converter,
         )
         .await
         .unwrap();
         assert_eq!(std::fs::read(&objs_updated[0]).unwrap(), b"hello v2\0");
-        assert_eq!(read_logged_inputs(&log_path).len(), 2);
+        assert_eq!(converter.inputs().len(), 2);
     }
 
     #[tokio::test]
     async fn embed_txtfiles_absolute_path_does_not_mutate_source() {
-        if fbuild_core::platform::host::is_windows() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         let embed_dir = tmp.path().join("build/embed");
@@ -455,22 +476,18 @@ mod tests {
         std::fs::create_dir_all(&embed_dir).unwrap();
         std::fs::create_dir_all(&external_dir).unwrap();
 
-        let log_path = tmp.path().join("objcopy.log");
-        let objcopy = write_stub_objcopy(tmp.path(), &log_path);
+        let converter = CopyingConverter::default();
 
         let abs_txt = external_dir.join("abs.txt");
         std::fs::write(&abs_txt, b"hello").unwrap();
         assert_eq!(std::fs::read(&abs_txt).unwrap().len(), 5);
 
-        let objs = process_embed_files(
+        let objs = convert_embed_files(
             &[],
             &[abs_txt.to_string_lossy().into_owned()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
@@ -486,7 +503,7 @@ mod tests {
             b"hello\0",
             "embedded object must receive null-terminated staged bytes"
         );
-        let logged = read_logged_inputs(&log_path);
+        let logged = converter.inputs();
         assert_eq!(logged.len(), 1);
         assert!(
             Path::new(&logged[0]).is_relative(),
@@ -501,9 +518,6 @@ mod tests {
 
     #[tokio::test]
     async fn embed_txtfiles_parent_traversal_stages_inside_embed_dir() {
-        if fbuild_core::platform::host::is_windows() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         let build_dir = tmp.path().join("build");
@@ -511,21 +525,17 @@ mod tests {
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&embed_dir).unwrap();
 
-        let log_path = tmp.path().join("objcopy.log");
-        let objcopy = write_stub_objcopy(tmp.path(), &log_path);
+        let converter = CopyingConverter::default();
 
         let outside_src = tmp.path().join("outside.txt");
         std::fs::write(&outside_src, b"parent").unwrap();
 
-        let objs = process_embed_files(
+        let objs = convert_embed_files(
             &[],
             &["../outside.txt".to_string()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
@@ -541,32 +551,25 @@ mod tests {
 
     #[tokio::test]
     async fn embed_txtfiles_regenerates_when_content_changes_without_newer_mtime() {
-        if fbuild_core::platform::host::is_windows() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         let embed_dir = tmp.path().join("build/embed");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&embed_dir).unwrap();
 
-        let log_path = tmp.path().join("objcopy.log");
-        let objcopy = write_stub_objcopy(tmp.path(), &log_path);
+        let converter = CopyingConverter::default();
 
         let src = project_dir.join("note.txt");
         let fixed_time = FileTime::from_unix_time(1_700_000_000, 0);
         std::fs::write(&src, b"alpha").unwrap();
         set_file_mtime(&src, fixed_time).unwrap();
 
-        let objs = process_embed_files(
+        let objs = convert_embed_files(
             &[],
             &["note.txt".to_string()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
@@ -577,27 +580,21 @@ mod tests {
         std::fs::write(&src, b"beta!").unwrap();
         set_file_mtime(&src, fixed_time).unwrap();
 
-        let objs_updated = process_embed_files(
+        let objs_updated = convert_embed_files(
             &[],
             &["note.txt".to_string()],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();
         assert_eq!(std::fs::read(&objs_updated[0]).unwrap(), b"beta!\0");
-        assert_eq!(read_logged_inputs(&log_path).len(), 2);
+        assert_eq!(converter.inputs().len(), 2);
     }
 
     #[tokio::test]
     async fn embed_txtfiles_distinct_absolute_paths_with_same_basename_do_not_collide() {
-        if fbuild_core::platform::host::is_windows() {
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         let embed_dir = tmp.path().join("build/embed");
@@ -608,15 +605,14 @@ mod tests {
         std::fs::create_dir_all(&dir_a).unwrap();
         std::fs::create_dir_all(&dir_b).unwrap();
 
-        let log_path = tmp.path().join("objcopy.log");
-        let objcopy = write_stub_objcopy(tmp.path(), &log_path);
+        let converter = CopyingConverter::default();
 
         let txt_a = dir_a.join("info.txt");
         let txt_b = dir_b.join("info.txt");
         std::fs::write(&txt_a, b"first").unwrap();
         std::fs::write(&txt_b, b"second").unwrap();
 
-        let objs = process_embed_files(
+        let objs = convert_embed_files(
             &[],
             &[
                 txt_a.to_string_lossy().into_owned(),
@@ -624,10 +620,7 @@ mod tests {
             ],
             &project_dir,
             &embed_dir,
-            &objcopy,
-            "elf32-littleriscv",
-            "riscv",
-            false,
+            &converter,
         )
         .await
         .unwrap();

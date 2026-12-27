@@ -138,6 +138,7 @@ pub async fn run_sequential_build_with_optional_framework_libs(
     // Compile phases share one job gate and log (#1468).
     let jobs = crate::parallel::effective_jobs(params.jobs);
     let compile_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(jobs));
+    crate::compiler::require_compiler_versions(compiler).await?;
     let core_cache = crate::framework_core_cache::FrameworkCoreCache::new(
         &params.project_dir,
         platform_label,
@@ -438,6 +439,7 @@ pub async fn run_sequential_build_with_optional_framework_libs(
             flags: ctx.overlay_link_flags.clone(),
             libs: ctx.overlay_link_libs.clone(),
             bloat_analysis: params.bloat_analysis,
+            project_dir: params.project_dir.clone(),
         },
         params.symbol_analysis,
         &mut perf,

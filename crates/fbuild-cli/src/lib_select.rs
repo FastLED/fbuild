@@ -28,6 +28,12 @@ use fbuild_packages::library::framework_library::discover_framework_libraries;
 use serde_json::json;
 use walkdir::{DirEntry, WalkDir};
 
+/// Report a bad request on stderr; the result is the process exit code.
+fn fail(message: impl std::fmt::Display) -> i32 {
+    crate::output::diagnostic(format!("lib-select: {message}"));
+    2
+}
+
 /// Top-level entry point. Returns a process exit code.
 pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> i32 {
     // FastLED/fbuild#844 sync-context allowlist: `fbuild lib-select`
@@ -37,12 +43,11 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
     let project_dir = match std::fs::canonicalize(project_dir) {
         Ok(p) => p,
         Err(err) => {
-            eprintln!(
-                "lib-select: project '{}' not accessible: {}",
+            return fail(format!(
+                "project '{}' not accessible: {}",
                 project_dir.display(),
                 err
-            );
-            return 2;
+            ));
         }
     };
 
@@ -50,8 +55,7 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
     let config = match PlatformIOConfig::from_path(&ini_path) {
         Ok(c) => c,
         Err(err) => {
-            eprintln!("lib-select: failed to read {}: {}", ini_path.display(), err);
-            return 2;
+            return fail(format!("failed to read {}: {}", ini_path.display(), err));
         }
     };
 
@@ -60,8 +64,7 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
         None => match config.get_default_environment() {
             Some(name) => name.to_string(),
             None => {
-                eprintln!("lib-select: no environment given and no default in platformio.ini");
-                return 2;
+                return fail("no environment given and no default in platformio.ini");
             }
         },
     };
@@ -69,8 +72,7 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
     let env_cfg = match config.get_env_config(&env_name) {
         Ok(cfg) => cfg,
         Err(err) => {
-            eprintln!("lib-select: {}", err);
-            return 2;
+            return fail(err);
         }
     };
 
@@ -86,11 +88,10 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
     let platform = match Platform::from_platform_str(&platform_str) {
         Some(p) => p,
         None => {
-            eprintln!(
-                "lib-select: unrecognized platform '{}' for env '{}'",
+            return fail(format!(
+                "unrecognized platform '{}' for env '{}'",
                 platform_str, env_name
-            );
-            return 2;
+            ));
         }
     };
 
@@ -100,8 +101,7 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
         match resolve_framework(&project_dir, platform, board_config.as_ref(), env_cfg) {
             Ok(info) => info,
             Err(msg) => {
-                eprintln!("lib-select: {}", msg);
-                return 2;
+                return fail(msg);
             }
         };
 
@@ -141,7 +141,7 @@ pub fn run(project_dir: &Path, env: Option<&str>, explain: bool, json: bool) -> 
         );
     } else {
         for name in &selection.required_libraries {
-            println!("{}", name);
+            crate::output::result(name);
         }
     }
 
@@ -507,40 +507,43 @@ fn emit_explain(
     seeds: &[PathBuf],
     sel: &Selection,
 ) {
-    println!("project: {}", project_dir.display());
-    println!("env:     {}", env_name);
-    println!(
+    crate::output::result(format!("project: {}", project_dir.display()));
+    crate::output::result(format!("env:     {}", env_name));
+    crate::output::result(format!(
         "framework: {} @ {}",
         framework.name,
         framework.root.display()
-    );
-    println!();
-    println!("selected libraries ({}):", sel.required_libraries.len());
+    ));
+    crate::output::result("");
+    crate::output::result(format!(
+        "selected libraries ({}):",
+        sel.required_libraries.len()
+    ));
     for name in &sel.required_libraries {
         if let Some(lib) = libraries.iter().find(|l| &l.name == name) {
             let trigger = first_reached_under(&sel.included_files, lib)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "<none>".to_string());
-            println!(
+            crate::output::result(format!(
                 "  {:<14} (include_dirs: {}, sources: {}, triggered by: {})",
                 lib.name,
                 lib.include_dirs.len(),
                 lib.source_files.len(),
                 trigger
-            );
+            ));
         }
     }
-    println!();
-    println!("unresolved includes ({}):", sel.unresolved.len());
+    crate::output::result("");
+    crate::output::result(format!("unresolved includes ({}):", sel.unresolved.len()));
     for u in &sel.unresolved {
-        println!("  {}", u);
+        crate::output::result(format!("  {}", u));
     }
-    println!();
-    println!(
+    crate::output::result("");
+    crate::output::result(format!(
         "scanned: {} source files, {} headers reached.",
         seeds.len(),
         sel.included_files.len()
-    );
+    ));
 }
 
 fn emit_json(
@@ -589,11 +592,9 @@ fn emit_json(
         "unresolved": sel.unresolved,
     });
 
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&payload)
-            .expect("fbuild-cli: lib-select JSON payload is built from primitives, serialization is infallible")
-    );
+    crate::output::result(serde_json::to_string_pretty(&payload).expect(
+        "fbuild-cli: lib-select JSON payload is built from primitives, serialization is infallible",
+    ));
 }
 
 #[cfg(test)]

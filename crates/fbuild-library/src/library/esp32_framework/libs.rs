@@ -162,20 +162,18 @@ fn reconcile_sdk_stamp(
     publish_stamp_if(&installed, survived, staged, &format!("{variant} SDK"))
 }
 
-/// Extract a fetched libs archive, stamp the requested variant in the extract
-/// dir, then merge it into `tools/`.
+/// Stamp the requested variant in an extracted libs archive, then merge it into
+/// `tools/`.
 ///
 /// Identity is taken in staging, after the compat patches and before the merge
 /// (decision 8a): a half-merged tree never certifies anything, and the patches
 /// are inside the hash because they run first.
-fn install_sdk_from_archive(
-    archive_path: &Path,
+fn install_extracted_sdk(
     version: &str,
     variant: &str,
     tools_dir: &Path,
     staging: &Path,
 ) -> fbuild_core::Result<()> {
-    crate::extractor::extract(archive_path, staging)?;
     let staged = match staged_variant_dir(staging, variant) {
         Some(root) => {
             patch_mcu_compatibility(&root, variant)?;
@@ -197,6 +195,18 @@ fn install_sdk_from_archive(
         Some(identity) => reconcile_sdk_stamp(tools_dir, variant, &identity),
         None => Ok(()),
     }
+}
+
+#[cfg(test)]
+fn install_sdk_from_archive(
+    archive: &Path,
+    version: &str,
+    variant: &str,
+    tools_dir: &Path,
+    staging: &Path,
+) -> fbuild_core::Result<()> {
+    crate::extractor::extract(archive, staging)?;
+    install_extracted_sdk(version, variant, tools_dir, staging)
 }
 
 /// Fetch one variant's (possibly sliced) libs archive and merge it into `tools/`.
@@ -225,7 +235,7 @@ async fn install_sdk_archive(
     // Extract to a short temp path to avoid Windows MAX_PATH (260 char) limit.
     // Rooted under the daemon's `tmp/esp32-framework/` so the extract scratch
     // dir stays in one user-visible location — FastLED/fbuild#844 bridge pair 10.
-    let temp_dir = sdk_tempdir("fbuild_sdk_")?;
+    let temp_dir = std::sync::Arc::new(sdk_tempdir("fbuild_sdk_")?);
 
     tracing::info!(
         "extracting ESP32 SDK libs ({variant}, {} MB)",
@@ -234,7 +244,9 @@ async fn install_sdk_archive(
             .map(|m| m.len() / 1_000_000)
             .unwrap_or(0)
     );
-    install_sdk_from_archive(&archive_path, version, variant, tools_dir, temp_dir.path())
+    let label = format!("ESP32 SDK libs ({variant})");
+    crate::unpack_task::extract(&label, &archive_path, temp_dir.path(), &temp_dir).await?;
+    install_extracted_sdk(version, variant, tools_dir, temp_dir.path())
 }
 
 /// Locate `libfreertos.a` inside an installed per-MCU SDK tree.
@@ -520,10 +532,11 @@ impl Esp32Framework {
 
         // Rooted under `~/.fbuild/{dev|prod}/tmp/esp32-framework/` —
         // FastLED/fbuild#844 bridge pair 10.
-        let temp_dir = sdk_tempdir("fbuild_skel_")?;
+        let temp_dir = std::sync::Arc::new(sdk_tempdir("fbuild_skel_")?);
 
         tracing::info!("extracting {} skeleton libs", mcu);
-        crate::extractor::extract(&archive_path, temp_dir.path())?;
+        let label = format!("{mcu} skeleton libs");
+        crate::unpack_task::extract(&label, &archive_path, temp_dir.path(), &temp_dir).await?;
         let _ = std::fs::remove_file(&archive_path);
 
         // Skeleton archives such as c2_arduino_compile_skeleton.zip extract as

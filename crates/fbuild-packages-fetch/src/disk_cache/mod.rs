@@ -57,7 +57,7 @@ impl DiskCache {
                 e
             )))
         };
-        std::fs::create_dir_all(paths::archives_root(cache_root)).map_err(&map_io)?;
+        std::fs::create_dir_all(paths::archives_root(cache_root)).map_err(map_io)?;
         std::fs::create_dir_all(paths::installed_root(cache_root)).map_err(map_io)?;
 
         Ok(Self {

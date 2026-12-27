@@ -49,16 +49,19 @@ where
                 release_grace.as_secs()
             );
             let released = tokio::time::timeout(release_grace, handle).await.is_ok();
-            return Err(FbuildError::DeployFailed(if released {
-                format!("{what} timed out after {}s on {port}", budget.as_secs())
+            return Err(if released {
+                FbuildError::DeployFailed(format!(
+                    "{what} timed out after {}s on {port}",
+                    budget.as_secs()
+                ))
             } else {
-                format!(
-                    "{what} timed out after {}s on {port}, and {port} is still held by \
-                     the abandoned operation {}s later",
-                    budget.as_secs(),
-                    release_grace.as_secs()
-                )
-            }));
+                FbuildError::PortStillHeld {
+                    operation: what.to_string(),
+                    port: port.to_string(),
+                    budget_secs: budget.as_secs(),
+                    grace_secs: release_grace.as_secs(),
+                }
+            });
         }
     };
     joined.unwrap_or_else(|e| {
@@ -136,6 +139,10 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert!(
+            err.is_port_still_held(),
+            "expected typed PortStillHeld error, got {err:?}"
+        );
         assert!(
             err.to_string().contains("/dev/ttyACM1 is still held"),
             "{err}"

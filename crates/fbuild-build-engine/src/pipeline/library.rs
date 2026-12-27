@@ -960,7 +960,7 @@ mod project_manifest_error_tests {
     #[test]
     fn project_selection_and_name_propagate_malformed_manifest() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(temp.path().join("src")).unwrap();
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
         std::fs::write(
             temp.path().join("src/actual.cpp"),
             "int actual(){return 1;}\n",

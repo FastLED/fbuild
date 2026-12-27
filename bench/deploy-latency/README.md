@@ -580,3 +580,12 @@ recorded here because the archived rows above read as if the deploy's reset
 were enough. Treat an empty read as *not yet proven*, never as a failed
 deploy, and take the boot proof after an explicit reset. (The sketch itself is
 fine: the next deploy of the identical image booted the same `up` line.)
+
+**Resolved by FastLED/fbuild#2628.** The write that skips its own bootloader
+reset left DTR asserted, so esptool's final RTS pulse reset nothing and the
+chip stayed in the flasher stub. fbuild now starts the application itself after
+such a write. On the same board (`8C:BF:EA:CF:87:B4`, 2026-12-24, debug
+binaries, loaded host), alternating two images and listening for 4 s with no
+extra reset: before the fix the application answered after 0 of 4 deploys,
+after it 12 of 12. Runs recorded above this paragraph still needed the
+explicit reset.

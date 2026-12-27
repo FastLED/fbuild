@@ -11,112 +11,15 @@ use fbuild_core::{FbuildError, Result};
 use sha2::{Digest, Sha256};
 
 use crate::http;
+use crate::unpack_task::UnpackMonitor;
 
 #[path = "downloader_attempt_error.rs"]
 mod attempt_error;
 use attempt_error::*;
 
-/// Number of complete GET attempts before giving up on a transient failure.
-/// The retry boundary covers both request setup and response-body transfer.
-const MAX_ATTEMPTS: u32 = 5;
-
-/// Sleeps after failed attempts 1 through 4: about 110 s in total, so a vendor
-/// host or CDN edge that is down for a minute or two no longer outlasts the
-/// whole budget (FastLED/fbuild#1463: a 15 s budget lost a ClearCore fetch).
-const RETRY_BACKOFFS: &[Duration] = &[
-    Duration::from_secs(5),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
-];
-
-/// Upper bound on a server-requested `Retry-After`, so one header cannot park
-/// an install indefinitely.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
-
-/// Default ceiling on a single scheduled wait (the longest schedule entry).
-const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(60);
-
-/// Per-chunk deadline for streaming downloads. A stall fails the current
-/// attempt and is retried under the same budget as other transient failures.
-const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The wall-clock durations the retry loop waits on.
-///
-/// Extracted so tests can drive the *same* retry logic on millisecond
-/// durations instead of reaching for `#[tokio::test(start_paused = true)]`.
-/// Paused time and a real `TcpListener` don't mix: socket readiness is driven
-/// by the OS reactor, not the virtual clock, so when every task parks the
-/// clock can jump past a socket operation that was about to become ready —
-/// which is what made the chunk-stall test flake on loaded macOS runners
-/// (FastLED/fbuild#1222).
-#[derive(Clone, Copy, Debug)]
-struct RetryTiming {
-    chunk_read_timeout: Duration,
-    backoffs: &'static [Duration],
-    /// Attempts before giving up. When streaming this is the budget of
-    /// consecutive attempts that make *no progress*, not of attempts overall:
-    /// a 282 MB download over a link that dies near 90 MB needs several
-    /// attempts to finish, and an attempt that advances the part file resets
-    /// the count (FastLED/fbuild#1370).
-    max_attempts: u32,
-    /// Ceiling on any single scheduled wait.
-    max_wait: Duration,
-    /// Optional streaming byte cap; aborts immediately if a mirror advertises
-    /// or sends more bytes than expected (FastLED/fbuild#2241).
-    max_bytes: Option<u64>,
-}
-
-impl RetryTiming {
-    const PRODUCTION: Self = Self {
-        chunk_read_timeout: CHUNK_READ_TIMEOUT,
-        backoffs: RETRY_BACKOFFS,
-        max_attempts: MAX_ATTEMPTS,
-        max_wait: DEFAULT_MAX_WAIT,
-        max_bytes: None,
-    };
-
-    /// Fast failover budget for a non-final mirror candidate (Decision 5: 1
-    /// attempt before failing over to the next mirror).
-    fn fast_failover(mut self) -> Self {
-        self.max_attempts = 1;
-        self
-    }
-
-    fn with_max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = Some(max_bytes);
-        self
-    }
-
-    /// [`Self::PRODUCTION`] with the operator overrides applied:
-    /// `FBUILD_DOWNLOAD_MAX_ATTEMPTS` (1-20) and `FBUILD_DOWNLOAD_MAX_WAIT`
-    /// (seconds per wait). Unset or unparsable values keep the defaults.
-    fn from_env() -> Self {
-        Self::PRODUCTION.with_overrides(
-            std::env::var("FBUILD_DOWNLOAD_MAX_ATTEMPTS")
-                .ok()
-                .as_deref(),
-            std::env::var("FBUILD_DOWNLOAD_MAX_WAIT").ok().as_deref(),
-        )
-    }
-
-    fn with_overrides(mut self, attempts: Option<&str>, max_wait: Option<&str>) -> Self {
-        if let Some(n) = attempts.and_then(|v| v.trim().parse::<u32>().ok()) {
-            self.max_attempts = n.clamp(1, 20);
-        }
-        if let Some(secs) = max_wait.and_then(|v| v.trim().parse::<u64>().ok()) {
-            self.max_wait = Duration::from_secs(secs);
-        }
-        self
-    }
-
-    /// Wait after failed `attempt` (1-based). Attempts past the end of the
-    /// schedule repeat its last entry; every wait respects `max_wait`.
-    fn backoff(&self, attempt: u32) -> Duration {
-        let idx = (attempt.saturating_sub(1) as usize).min(self.backoffs.len() - 1);
-        self.backoffs[idx].min(self.max_wait)
-    }
-}
+#[path = "downloader_timing.rs"]
+mod timing;
+use timing::*;
 
 /// Equal jitter: a uniformly random delay in `[delay/2, delay]`, so clients
 /// that failed together do not all come back together.
@@ -149,7 +52,7 @@ async fn open_attempt(
     client: &reqwest::Client,
     url: &str,
 ) -> std::result::Result<reqwest::Response, DownloadAttemptError> {
-    open_attempt_from(client, url, 0)
+    open_attempt_from(client, url, 0, None)
         .await
         .map(|opened| opened.response)
 }
@@ -179,18 +82,25 @@ struct OpenedRange {
 /// legal, and the caller has to notice, because appending a full body onto a
 /// partial file would silently corrupt it. `starts_at` reports what the
 /// server actually did rather than what was asked for (FastLED/fbuild#1370).
+///
+/// `transfer_limit` replaces the client's limit on the whole request; the wait
+/// for the response headers then keeps the client's default limit.
 async fn open_attempt_from(
     client: &reqwest::Client,
     url: &str,
     offset: u64,
+    transfer_limit: Option<Duration>,
 ) -> std::result::Result<OpenedRange, DownloadAttemptError> {
     let mut request = client.get(url);
     if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
     }
-    let response = request
-        .send()
+    if let Some(limit) = transfer_limit {
+        request = request.timeout(limit);
+    }
+    let response = tokio::time::timeout(http::DEFAULT_TIMEOUT, request.send())
         .await
+        .map_err(|_| DownloadAttemptError::NoResponse)?
         .map_err(DownloadAttemptError::Request)?;
     let status = response.status();
 
@@ -667,7 +577,7 @@ async fn fetch_into_part(
 ) -> std::result::Result<AttemptOutcome, DownloadAttemptError> {
     use tokio::io::AsyncWriteExt;
 
-    let opened = open_attempt_from(client, url, offset).await?;
+    let opened = open_attempt_from(client, url, offset, timing.transfer_limit).await?;
     let OpenedRange {
         mut response,
         starts_at,
@@ -795,8 +705,13 @@ async fn stream_response_to_file(
 
     let mut last_report = Instant::now();
     let mut last_pct: u32 = 0;
+    // Only time spent waiting on the network counts, so a busy disk is not
+    // mistaken for a slow server.
+    let mut window_waited = Duration::ZERO;
+    let mut window_bytes: u64 = 0;
 
     loop {
+        let wait_started = Instant::now();
         let chunk = match tokio::time::timeout(timing.chunk_read_timeout, response.chunk()).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Ok((downloaded, None)),
@@ -810,6 +725,7 @@ async fn stream_response_to_file(
                 ));
             }
         };
+        let waited = wait_started.elapsed();
         let next_downloaded = downloaded.saturating_add(chunk.len() as u64);
         if let Some(limit) = timing.max_bytes {
             if next_downloaded > limit {
@@ -829,6 +745,21 @@ async fn stream_response_to_file(
                 error: error.to_string(),
             })?;
         downloaded = next_downloaded;
+        window_waited += waited;
+        window_bytes += chunk.len() as u64;
+        if window_waited >= timing.chunk_read_timeout {
+            if window_bytes < timing.min_window_bytes {
+                return Ok((
+                    downloaded,
+                    Some(DownloadAttemptError::BodyTooSlow {
+                        got: window_bytes,
+                        waited: window_waited,
+                    }),
+                ));
+            }
+            window_waited = Duration::ZERO;
+            window_bytes = 0;
+        }
         maybe_report_progress(
             downloaded,
             total_bytes,
@@ -836,6 +767,7 @@ async fn stream_response_to_file(
             on_progress,
             &mut last_report,
             &mut last_pct,
+            timing.report_interval,
         );
     }
 }
@@ -847,16 +779,22 @@ fn maybe_report_progress(
     on_progress: &mut (dyn FnMut(&DownloadProgress) + Send),
     last_report: &mut Instant,
     last_pct: &mut u32,
+    report_interval: Duration,
 ) {
     let current_pct = total_bytes
         .filter(|&total| total > 0)
         .map_or(0, |total| (downloaded as f64 / total as f64 * 100.0) as u32);
-    if last_report.elapsed().as_secs() >= 15 || current_pct >= *last_pct + 10 {
-        on_progress(&DownloadProgress {
+    if last_report.elapsed() >= report_interval || current_pct >= *last_pct + 10 {
+        let progress = DownloadProgress {
             downloaded,
             total_bytes,
             filename: filename.to_string(),
-        });
+        };
+        // The CLI's stall watchdog sees daemon log events only, not install
+        // statuses. This runs after new bytes were written, never on a timer,
+        // so a transfer that stands still stays silent (FastLED/fbuild#2646).
+        tracing::info!("{} ({} bytes)", progress.format_message(), downloaded);
+        on_progress(&progress);
         *last_report = Instant::now();
         *last_pct = current_pct;
     }
@@ -887,11 +825,9 @@ pub async fn download_all(urls: &[(&str, &Path)]) -> Result<Vec<PathBuf>> {
     Ok(results)
 }
 
-/// Compute a file's lowercase hex SHA-256 by streaming in fixed 64 KiB chunks
+/// Compute a reader's lowercase hex SHA-256 by streaming in fixed 64 KiB chunks
 /// so 100–413 MB archives are never buffered whole in RAM.
-pub(crate) fn sha256_file_streaming(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
+fn sha256_reader(mut file: impl std::io::Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -904,7 +840,7 @@ pub(crate) fn sha256_file_streaming(path: &Path) -> Result<String> {
     Ok(hex_encode(&hasher.finalize()))
 }
 
-/// Async counterpart of [`sha256_file_streaming`].
+/// Async counterpart of [`sha256_reader`].
 pub(crate) async fn sha256_file_streaming_async(path: &Path) -> Result<String> {
     use tokio::io::AsyncReadExt;
     let mut file = tokio::fs::File::open(path).await?;
@@ -922,7 +858,16 @@ pub(crate) async fn sha256_file_streaming_async(path: &Path) -> Result<String> {
 
 /// Verify a file's SHA256 checksum (streaming, constant memory).
 pub fn verify_checksum(path: &Path, expected: &str) -> Result<()> {
-    let actual = sha256_file_streaming(path)?;
+    verify_checksum_monitored(path, expected, &UnpackMonitor::default())
+}
+
+/// [`verify_checksum`] that counts its bytes and stops when told to.
+pub(crate) fn verify_checksum_monitored(
+    path: &Path,
+    expected: &str,
+    monitor: &UnpackMonitor,
+) -> Result<()> {
+    let actual = sha256_reader(monitor.open(path)?)?;
     if actual != expected.to_lowercase() {
         return Err(FbuildError::PackageError(format!(
             "checksum mismatch for {}: expected {}, got {}",
@@ -979,6 +924,10 @@ mod disk_tests;
 #[cfg(test)]
 #[path = "downloader_restart_tests.rs"]
 mod restart_tests;
+
+#[cfg(test)]
+#[path = "downloader_slow_tests.rs"]
+mod slow_tests;
 
 #[cfg(test)]
 #[path = "downloader_gate_tests.rs"]

@@ -53,13 +53,19 @@ pub fn generate_entries(
                 build_unflags,
             );
 
-            let mut arguments = Vec::with_capacity(
-                1 + flags.len() + include_flags.len() + source_extra_flags.len() + 4,
-            );
+            let mut all_flags =
+                Vec::with_capacity(flags.len() + include_flags.len() + source_extra_flags.len());
+            all_flags.extend(flags);
+            all_flags.extend(include_flags.iter().cloned());
+            all_flags.extend(source_extra_flags);
+
+            // `arguments` is argv, so apply the pass the compile itself
+            // applies before exec: board defines keep `\"` for response
+            // files, and a tool replaying the entry would hand the
+            // backslashes to the preprocessor (FastLED/fbuild#2616).
+            let mut arguments = Vec::with_capacity(all_flags.len() + 5);
             arguments.push(compiler.to_string_lossy().to_string());
-            arguments.extend(flags);
-            arguments.extend(include_flags.iter().cloned());
-            arguments.extend(source_extra_flags);
+            arguments.extend(crate::compiler::prepare_flags_for_exec(all_flags));
             arguments.push("-c".to_string());
             arguments.push(source.to_string_lossy().to_string());
             arguments.push("-o".to_string());

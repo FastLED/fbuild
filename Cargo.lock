@@ -493,6 +493,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "cpp_demangle"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0667304c32ea56cb4cd6d2d7c0cfe9a2f8041229db8c033af7f8d69492429def"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -917,7 +926,7 @@ checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
 
 [[package]]
 name = "fbuild-bench-fastled-examples"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "fbuild-core",
  "fbuild-library-select",
@@ -931,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-build"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "blake3",
@@ -968,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-build-arm"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "blake3",
@@ -1002,10 +1011,11 @@ dependencies = [
 
 [[package]]
 name = "fbuild-build-engine"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "blake3",
+ "cpp_demangle",
  "fbuild-config",
  "fbuild-core",
  "fbuild-library-select",
@@ -1033,11 +1043,12 @@ dependencies = [
  "walkdir",
  "zccache",
  "zip",
+ "zstd",
 ]
 
 [[package]]
 name = "fbuild-build-esp"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "axum",
@@ -1077,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-build-mcu"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "blake3",
@@ -1111,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-cli"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "blake3",
  "clap",
@@ -1126,6 +1137,7 @@ dependencies = [
  "fbuild-paths",
  "fbuild-serial",
  "futures",
+ "object 0.36.7",
  "owo-colors",
  "regex",
  "reqwest",
@@ -1148,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-config"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "fbuild-core",
  "fbuild-paths",
@@ -1164,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-core"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "fs2",
@@ -1195,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-daemon"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "axum",
@@ -1233,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-deploy"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "espflash",
@@ -1262,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-header-scan"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "criterion",
  "fbuild-paths",
@@ -1273,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-library"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "axum",
@@ -1305,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-library-select"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "bincode",
  "blake3",
@@ -1326,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-packages"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "axum",
@@ -1358,7 +1370,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-packages-fetch"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "axum",
@@ -1379,6 +1391,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "walkdir",
  "xz2",
  "zip",
@@ -1387,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-paths"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "blake3",
  "fbuild-core",
@@ -1399,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-python"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "base64",
  "fbuild-core",
@@ -1423,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-serial"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "base64",
@@ -1446,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-test-support"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "fbuild-config",
  "fbuild-core",
@@ -1466,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "fbuild-toolchain"
-version = "2.5.60"
+version = "2.5.61"
 dependencies = [
  "async-trait",
  "axum",

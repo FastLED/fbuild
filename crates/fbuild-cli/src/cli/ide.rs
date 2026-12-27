@@ -537,13 +537,12 @@ pub async fn run_ide_select(
 /// a single line from stdin, writes prompts to stderr so stdout stays
 /// clean for pipelines.
 fn prompt_env_choice(envs: &[String]) -> fbuild_core::Result<String> {
-    use std::io::{BufRead, Write};
-    eprintln!("Select the environment for this project's IDE config:");
+    use std::io::BufRead;
+    crate::output::diagnostic("Select the environment for this project's IDE config:");
     for (idx, env) in envs.iter().enumerate() {
-        eprintln!("  {}) {}", idx + 1, env);
+        crate::output::diagnostic(format!("  {}) {}", idx + 1, env));
     }
-    eprint!("Enter a number [1-{}]: ", envs.len());
-    let _ = std::io::stderr().flush();
+    crate::output::prompt(format!("Enter a number [1-{}]: ", envs.len()));
     let stdin = std::io::stdin();
     let mut line = String::new();
     stdin

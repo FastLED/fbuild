@@ -17,7 +17,7 @@ pub(super) fn describe_port_topology(port_name: &str) -> Option<String> {
     let facts = device::available_serial_ports().ok()?;
     let port = facts
         .iter()
-        .find(|port| port.port_name.eq_ignore_ascii_case(port_name))?;
+        .find(|port| fbuild_serial::ports::port_name_matches(&port.port_name, port_name))?;
     if port.instance_id.is_none() && port.ancestor_instance_ids.is_empty() {
         // The host exposes no USB identity at all for this endpoint;
         // report nothing rather than a flat "unavailable" sentence.

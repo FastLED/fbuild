@@ -18,7 +18,7 @@ pub async fn run_mcp_server() -> i32 {
         let err = serde_json::json!({
             "error": format!("Failed to start daemon: {}", e)
         });
-        eprintln!("MCP server: {}", err);
+        crate::output::diagnostic(format!("MCP server: {}", err));
         return 1;
     }
 

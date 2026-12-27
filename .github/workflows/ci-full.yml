@@ -151,7 +151,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
-      CARGO_BUILD_WARNINGS: deny
+      RUSTFLAGS: "-D warnings"
       SOLDR_TARGET_BLOCK_FREE_GB: "2"
       ZCCACHE_DURABILITY: none
       SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
@@ -184,7 +184,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   boards:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-full')
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-full')) && needs.verify.result == 'success' && needs.fbuild_bin.result == 'success' }}
     needs: [verify, fbuild_bin]
     name: ${{ matrix.workflow_name }}
     strategy:

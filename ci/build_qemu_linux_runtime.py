@@ -63,7 +63,7 @@ Both arches build in a container, but the aarch64 bundle needs a **native**
 arm64 host (an `ubuntu-24.04-arm` runner, via `qemu-runtime-bundle.yml`):
 dpkg's maintainer scripts fail under Docker Desktop's arm64 emulation.
 
-Emits `qemu-esp-linux-runtime-<arch>-<tag>.tar.zst`, a `.manifest.txt`
+Emits `qemu-esp-linux-runtime-<arch>-<BUNDLE_VERSION>.tar.zst`, a `.manifest.txt`
 listing what went in, and prints the SHA-256 to paste into
 `crates/fbuild-toolchain/src/toolchain/esp_qemu_runtime.rs`.
 """
@@ -80,8 +80,15 @@ from pathlib import Path
 
 # Keep in sync with QEMU_RELEASE_TAG in
 # crates/fbuild-toolchain/src/toolchain/esp_qemu.rs.
-QEMU_RELEASE_TAG = "esp-develop-9.2.2-20250817"
-QEMU_ARCHIVE_VERSION = "esp_develop_9.2.2_20250817"
+QEMU_RELEASE_TAG = "esp-develop-9.2.2-20261109"
+QEMU_ARCHIVE_VERSION = "esp_develop_9.2.2_20261109"
+
+# Version in the published bundle's file name. Equal to RUNTIME_VERSION in
+# crates/fbuild-toolchain/src/toolchain/esp_qemu_runtime.rs. It trails
+# QEMU_RELEASE_TAG while the published bundle still satisfies the pinned
+# binaries. Set it to QEMU_RELEASE_TAG before publishing a rebuilt bundle, so
+# that an already published file is never replaced.
+BUNDLE_VERSION = "esp-develop-9.2.2-20250817"
 
 BUILD_IMAGE = "ubuntu:20.04"
 
@@ -338,7 +345,7 @@ _PLACEHOLDER = re.compile(r"__[A-Z][A-Z_]*__")
 
 
 def out_name(arch: str) -> str:
-    return f"qemu-esp-linux-runtime-{arch}-{QEMU_RELEASE_TAG}.tar.zst"
+    return f"qemu-esp-linux-runtime-{arch}-{BUNDLE_VERSION}.tar.zst"
 
 
 def architecture_tokens() -> list[str]:

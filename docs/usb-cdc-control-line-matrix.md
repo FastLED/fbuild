@@ -59,6 +59,12 @@ treating an entry as load-bearing for new code.
   separate "host ready" gate — bytes flow regardless of DTR.
 - The bits are sampled by the peripheral at re-enumeration time as
   well as on live toggle, so the post-reset idle state matters.
+- **The boot choice is latched, not read at reset time.** `(DTR=1, RTS=0)`
+  latches "download mode" and only `(0, 0)` clears it; `(1, 1)` keeps it.
+  Opening the port on Linux and macOS gives `(1, 1)`, so a reset must first
+  release both lines (RTS, then DTR) and only then pulse RTS. Pulsing RTS
+  while DTR is still asserted never reaches `(0, 1)`, and so resets nothing.
+  Both were measured on an ESP32-C6 (FastLED/fbuild#2628).
 
 Sources (captured 2026-06):
 

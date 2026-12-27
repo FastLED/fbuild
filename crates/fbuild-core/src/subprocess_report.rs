@@ -46,9 +46,6 @@ const DRAIN_SETTLE_BUDGET: Duration = Duration::from_millis(500);
 /// A finished-or-stopped child, with the streams a timeout would discard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandReport {
-    /// How long the host took to start the child, which counts against the
-    /// deadline. `None` when the deadline passed first and nothing ran.
-    pub spawn_elapsed: Option<Duration>,
     /// Retained tail of standard output (at most `limit` bytes).
     pub stdout: String,
     /// Retained tail of standard error (at most `limit` bytes).
@@ -63,13 +60,20 @@ pub struct CommandReport {
     /// True when a stream exceeded the retained limit and was tail-trimmed.
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Time waiting for the child to start, including queueing. If the deadline
+    /// fires first, this measures only the time the caller waited (#2609).
+    pub spawn_duration: Duration,
+    /// Wall time spent stopping and reaping a child whose deadline fired; zero
+    /// for a child that ended on its own. Settling both streams is additional.
+    pub teardown_duration: Duration,
 }
 
 impl CommandReport {
-    /// The deadline passed before the host had started the child.
-    fn never_started() -> Self {
+    /// The caller timed out before it received a child handle.
+    fn spawn_timeout(spawn_duration: Duration) -> Self {
         Self {
-            spawn_elapsed: None,
+            spawn_duration,
+            teardown_duration: Duration::ZERO,
             stdout: String::new(),
             stderr: String::new(),
             exit_code: None,
@@ -84,6 +88,11 @@ impl CommandReport {
     /// True only for a child that exited 0 within its budget.
     pub fn success(&self) -> bool {
         !self.timed_out && self.exit_code == Some(0)
+    }
+
+    /// True when waiting for the child to start took longer than `timeout`.
+    pub fn spawn_outlasted(&self, timeout: Duration) -> bool {
+        self.spawn_duration > timeout
     }
 }
 
@@ -131,22 +140,42 @@ async fn report_child(
     timeout: Duration,
     limit: usize,
 ) -> Result<CommandReport> {
+    if timeout.is_zero() {
+        return Ok(CommandReport::spawn_timeout(Duration::ZERO));
+    }
     let started = Instant::now();
-    let deadline = started + timeout;
-    let spawned = tokio::task::spawn_blocking(spawn);
-    let Ok(spawned) = tokio::time::timeout_at(deadline, spawned).await else {
+    let mut task = tokio::task::spawn_blocking(move || {
+        if started.elapsed() >= timeout {
+            return None;
+        }
+        Some(spawn())
+    });
+    // Use Tokio's checked duration arithmetic, including for Duration::MAX.
+    let remaining = || timeout.saturating_sub(started.elapsed());
+    let Ok(spawned) = tokio::time::timeout(remaining(), &mut task).await else {
+        // Cancel queued work. If the host is already spawning, reap any late
+        // child using the same process-tree teardown as a wait timeout.
+        task.abort();
+        tokio::spawn(async move {
+            if let Ok(Some(Ok(mut child))) = task.await {
+                let pid = child.id().unwrap_or(0);
+                stop_timed_out_command(&mut child, pid, &["late spawn"], timeout).await;
+            }
+        });
+        let elapsed = started.elapsed();
         tracing::warn!(
+            spawn_ms = elapsed.as_millis() as u64,
             limit_ms = timeout.as_millis() as u64,
             argv = ?args,
-            "command timed out before the host started it"
+            "command timed out waiting for spawn"
         );
-        return Ok(CommandReport::never_started());
+        return Ok(CommandReport::spawn_timeout(elapsed));
     };
-    let mut child = spawned
-        .map_err(std::io::Error::other)
-        .and_then(|child| child)
-        .map_err(|e| spawn_err(args, e))?;
-    let spawn_elapsed = started.elapsed();
+    let Some(result) = spawned.map_err(|e| spawn_err(args, std::io::Error::other(e)))? else {
+        return Ok(CommandReport::spawn_timeout(started.elapsed()));
+    };
+    let mut child = result.map_err(|e| spawn_err(args, e))?;
+    let spawn_duration = started.elapsed();
     let pid = child.id().unwrap_or(0);
 
     // The drain tasks own their pipes, so a deadline that fires below cannot
@@ -164,8 +193,12 @@ async fn report_child(
         Arc::clone(&stderr_sink),
     ));
 
-    let exit = tokio::time::timeout_at(deadline, child.wait()).await;
+    let mut teardown_duration = Duration::ZERO;
+    // timeout polls a ready future first. Do not report success when a late
+    // spawn and a fast exit both became ready while this task was suspended.
+    let exit = tokio::time::timeout(remaining(), child.wait()).await;
     let (exit_code, timed_out) = match exit {
+        Ok(Ok(_)) if remaining().is_zero() => (None, true),
         Ok(Ok(status)) => (Some(exit_code_from(status)), false),
         Ok(Err(error)) => {
             stdout_task.abort();
@@ -175,7 +208,9 @@ async fn report_child(
             )));
         }
         Err(_) => {
+            let teardown_started = Instant::now();
             stop_timed_out_command(&mut child, pid, args, timeout).await;
+            teardown_duration = teardown_started.elapsed();
             (None, true)
         }
     };
@@ -184,7 +219,6 @@ async fn report_child(
     let (stderr, stderr_bytes) = settle_stream(stderr_task, &stderr_sink).await;
 
     Ok(CommandReport {
-        spawn_elapsed: Some(spawn_elapsed),
         stdout: bytes_to_lines_string(&stdout),
         stderr: bytes_to_lines_string(&stderr),
         exit_code,
@@ -193,6 +227,8 @@ async fn report_child(
         stderr_bytes,
         stdout_truncated: stdout_bytes > stdout.len() as u64,
         stderr_truncated: stderr_bytes > stderr.len() as u64,
+        spawn_duration,
+        teardown_duration,
     })
 }
 

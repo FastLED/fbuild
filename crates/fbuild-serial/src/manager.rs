@@ -101,7 +101,7 @@ fn now_unix_millis() -> u64 {
 }
 
 fn millis_to_unix_secs(ms: u64) -> Option<f64> {
-    (ms > 0).then(|| ms as f64 / 1000.0)
+    (ms > 0).then_some(ms as f64 / 1000.0)
 }
 
 /// Per-port output buffer shared with the background reader. Separate from
@@ -594,9 +594,9 @@ impl SharedSerialManager {
             crate::esp_reset::esp_hard_reset_blocking(&mut **guard)
         });
 
-        // 3s budget: HARD_RESET_PULSE_MS is 100ms, plus a few DTR/RTS
+        // 3s budget: two HARD_RESET_PULSE_MS waits of 100ms, plus a few DTR/RTS
         // line-control syscalls (USB control transfers on CDC-ACM). A
-        // healthy adapter completes in well under 250ms; the 3s cap
+        // healthy adapter completes in well under 350ms; the 3s cap
         // bounds the worst case where a misbehaving/unplugged adapter
         // makes a kernel ioctl block (FastLED/fbuild#803 MEDIUM).
         let join_result = tokio::time::timeout(Duration::from_secs(3), reset_future)
@@ -1381,13 +1381,13 @@ impl SharedSerialManager {
                         }
                     }
                     Ok(_) => {
-                        std::thread::sleep(Duration::from_millis(10));
+                        fbuild_core::time::sleep_blocking(Duration::from_millis(10));
                     }
                     Err(ref e)
                         if e.kind() == std::io::ErrorKind::TimedOut
                             || e.kind() == std::io::ErrorKind::WouldBlock =>
                     {
-                        std::thread::sleep(Duration::from_millis(10));
+                        fbuild_core::time::sleep_blocking(Duration::from_millis(10));
                     }
                     Err(e) => {
                         let message = e.to_string();

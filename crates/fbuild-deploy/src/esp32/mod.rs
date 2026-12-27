@@ -19,6 +19,8 @@
 //! * `image`    — ESP image header constants, byte patching, checksum
 //!   and SHA-256 trailer repair, and raw binary I/O helpers.
 //! * `native_usb` — 1200-bps bootloader entry for S2/S3 TinyUSB CDC apps.
+//! * `native_fallback` — which native verify/write failures fall back to
+//!   `esptool` and which must surface (`PortStillHeld`, FastLED/fbuild#2709).
 //! * `parse`    — Hex offset / flash-size string parsers shared across
 //!   the submodules.
 //! * `flash_size` — declared-vs-detected flash-size preflight that refuses a
@@ -38,6 +40,8 @@ mod flash_size;
 #[cfg(test)]
 mod flash_size_tests;
 mod image;
+#[cfg(feature = "espflash-native")]
+mod native_fallback;
 mod native_usb;
 mod parse;
 mod qemu;

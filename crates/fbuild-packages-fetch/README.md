@@ -4,7 +4,11 @@ Extracted from `fbuild-packages` for compile parallelism (FastLED/fbuild#1008 Ph
 
 ## Download retry policy and mirrors (FastLED/fbuild#1463)
 
-`downloader.rs` retries transient failures (connect/timeout/body/truncation, 5xx, 429, 408) up to 5 attempts with waits of 5, 15, 30 and 60 s, each equal-jittered to 50-100 %, and honours a server's `Retry-After` (capped at 120 s). Operator overrides:
+`downloader.rs` retries transient failures (connect/timeout/body/truncation, 5xx, 429, 408) up to 5 attempts with waits of 5, 15, 30 and 60 s, each equal-jittered to 50-100 %, and honours a server's `Retry-After` (capped at 120 s).
+
+A streaming download has no 300 s limit on the whole request: a large archive may take as long as it needs (up to 6 h per request) while bytes keep arriving. A connection that is silent for 60 s, or delivers under 64 KiB for each 60 s of waiting, is dropped and retried; the retry resumes with a `Range` request, or starts over when the server ignores it, as `codeload.github.com` source archives do (FastLED/fbuild#2551). When another mirror is still to be tried in a fast failover, the 300 s limit stays.
+
+Operator overrides:
 
 | Variable | Meaning |
 |---|---|

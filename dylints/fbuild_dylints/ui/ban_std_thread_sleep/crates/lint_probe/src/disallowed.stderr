@@ -1,0 +1,22 @@
+error: `std::thread::sleep` blocks the OS thread (or a tokio worker). Use `fbuild_core::time::sleep(...).await`, or `fbuild_core::time::sleep_blocking(...)` in code that owns its OS thread. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:5:5
+   |
+LL |     std::thread::sleep(Duration::from_millis(1));
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_std_thread_sleep)]` on by default
+
+error: `std::thread::sleep` blocks the OS thread (or a tokio worker). Use `fbuild_core::time::sleep(...).await`, or `fbuild_core::time::sleep_blocking(...)` in code that owns its OS thread. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:6:5
+   |
+LL |     sleep(Duration::from_millis(1));
+   |     ^^^^^
+
+error: `std::thread::sleep` blocks the OS thread (or a tokio worker). Use `fbuild_core::time::sleep(...).await`, or `fbuild_core::time::sleep_blocking(...)` in code that owns its OS thread. See FastLED/fbuild#844.
+  --> $DIR/disallowed.rs:7:33
+   |
+LL |     let sleeper: fn(Duration) = std::thread::sleep;
+   |                                 ^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+

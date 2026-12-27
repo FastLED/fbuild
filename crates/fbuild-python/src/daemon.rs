@@ -44,7 +44,8 @@ fn venv_adjacent_daemon() -> Option<PathBuf> {
         if exe_str.is_empty() {
             return None;
         }
-        let exe_path = PathBuf::from(exe_str);
+        // Absolute: the daemon does not start in this directory.
+        let exe_path = std::path::absolute(exe_str).ok()?;
         let dir = exe_path.parent()?;
         daemon_in_dir(dir)
     })
@@ -258,6 +259,9 @@ async fn ensure_running_async_impl(
     };
     if dev_mode {
         cmd.arg("--dev");
+    }
+    if fbuild_paths::prepare_daemon_command(&mut cmd).is_err() {
+        return false;
     }
     // The daemon logs to stderr, exactly as when the CLI launches it. An
     // unwritable log must not stop a serial monitor from getting its daemon.
@@ -508,7 +512,7 @@ mod tests {
         // daemon's name — otherwise we'd hand Command::new a non-
         // executable path and lose the legitimate PATH fallback.
         let tmp = tempfile::tempdir().expect("create tempdir");
-        fs::create_dir(tmp.path().join(DAEMON_BIN_NAME)).expect("mkdir");
+        fs::create_dir_all(tmp.path().join(DAEMON_BIN_NAME)).expect("mkdir");
         assert!(daemon_in_dir(tmp.path()).is_none());
     }
 

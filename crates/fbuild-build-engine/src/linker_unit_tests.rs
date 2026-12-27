@@ -257,3 +257,18 @@ fn test_nm_path_from_size_path_with_ape_com() {
     let nm = LinkerBase::nm_path_from_size_path(&size);
     assert_eq!(nm, PathBuf::from("/toolchain/bin/arm-none-eabi-nm.com"));
 }
+
+/// FastLED/fbuild#2657: the map path and `--cref` travel together, so every
+/// linker that asks for attribution flags gets the Cross Reference Table that
+/// `referenced_by` needs.
+#[test]
+fn test_map_attribution_flags_include_map_and_cref() {
+    let flags = map_attribution_flags(&PathBuf::from("/build/firmware.map"));
+    assert_eq!(
+        flags,
+        vec![
+            "-Wl,-Map=/build/firmware.map".to_string(),
+            CREF_FLAG.to_string(),
+        ]
+    );
+}

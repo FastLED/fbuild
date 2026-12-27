@@ -1,7 +1,7 @@
 //! Curated user-facing CLI output API.
 //!
 //! FastLED/fbuild#844 ("Bridge pair 12"). All user-facing output from
-//! fbuild flows through one of these six functions. The matching
+//! fbuild flows through one of these functions. The matching
 //! `ban_print_in_production` dylint forbids `println!` /  `eprintln!`
 //! in `crates/fbuild-cli/src/` and `crates/fbuild-build/src/` (this
 //! file is the sole exemption — it IS the bridge).
@@ -12,6 +12,8 @@
 //! |--------------|-------------------|----------------------------------|
 //! | `progress`   | `tracing::info!`  | "Building env X…", spinner-ish   |
 //! | `result`     | `println!`        | The final answer — what stdout-pipers see |
+//! | `result_text` | `print!`         | A rendered document or relayed device output, verbatim |
+//! | `prompt`     | `eprint!`         | A question the user answers on stdin |
 //! | `diagnostic` | `eprintln!`       | Final operation stderr returned by the daemon |
 //! | `warn`       | `tracing::warn!`  | Non-fatal recoverables           |
 //! | `error`      | `tracing::error!` | Fatal errors                     |
@@ -85,6 +87,18 @@ pub fn result(msg: impl Display) {
     } else {
         println!("{message}");
     }
+}
+
+/// Text for stdout exactly as given: no newline added, and no `WARNING:` line
+/// rerouted. For rendered documents and relayed device output.
+pub fn result_text(text: impl Display) {
+    print!("{text}");
+}
+
+/// A question on stderr, left on the same line for the answer.
+pub fn prompt(msg: impl Display) {
+    eprint!("{msg}");
+    let _ = std::io::stderr().flush();
 }
 
 /// Final operation diagnostics returned by the daemon. Unlike transient

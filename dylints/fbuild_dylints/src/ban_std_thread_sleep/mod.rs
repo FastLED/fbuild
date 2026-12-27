@@ -1,7 +1,10 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{FileName, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{FileName, RemapPathScopeComponents};
+
+use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -17,9 +20,12 @@ dylint_linting::declare_late_lint! {
     /// switching a function from sync to async doesn't silently
     /// introduce a worker-blocking call.
     ///
+    /// Code that owns its OS thread (deploy reset pulses, poll loops on a
+    /// blocking thread) says so by calling `fbuild_core::time::sleep_blocking`.
+    /// Test code is exempt.
+    ///
     /// FastLED/fbuild#844 (bridge sweep, "Bridge pair 3"). Per user
-    /// directive this ships with **zero allowlist** — every
-    /// `std::thread::sleep` migrates in Phase 2.
+    /// directive this ships with **zero allowlist**.
     ///
     /// ### Example
     ///
@@ -43,6 +49,9 @@ const BANNED_PATHS: &[&[&str]] = &[&["std", "thread", "sleep"], &["std", "thread
 
 const ALLOWLIST: &str = include_str!("allowlist.txt");
 
+/// The module every other call site goes through.
+const BRIDGE_MODULE: &str = "crates/fbuild-core/src/time.rs";
+
 const CRATES_PREFIX: &str = "crates/";
 const SRC_SEGMENT: &str = "/src/";
 
@@ -54,7 +63,11 @@ impl<'tcx> LateLintPass<'tcx> for BanStdThreadSleep {
         if !in_production_scope(&normalized) {
             return;
         }
-        if is_allowlisted(&normalized) {
+        if normalized.ends_with(BRIDGE_MODULE)
+            || is_allowlisted(&normalized)
+            || is_test_file(&normalized)
+            || owned_by_cfg_test_module(cx, expr.hir_id)
+        {
             return;
         }
 
@@ -64,13 +77,6 @@ impl<'tcx> LateLintPass<'tcx> for BanStdThreadSleep {
                     check_def_id(cx, expr.span, def_id);
                 }
             }
-            ExprKind::Call(ref func, _) => {
-                if let ExprKind::Path(ref qpath) = func.kind {
-                    if let Res::Def(_, def_id) = cx.qpath_res(qpath, func.hir_id) {
-                        check_def_id(cx, expr.span, def_id);
-                    }
-                }
-            }
             _ => {}
         }
     }
@@ -78,7 +84,7 @@ impl<'tcx> LateLintPass<'tcx> for BanStdThreadSleep {
 
 fn check_def_id(cx: &LateContext<'_>, span: rustc_span::Span, def_id: rustc_hir::def_id::DefId) {
     for banned in BANNED_PATHS {
-        if def_path_equals(cx, def_id, banned) {
+        if def_path_names(cx, def_id, banned) {
             emit_lint(cx, span);
             return;
         }
@@ -92,10 +98,9 @@ fn emit_lint(cx: &LateContext<'_>, span: rustc_span::Span) {
         DiagDecorator(|diag| {
             diag.primary_message(
                 "`std::thread::sleep` blocks the OS thread (or a tokio worker). \
-                 Use `fbuild_core::time::sleep(...).await` so the workspace has \
-                 one consistent sleep surface — and so switching the calling \
-                 function from sync to async doesn't silently introduce a \
-                 worker-blocking call. See FastLED/fbuild#844.",
+                 Use `fbuild_core::time::sleep(...).await`, or \
+                 `fbuild_core::time::sleep_blocking(...)` in code that owns its \
+                 OS thread. See FastLED/fbuild#844.",
             );
         }),
     );
@@ -126,6 +131,14 @@ fn in_production_scope(normalized: &str) -> bool {
     after_crates.contains(SRC_SEGMENT)
 }
 
+fn is_test_file(normalized: &str) -> bool {
+    normalized.contains("/tests/")
+        || normalized
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.contains("tests") && name.ends_with(".rs"))
+}
+
 fn is_allowlisted(normalized: &str) -> bool {
     ALLOWLIST
         .lines()
@@ -136,21 +149,6 @@ fn is_allowlisted(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]

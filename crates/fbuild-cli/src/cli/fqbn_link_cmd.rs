@@ -117,9 +117,9 @@ impl Steps {
 pub fn run_steps(query: &FqbnQuery<'_>, cli: &BuildCli<'_>) -> i32 {
     let steps = plan_and_run(query, cli);
     if query.json {
-        print!("{}", steps_json(query.raw, &steps));
+        crate::output::result_text(steps_json(query.raw, &steps));
     } else {
-        print!("{}", steps_text(query.raw, &steps));
+        crate::output::result_text(steps_text(query.raw, &steps));
     }
     match &steps {
         Ok(steps) if steps.succeeded() => 0,

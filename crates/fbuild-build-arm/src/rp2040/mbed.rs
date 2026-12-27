@@ -390,7 +390,7 @@ mod tests {
     fn variant_files_preserve_rp2040_abi_and_mbed_link_contract() {
         let root = tempfile::TempDir::new().unwrap();
         let path = root.path();
-        std::fs::create_dir(path.join("libs")).unwrap();
+        std::fs::create_dir_all(path.join("libs")).unwrap();
         for (name, text) in [
             (
                 "cflags.txt",

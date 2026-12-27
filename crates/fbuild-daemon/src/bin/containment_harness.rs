@@ -100,7 +100,7 @@ fn run_parent() {
 
     // Sleep forever (capped at 2 minutes so a leaked process dies on
     // its own in pathological failure modes).
-    std::thread::sleep(Duration::from_secs(120));
+    fbuild_core::time::sleep_blocking(Duration::from_secs(120));
 }
 
 fn run_child() {
@@ -131,9 +131,9 @@ fn run_child() {
 
     // Drop the handle and sleep forever.
     std::mem::forget(child);
-    std::thread::sleep(Duration::from_secs(120));
+    fbuild_core::time::sleep_blocking(Duration::from_secs(120));
 }
 
 fn run_grandchild() {
-    std::thread::sleep(Duration::from_secs(120));
+    fbuild_core::time::sleep_blocking(Duration::from_secs(120));
 }

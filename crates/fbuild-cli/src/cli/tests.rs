@@ -1,6 +1,6 @@
 //! Unit tests for CLI argument normalization and `fbuild ci` parsing.
 
-use super::args::{Cli, Commands, DaemonAction, IdeAction};
+use super::args::{BloatCmd, Cli, Commands, DaemonAction, IdeAction, rewrite_argv};
 use super::compile_many::{build_ci_pio_env, normalize_ci_sketch_entry, normalize_ci_sketches};
 use clap::{CommandFactory, Parser};
 
@@ -793,4 +793,89 @@ fn ota_deploy_accepts_url_and_excludes_serial() {
         assert!(Cli::try_parse_from(args.into_iter().chain([option])).is_err());
     }
     assert!(Cli::try_parse_from(["fbuild", "deploy", "--ota-user", "admin"]).is_err());
+}
+
+// ---------- `fbuild bloat` report shorthand (FastLED/fbuild#2654) ----------
+
+#[test]
+fn bloat_with_an_input_parses_as_the_report_shorthand() {
+    let cli = Cli::try_parse_from(["fbuild", "bloat", "."]).expect("parse");
+    match cli.command {
+        Some(Commands::Bloat { input, cmd, .. }) => {
+            assert_eq!(input.as_deref(), Some("."));
+            assert!(
+                cmd.is_none(),
+                "no nested subcommand => the report shorthand"
+            );
+        }
+        _ => panic!("expected Commands::Bloat"),
+    }
+}
+
+#[test]
+fn bloat_nested_subcommands_keep_their_own_input_positional() {
+    let cli =
+        Cli::try_parse_from(["fbuild", "bloat", "graph", "fw.elf", "-s", "main"]).expect("parse");
+    match cli.command {
+        Some(Commands::Bloat { input, cmd, .. }) => {
+            assert!(input.is_none());
+            match cmd {
+                Some(BloatCmd::Graph {
+                    input,
+                    symbol,
+                    output,
+                    ..
+                }) => {
+                    assert_eq!(input, "fw.elf");
+                    assert_eq!(symbol, "main");
+                    assert!(output.is_none());
+                }
+                _ => panic!("expected BloatCmd::Graph"),
+            }
+        }
+        _ => panic!("expected Commands::Bloat"),
+    }
+}
+
+#[test]
+fn symbols_with_an_input_still_parses() {
+    let cli =
+        Cli::try_parse_from(["fbuild", "symbols", "proj", "--json", "out.json"]).expect("parse");
+    match cli.command {
+        Some(Commands::Symbols { input, json, .. }) => {
+            assert_eq!(input, "proj");
+            assert_eq!(json.as_deref(), Some("out.json"));
+        }
+        _ => panic!("expected Commands::Symbols"),
+    }
+}
+
+#[test]
+fn rewrite_argv_swaps_a_leading_dir_before_the_report_shorthand() {
+    let rewritten = rewrite_argv(vec!["fbuild".into(), ".".into(), "bloat".into()]);
+    assert_eq!(rewritten, vec!["fbuild", "bloat", "."]);
+}
+
+#[test]
+fn rewrite_argv_puts_the_dir_after_a_nested_action() {
+    // `fbuild . bloat lookup -s main` must reach `lookup`'s own positional
+    // instead of inserting the dir where the action name belongs (#2654).
+    let rewritten = rewrite_argv(vec![
+        "fbuild".into(),
+        ".".into(),
+        "bloat".into(),
+        "lookup".into(),
+        "-s".into(),
+        "main".into(),
+    ]);
+    assert_eq!(
+        rewritten,
+        vec!["fbuild", "bloat", "lookup", ".", "-s", "main"]
+    );
+}
+
+#[test]
+fn rewrite_argv_leaves_a_plain_command_alone() {
+    let args = vec!["fbuild".into(), "build".into(), "proj".into()];
+    assert_eq!(rewrite_argv(args.clone()), args);
 }

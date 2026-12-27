@@ -13,3 +13,4 @@ mod test_build_progress_route;
 mod test_emu_endpoint;
 mod test_libraries_route;
 mod test_plotter_route;
+mod writer_handover;

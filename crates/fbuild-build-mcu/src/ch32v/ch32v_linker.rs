@@ -102,14 +102,14 @@ impl Ch32vLinker {
         if let Some(profile) = self.mcu_config.get_profile(self.profile.as_dir_name()) {
             args.extend(profile.link_flags.iter().cloned());
         }
-        args.extend(extra.flags.iter().cloned());
+        args.extend(extra.resolved_flags());
 
         args.extend([
             format!("-T{}", self.linker_script_path.display()),
             "-o".to_string(),
             elf_path.to_string_lossy().to_string(),
         ]);
-        args.push(format!("-Wl,-Map={}", map_path.to_string_lossy()));
+        args.extend(crate::linker::map_attribution_flags(map_path));
 
         args.extend(
             objects
@@ -168,13 +168,25 @@ impl Linker for Ch32vLinker {
         // FastLED/fbuild#809: bound the link step at 3 min.
         let result = run_command(
             &args_ref,
-            None,
+            extra.project_cwd(),
             None,
             Some(std::time::Duration::from_secs(180)),
         )
         .await?;
 
         if !result.success() {
+            // Bloat-analysis recovery: `resolved_flags` asked GNU ld for
+            // `--noinhibit-exec`, which writes firmware.elf even when a region
+            // overflows, and only the exit status reports the overflow. Keep
+            // the ELF so the bloat pipeline can measure it
+            // (FastLED/fbuild#594, FastLED/fbuild#2656).
+            if let Some(elf) = crate::linker::LinkerBase::over_budget_elf(extra, &elf_path) {
+                tracing::warn!(
+                    "bloat-analysis: riscv-none-elf-gcc returned non-zero but firmware.elf survived; \
+                     proceeding with bloat measurement"
+                );
+                return Ok(elf);
+            }
             return Err(fbuild_core::FbuildError::BuildFailed(format!(
                 "riscv-none-elf-gcc link failed:\n{}",
                 result.stderr
@@ -414,5 +426,72 @@ mod tests {
             &LinkExtraArgs::default(),
         );
         assert!(!args.iter().any(|arg| arg.contains("--defsym")));
+    }
+    /// FastLED/fbuild#2656: `--bloat-analysis` keeps an over-budget ELF, which
+    /// needs `-Wl,--noinhibit-exec` on this platform's argv too — it used to be
+    /// pushed by the generic ARM linker alone.
+    #[test]
+    fn bloat_analysis_appends_noinhibit_exec_flag() {
+        let linker = Ch32vLinker::new(
+            PathBuf::from("gcc"),
+            PathBuf::from("ar"),
+            PathBuf::from("objcopy"),
+            PathBuf::from("size"),
+            PathBuf::from("link.ld"),
+            get_ch32v_config_for_mcu("ch32v003").unwrap(),
+            BuildProfile::Release,
+            None,
+            None,
+            false,
+        );
+        let args = linker.link_command(
+            &[],
+            &[],
+            Path::new("out"),
+            &LinkExtraArgs {
+                bloat_analysis: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
+        let args = linker.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+        assert!(
+            !args.iter().any(|arg| arg == crate::linker::NOINHIBIT_EXEC),
+            "{args:?}"
+        );
+    }
+
+    /// FastLED/fbuild#2657: the CH32V link line must ask for the Cross
+    /// Reference Table next to the map, or `fbuild bloat` reports no
+    /// `referenced_by` for every symbol.
+    #[test]
+    fn link_args_request_the_cross_reference_table() {
+        let linker = Ch32vLinker::new(
+            PathBuf::from("gcc"),
+            PathBuf::from("ar"),
+            PathBuf::from("objcopy"),
+            PathBuf::from("size"),
+            PathBuf::from("link.ld"),
+            get_ch32v_config_for_mcu("ch32v003").unwrap(),
+            BuildProfile::Release,
+            None,
+            None,
+            false,
+        );
+        let args = linker.build_link_args(
+            &[],
+            &[],
+            Path::new("firmware.elf"),
+            Path::new("firmware.map"),
+            &LinkExtraArgs::default(),
+        );
+        assert!(
+            args.iter().any(|arg| arg == crate::linker::CREF_FLAG),
+            "expected {}. Args: {args:?}",
+            crate::linker::CREF_FLAG
+        );
     }
 }

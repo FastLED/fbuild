@@ -1,7 +1,10 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::{Expr, ExprKind, def::Res};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{ExpnKind, FileName, MacroKind, RemapPathScopeComponents, symbol::Symbol};
+use rustc_span::{ExpnKind, FileName, MacroKind, RemapPathScopeComponents};
+
+use crate::attrs::owned_by_cfg_test_module;
+use crate::paths::def_path_names;
 
 dylint_linting::declare_late_lint! {
     /// ### What it does
@@ -45,9 +48,6 @@ dylint_linting::declare_late_lint! {
     "ban println!/eprintln!/print!/eprint! in CLI + build production code"
 }
 
-/// Macro expansions we ban. We detect by the macro's def path.
-const BANNED_MACRO_NAMES: &[&str] = &["println", "eprintln", "print", "eprint"];
-
 /// Underlying `_print` / `_eprint` calls (the macros expand to these).
 const PRINT_DEF_PATHS: &[&[&str]] = &[
     &["std", "io", "stdio", "_print"],
@@ -64,41 +64,36 @@ const BRIDGE_MODULES: &[&str] = &["crates/fbuild-cli/src/output.rs"];
 
 impl<'tcx> LateLintPass<'tcx> for BanPrintInProduction {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        let filename = source_filename(cx, expr.span);
-        let normalized = normalize_slashes(&filename);
-
-        if !in_scope(&normalized) {
+        let ExprKind::Call(func, _) = expr.kind else {
+            return;
+        };
+        let ExprKind::Path(ref qpath) = func.kind else {
+            return;
+        };
+        let Res::Def(_, def_id) = cx.qpath_res(qpath, func.hir_id) else {
+            return;
+        };
+        if !PRINT_DEF_PATHS
+            .iter()
+            .any(|banned| def_path_names(cx, def_id, banned))
+        {
             return;
         }
-        if is_bridge_module(&normalized) || is_allowlisted(&normalized) {
+
+        // The expanded call's own span points into std's `macros.rs`. The path
+        // scope is about the file that wrote the macro.
+        let call_site = expr.span.source_callsite();
+        let normalized = normalize_slashes(&source_filename(cx, call_site));
+        if !in_scope(&normalized)
+            || is_bridge_module(&normalized)
+            || is_allowlisted(&normalized)
+            || is_test_file(&normalized)
+            || owned_by_cfg_test_module(cx, expr.hir_id)
+        {
             return;
         }
-        if is_test_file(&normalized) {
-            return;
-        }
-
-        // Two detection paths:
-        // 1. Span's macro expansion is one of `println!`/`eprintln!`/…
-        // 2. The call expression resolves to `std::io::_print` / `_eprint`.
-        if let Some(name) = macro_name(expr.span) {
-            if BANNED_MACRO_NAMES.contains(&name.as_str()) {
-                emit_lint(cx, expr.span, &name);
-                return;
-            }
-        }
-
-        if let ExprKind::Call(ref func, _) = expr.kind {
-            if let ExprKind::Path(ref qpath) = func.kind {
-                if let Res::Def(_, def_id) = cx.qpath_res(qpath, func.hir_id) {
-                    for banned in PRINT_DEF_PATHS {
-                        if def_path_equals(cx, def_id, banned) {
-                            emit_lint(cx, expr.span, "println-family");
-                            return;
-                        }
-                    }
-                }
-            }
-        }
+        let name = macro_name(expr.span).unwrap_or_else(|| "print".to_owned());
+        emit_lint(cx, call_site, &name);
     }
 }
 
@@ -173,21 +168,6 @@ fn is_allowlisted(normalized: &str) -> bool {
 
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn def_path_equals(
-    cx: &LateContext<'_>,
-    def_id: rustc_hir::def_id::DefId,
-    expected: &[&str],
-) -> bool {
-    let def_path = cx.get_def_path(def_id);
-    if def_path.len() != expected.len() {
-        return false;
-    }
-    def_path
-        .iter()
-        .zip(expected.iter())
-        .all(|(actual, expected_segment)| *actual == Symbol::intern(expected_segment))
 }
 
 #[cfg(test)]

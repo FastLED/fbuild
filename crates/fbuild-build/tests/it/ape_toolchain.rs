@@ -140,7 +140,7 @@ fn ape_gcc_compiles_through_run_command_in_hostile_env() {
 async fn ape_gcc_compiles_through_embedded_zccache_and_hits_cache() {
     let tmp = tempfile::tempdir().unwrap();
     let toolchain = tmp.path().join("toolchain");
-    std::fs::create_dir(&toolchain).unwrap();
+    std::fs::create_dir_all(&toolchain).unwrap();
     let gcc = packaged_cosmo_gcc(&toolchain);
     let registered_loader_cache = tmp.path().join("registered-ape-cache");
     fbuild_core::platform::ape::set_default_cache_root(&registered_loader_cache);
@@ -150,7 +150,7 @@ async fn ape_gcc_compiles_through_embedded_zccache_and_hits_cache() {
         .await
         .expect("zccache starts");
     let work = tmp.path().join("work");
-    std::fs::create_dir(&work).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
     let src = source(&work);
     let obj = work.join("add.o");
     // The same hermetic env production compiles get (no inherited PATH).

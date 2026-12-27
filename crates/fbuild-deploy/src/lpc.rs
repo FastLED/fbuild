@@ -675,7 +675,7 @@ fn emit_lpc_link2_v1_warning_if_detected(port_name: &str) {
         return;
     };
     for p in ports {
-        if !port_names_match(&p.port_name, port_name) {
+        if !fbuild_serial::ports::port_name_matches(&p.port_name, port_name) {
             continue;
         }
         if let serialport::SerialPortType::UsbPort(usb) = &p.port_type {
@@ -688,16 +688,6 @@ fn emit_lpc_link2_v1_warning_if_detected(port_name: &str) {
         }
         return;
     }
-}
-
-/// Compare a `serialport::SerialPortInfo.port_name` against the
-/// user-supplied port string. `serialport` returns names like `COM10`
-/// on Windows; users may have typed `\\.\COM10` (the CreateFile prefix
-/// FastLED/fbuild#927 applies later in argv) or plain `COM10`. Match
-/// on the tail after the DOS-device prefix.
-fn port_names_match(sys: &str, user: &str) -> bool {
-    let strip = |s: &str| -> String { s.trim_start_matches(r"\\.\").to_ascii_lowercase() };
-    strip(sys) == strip(user)
 }
 
 #[cfg(test)]
@@ -749,18 +739,19 @@ mod tests {
     // ---------- FastLED/fbuild#921 firmware-old detection ----------
 
     #[test]
-    fn port_names_match_handles_dos_device_prefix() {
-        // Windows: `serialport::available_ports()` returns "COM10",
-        // user may have typed "COM10", "com10", or the prefixed
-        // `\\.\COM10` form.
-        assert!(port_names_match("COM10", "COM10"));
-        assert!(port_names_match("COM10", "com10"));
-        assert!(port_names_match(r"\\.\COM10", "COM10"));
-        assert!(port_names_match("COM10", r"\\.\COM10"));
-        assert!(port_names_match(r"\\.\COM10", r"\\.\com10"));
-        assert!(!port_names_match("COM10", "COM11"));
-        // POSIX paths — pass-through.
-        assert!(port_names_match("/dev/ttyUSB0", "/dev/ttyUSB0"));
+    fn the_lpc_warning_lookup_matches_the_users_spelling_of_the_port() {
+        // Windows' DOS-prefix / `COM` casing rule is pinned in
+        // `fbuild_serial::ports` (cross-platform); this pins that the warning
+        // path resolves the user's name through the shared matcher instead of a
+        // local compare (FastLED/fbuild#2644).
+        assert!(fbuild_serial::ports::port_name_matches(
+            "/dev/ttyUSB0",
+            "/dev/ttyUSB0"
+        ));
+        assert!(!fbuild_serial::ports::port_name_matches(
+            "/dev/ttyUSB0",
+            "/dev/ttyUSB1"
+        ));
     }
 
     #[test]
