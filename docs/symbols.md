@@ -275,7 +275,7 @@ sanctioned answer is "use `fbuild bloat .` and skip the awk".
 - PR [#424] / PR [#427] — the fine-grained analyzer and map-derived
   rodata attribution this CLI drives.
 
-## Final-image reference evidence (schema 1)
+## Final-image reference evidence (schema 2)
 
 Reports include `reference_analysis` alongside the legacy name lists. Each
 analysis pass (`disassembly`, `static_data`, `object_references`) records
@@ -288,8 +288,15 @@ map-derived literal/string pools cannot be confused. Edge kinds are:
 
 - `disassembly`: an address-qualified symbol annotation in the final ELF's
   disassembly, which may be a code or data reference, not necessarily a call.
+- `literal_pool`: the value in the slot an ARM PC-relative load (`ldr rX,
+  [pc, #n]`) names. The annotation only identifies the slot, so the word is
+  read back from the image and resolved by the address it holds. A Thumb bit
+  means function code ([#2670](https://github.com/FastLED/fbuild/issues/2670)).
 - `static_data`: an absolute function pointer in an allocated Itanium vtable;
   `offset` is the pointer slot's byte offset from the owning vtable.
+- `data_pointer`: a word of a sized data object (a driver table, a callback
+  struct) that is exactly a function's entry address; `offset` is the word's
+  byte offset from the object's start ([#2670](https://github.com/FastLED/fbuild/issues/2670)).
 - `fragment_owner`: ownership recorded by the compiler's map input-section
   name. This is attribution evidence, not proof of a runtime access. A
   linker-merged string pool is reported as `[merged strings] <output section>`
@@ -300,7 +307,8 @@ map-derived literal/string pools cannot be confused. Edge kinds are:
 Allocated `V`/`v` weak objects are included and classified using their ELF
 sections. AVR's two-byte word-addressed function pointers and ARM's Thumb bit
 are handled explicitly. Relative vtables and function-descriptor ABIs are not
-reconstructed. Arbitrary integers in data are not guessed to be pointers.
+reconstructed. An integer in data is not guessed to be a pointer: it must name
+a function's entry exactly.
 Static extraction reports an error for position-independent/shared ELFs until
 their dynamic relocations are supported, rather than claiming an empty analysis.
 

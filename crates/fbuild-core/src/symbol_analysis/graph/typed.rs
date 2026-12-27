@@ -26,8 +26,10 @@ pub fn node_id(identity: &SymbolIdentity) -> String {
 
 fn edge_direction(kind: &ReferenceKind) -> EdgeDirection {
     match kind {
-        ReferenceKind::Disassembly => EdgeDirection::InstructionReference,
-        ReferenceKind::StaticData => EdgeDirection::StaticPointer,
+        ReferenceKind::Disassembly | ReferenceKind::LiteralPool => {
+            EdgeDirection::InstructionReference
+        }
+        ReferenceKind::StaticData | ReferenceKind::DataPointer => EdgeDirection::StaticPointer,
         ReferenceKind::FragmentOwner => EdgeDirection::FragmentOwner,
     }
 }

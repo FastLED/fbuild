@@ -9,11 +9,17 @@ pub struct SymbolIdentity {
     pub source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReferenceKind {
     Disassembly,
     StaticData,
+    /// The value read back from the literal-pool slot a PC-relative load
+    /// names (FastLED/fbuild#2670).
+    LiteralPool,
+    /// A word inside a sized data object that is exactly a function's
+    /// entry address.
+    DataPointer,
     FragmentOwner,
 }
 
@@ -69,7 +75,7 @@ pub struct ReferenceAnalysis {
 impl Default for ReferenceAnalysis {
     fn default() -> Self {
         Self {
-            schema: 1,
+            schema: 2,
             disassembly: AnalysisPass::default(),
             static_data: AnalysisPass::default(),
             object_references: AnalysisPass::default(),
