@@ -13,11 +13,11 @@ lanes:
   py-static:
     run: [uv, run, --no-project, python, ci/check_python_lint.py]
     stage: lint
-    inputs: ["**/*.py", "**/*.pyi", "pyproject.toml", "uv.lock", "ci-attestations.yml"]
+    inputs: ["**/*.py", "**/*.pyi", "pyproject.toml", "uv.lock", "ci-attestations.yml", ".pyrighter/baseline.json"]
 
 gates:
   rust/all/lint: {lane: rust}
-  python/all/basedpyright: {lane: py-static}
+  python/all/pyrighter: {lane: py-static}
   python/all/ruff-check: {lane: py-static}
   python/all/ruff-format: {lane: py-static}
 
@@ -29,6 +29,6 @@ jobs:
   # the hosted lint runner. `linux` is a test lane and must never be mapped
   # (GATE-019).
   ci-minimal.yml:py_static:
-    - python/all/basedpyright
+    - python/all/pyrighter
     - python/all/ruff-check
     - python/all/ruff-format

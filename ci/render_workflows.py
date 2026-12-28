@@ -851,7 +851,7 @@ def render_py_static_job() -> str:
         '          version: "0.13.15"\n'
         "        continue-on-error: true\n"
         "        timeout-minutes: 1\n"
-        "      - name: GATE-020 Python static lint (basedpyright, ruff check -I, ruff format)\n"
+        "      - name: GATE-020 Python static lint (pyrighter, ruff check -I, ruff format)\n"
         "        run: uv run --no-project python ci/check_python_lint.py\n"
     )
 

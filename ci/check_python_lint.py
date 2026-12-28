@@ -15,13 +15,13 @@ from check_python_complexity import (  # noqa: E402
     RatchetError,
     tracked_python_files,
 )
-from check_python_types import BASEDPYRIGHT_VERSION, basedpyright_command  # noqa: E402
+from check_python_types import PYRIGHTER_VERSION, pyrighter_command  # noqa: E402
 
 
 def python_lint_commands(paths: Sequence[str]) -> list[list[str]]:
     """Return the three GATE-020 static Python lint commands for ``paths``."""
     return [
-        basedpyright_command(paths),
+        pyrighter_command(paths),
         [
             "uv",
             "run",
@@ -51,7 +51,7 @@ def python_lint_commands(paths: Sequence[str]) -> list[list[str]]:
 def _lint_tool_declarations() -> tuple[tuple[str, ...], ...]:
     """Static tool inventory for GATE-020 AST discovery."""
     return (
-        ("uv", "run", "--no-project", "--with", BASEDPYRIGHT_VERSION, "basedpyright"),
+        ("uv", "run", "--no-project", "--with", PYRIGHTER_VERSION, "pyrighter"),
         (
             "uv",
             "run",

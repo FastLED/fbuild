@@ -30,7 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_python_complexity import RatchetError, tracked_python_files  # noqa: E402
 from render_workflows import CI_LINT_SHA  # noqa: E402
 
-BASEDPYRIGHT_VERSION = "basedpyright==1.40.2"
+PYRIGHTER_PIN = "0.3.0"
+PYRIGHTER_VERSION = f"https://github.com/forge-ci/pyrighter/releases/download/v{PYRIGHTER_PIN}/pyrighter-{PYRIGHTER_PIN}-py3-none-any.whl"
+BASEDPYRIGHT_VERSION = PYRIGHTER_VERSION
 PYTHON_VERSION = "3.12"
 # Third-party modules imported by tracked scripts and tests. They are only
 # needed to resolve imports; nothing here is executed.
@@ -43,22 +45,26 @@ TYPECHECK_DEPENDENCIES = (
     "zstandard",
     f"ci-lint @ git+https://github.com/forge-ci/ci.yml@{CI_LINT_SHA}",
 )
-# Runs inside the uv environment: hands basedpyright that environment's own
+# Runs inside the uv environment: hands pyrighter that environment's own
 # interpreter, so the dependencies above resolve.
 LAUNCHER = (
-    "import subprocess, sys; "
-    "raise SystemExit(subprocess.call([sys.executable, '-m', 'basedpyright', "
-    "'--pythonpath', sys.executable, *sys.argv[1:]]))"
+    "import pathlib, subprocess, sys; "
+    "mode = ['--baselinemode', 'lock'] if pathlib.Path('.pyrighter/baseline.json').is_file() else []; "
+    "raise SystemExit(subprocess.call([sys.executable, '-m', 'pyrighter', "
+    "'--pythonpath', sys.executable, *mode, *sys.argv[1:]]))"
 )
 
 
-def basedpyright_command(paths: Sequence[str]) -> list[str]:
-    """The pinned basedpyright invocation; ``paths`` are relative to the root."""
+def pyrighter_command(paths: Sequence[str]) -> list[str]:
+    """The pinned pyrighter invocation; ``paths`` are relative to the root."""
 
     command = ["uv", "run", "--no-project", "--python", PYTHON_VERSION]
-    for requirement in (BASEDPYRIGHT_VERSION, *TYPECHECK_DEPENDENCIES):
+    for requirement in (PYRIGHTER_VERSION, *TYPECHECK_DEPENDENCIES):
         command.extend(["--with", requirement])
     return [*command, "python", "-c", LAUNCHER, *paths]
+
+
+basedpyright_command = pyrighter_command
 
 
 def check(root: Path) -> int:
