@@ -3,7 +3,7 @@
 //! exiting 0, and invalid regex / timeout options must fail up front with typed
 //! errors instead of being silently ignored or panicking.
 
-use super::{DETACH_DRAIN_LIMIT, MonitorSessionOptions, run_monitor, run_monitor_session};
+use super::{MonitorSessionOptions, run_monitor, run_monitor_session};
 use fbuild_core::FbuildError;
 use fbuild_serial::{SerialClientMessage, SerialServerMessage};
 use futures::{SinkExt, StreamExt};
@@ -318,8 +318,9 @@ async fn zero_timeout_is_accepted_and_detaches_cleanly() {
 /// socket is closed with a close handshake instead of being dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn zero_timeout_with_buffered_events_detaches_and_closes_cleanly() {
+    const BUFFERED_EVENT_COUNT: usize = 128;
     let mut events = attached_and_lines(&[]);
-    for _ in 0..DETACH_DRAIN_LIMIT * 2 {
+    for _ in 0..BUFFERED_EVENT_COUNT {
         events.push(SerialServerMessage::Data {
             lines: vec!["tick".to_string()],
             current_index: 1,

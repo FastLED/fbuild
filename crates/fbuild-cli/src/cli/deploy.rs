@@ -5,7 +5,7 @@ use super::build::open_in_browser;
 use crate::daemon_client::{self, DaemonClient, DeployRequest, OperationResponse, TestEmuRequest};
 use crate::output;
 use fbuild_serial::{SerialClientMessage, SerialServerMessage};
-use futures::{FutureExt, SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt};
 use std::io::Write;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::{
@@ -599,37 +599,39 @@ impl MonitorSessionOptions {
 }
 
 /// Bound on the graceful close handshake that follows a monitor `Detach`.
-const DETACH_CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
+const DETACH_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Hard cap on frames drained at detach time, so a daemon that floods `Data`
-/// events cannot keep the CLI spinning as it exits.
-const DETACH_DRAIN_LIMIT: usize = 64;
-
-/// Send `Detach` and close the monitor socket so the daemon cannot miss it.
+/// Send `Detach` and complete the WebSocket close handshake so the daemon cannot miss it.
 ///
-/// A bare drop right after the `Detach` frame is a race (FastLED/fbuild#2511):
-/// the daemon answers every `Attach` with `Attached`, so at detach time the
-/// client usually still holds unread frames. Closing a TCP connection that has
-/// unread data is a RESET, and a reset discards the `Detach` frame still sitting
-/// in the peer's receive buffer - the daemon then leaks the attach. Drain what
-/// is already buffered, then run a BOUNDED close handshake so the peer always
-/// observes the detach before the socket dies.
+/// A bare drop right after the `Detach` frame (or after only a non-blocking
+/// drain) is a race on Windows (FastLED/fbuild#2511): the daemon answers every
+/// `Attach` with `Attached` and may still have `Data` frames in flight when
+/// `Detach` is sent. Closing a TCP connection that has unread inbound data
+/// sends a TCP RST, and on Windows a RST discards the `Detach` frame still
+/// sitting in the peer's kernel receive buffer - the daemon then leaks the
+/// attach. Send `Detach`, send and flush the WebSocket Close frame, and drain
+/// inbound frames until the peer replies with Close or EOF, bounded so a dead
+/// daemon cannot hang the CLI at exit.
 async fn send_monitor_detach<S>(socket: &mut S)
 where
     S: futures::Stream<Item = Result<Message, tungstenite::Error>> + SinkExt<Message> + Unpin,
 {
-    if let Ok(payload) = serde_json::to_string(&SerialClientMessage::Detach) {
-        let _ = socket.send(Message::Text(payload.into())).await;
-    }
-    for _ in 0..DETACH_DRAIN_LIMIT {
-        if !matches!(socket.next().now_or_never(), Some(Some(Ok(_)))) {
-            break;
+    let _ = tokio::time::timeout(DETACH_CLOSE_TIMEOUT, async {
+        if let Ok(payload) = serde_json::to_string(&SerialClientMessage::Detach) {
+            let _ = socket.send(Message::Text(payload.into())).await;
         }
-    }
-    // `SinkExt::close` sends the WebSocket Close frame and flushes it; the
-    // inbound side is already drained above, so the teardown is a FIN and not a
-    // RESET. Bounded because a dead daemon must not hang the CLI at exit.
-    let _ = tokio::time::timeout(DETACH_CLOSE_TIMEOUT, futures::SinkExt::close(&mut *socket)).await;
+        // `SinkExt::close` sends and flushes the WebSocket Close frame.
+        let _ = futures::SinkExt::close(&mut *socket).await;
+        // Keep draining until the peer replies with Close (or EOF / error) so
+        // dropping `socket` never leaves unread inbound frames in the kernel
+        // receive buffer (which sends a TCP RST on Windows).
+        while let Some(frame) = socket.next().await {
+            if matches!(frame, Ok(Message::Close(_)) | Err(_)) {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 fn handle_monitor_line(
