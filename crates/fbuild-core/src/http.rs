@@ -11,6 +11,9 @@
 //!
 //! - [`client()`] — process-shared async [`reqwest::Client`] (300s total,
 //!   30s connect). Use this for every default-timeout call.
+//! - [`loopback_client()`] — process-shared async [`reqwest::Client`] for
+//!   local loopback daemon traffic (`127.0.0.1`), with `.no_proxy()` and a
+//!   tight connect timeout so closed-port probes fail fast on Windows.
 //! - [`client_with_timeout`] — per-call total-timeout override. Allocates
 //!   a fresh client; do not call in a tight loop.
 //! - [`blocking_client`] — for the rare OS-thread case (e.g. the
@@ -37,6 +40,16 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 /// kill a download.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Connect timeout for local loopback daemon endpoints (`127.0.0.1`).
+///
+/// A listening loopback socket completes its kernel TCP handshake in under a
+/// millisecond, whereas Windows TCP/IP retransmits SYN packets to a *closed*
+/// loopback port for ~2 seconds before returning `WSAECONNREFUSED`. Bounding
+/// connect to 150 ms restores the pre-#844 fast-fail behavior so daemon health
+/// probes and spawn retries don't stall for `SHORT_HTTP_TIMEOUT` (2 s) per
+/// probe on Windows (FastLED/fbuild#2640).
+pub const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(150);
+
 /// User agent sent by every shared client.
 ///
 /// `dl.registry.platformio.org` now answers anything that does not identify
@@ -61,6 +74,7 @@ pub fn device_client() -> reqwest::Result<Client> {
 }
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
+static LOOPBACK_CLIENT: OnceLock<Client> = OnceLock::new();
 
 /// Process-shared async [`reqwest::Client`]. Lazily built on first call.
 ///
@@ -74,6 +88,23 @@ pub fn client() -> &'static Client {
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .build()
             .expect("reqwest client builder should never fail with these settings")
+    })
+}
+
+/// Process-shared async [`reqwest::Client`] for local loopback daemon
+/// endpoints (`http://127.0.0.1:<port>`).
+///
+/// Disables system proxies and bounds TCP connect with
+/// [`LOOPBACK_CONNECT_TIMEOUT`] so probes against a closed loopback port fail
+/// fast on Windows instead of waiting ~2 s for TCP SYN retransmits.
+pub fn loopback_client() -> &'static Client {
+    LOOPBACK_CLIENT.get_or_init(|| {
+        Client::builder()
+            .no_proxy()
+            .timeout(DEFAULT_TIMEOUT)
+            .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
+            .build()
+            .expect("reqwest loopback client builder should never fail with these settings")
     })
 }
 
@@ -118,6 +149,38 @@ mod tests {
         let a = client();
         let b = client();
         assert!(std::ptr::eq(a, b));
+    }
+
+    /// The shared loopback client is stable across calls — same pointer.
+    #[test]
+    fn loopback_client_is_shared() {
+        let a = loopback_client();
+        let b = loopback_client();
+        assert!(std::ptr::eq(a, b));
+    }
+
+    /// Connecting to a closed loopback port must fail well before
+    /// `SHORT_HTTP_TIMEOUT` (2 s), even on Windows where TCP SYN retries on
+    /// `127.0.0.1` otherwise stall for ~2 s.
+    #[tokio::test]
+    async fn loopback_client_fails_fast_on_closed_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+
+        let started = tokio::time::Instant::now();
+        let result = loopback_client()
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .timeout(crate::time::SHORT_HTTP_TIMEOUT)
+            .send()
+            .await;
+        let elapsed = started.elapsed();
+
+        assert!(result.is_err(), "closed loopback port must not succeed");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "closed loopback probe must fail fast, took {elapsed:?}"
+        );
     }
 
     /// `client_with_timeout` returns a freshly-built client.

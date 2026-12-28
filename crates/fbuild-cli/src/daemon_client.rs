@@ -302,15 +302,11 @@ pub struct DaemonClient {
 
 impl DaemonClient {
     pub fn new() -> Self {
-        // FastLED/fbuild#844: route through the shared HTTP bridge so this
-        // crate has zero direct reqwest construction. Per-call
-        // `.timeout(...)` deadlines on each endpoint (already set on
-        // `health`, `health_full`, `list_devices`, etc.) bound the
-        // fast-fail behavior the previous 100ms connect_timeout provided —
-        // ECONNREFUSED still returns instantly on Windows/Linux, and a
-        // slow / non-responsive daemon trips the per-request timeout
-        // (typically 2-10s) rather than the 30s default connect_timeout.
-        let client = fbuild_core::http::client().clone();
+        // FastLED/fbuild#844 + #2640: use the shared loopback HTTP bridge with
+        // `.no_proxy()` and a tight connect timeout (150ms) so probes against
+        // a closed loopback port fail fast on Windows instead of waiting ~2s
+        // for Windows TCP SYN retransmits to hit SHORT_HTTP_TIMEOUT.
+        let client = fbuild_core::http::loopback_client().clone();
         Self {
             base_url: fbuild_paths::get_daemon_url(),
             client,
@@ -325,7 +321,7 @@ impl DaemonClient {
     /// `fbuild-daemon` processes discovered via `daemon-*.port` files, which
     /// may not be at this process's own resolved endpoint.
     pub fn with_port(port: u16) -> Self {
-        let client = fbuild_core::http::client().clone();
+        let client = fbuild_core::http::loopback_client().clone();
         Self {
             base_url: format!("http://127.0.0.1:{port}"),
             client,
