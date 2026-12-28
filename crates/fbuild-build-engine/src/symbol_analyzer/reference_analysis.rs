@@ -2,7 +2,7 @@
 use fbuild_core::symbol_analysis::*;
 use fbuild_core::{FbuildError, Result};
 use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SymbolSection};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 fn normalized(address: u64, arm: bool) -> u64 {
@@ -44,6 +44,9 @@ struct NmRows {
     /// symbol, so only the address it holds can identify it
     /// (FastLED/fbuild#2670).
     by_address: std::collections::BTreeMap<u64, Vec<(u8, SymbolIdentity)>>,
+    /// The Thumb bit is a normalisation of the address, not a byte
+    /// (FastLED/fbuild#2668).
+    arm: bool,
 }
 
 impl NmRows {
@@ -84,7 +87,26 @@ impl NmRows {
             exact,
             ranges,
             by_address,
+            arm,
         }
+    }
+
+    /// True when a row of `identity` starts at its address and owns bytes.
+    fn is_sized(&self, identity: &SymbolIdentity) -> bool {
+        let start = normalized(identity.address, self.arm);
+        self.ranges
+            .get(&identity.name)
+            .is_some_and(|rows| rows.iter().any(|(row_start, _, _)| *row_start == start))
+    }
+
+    /// One past the last byte of the row that starts at `identity.address`,
+    /// when the report sizes it.
+    fn end_of(&self, identity: &SymbolIdentity) -> Option<u64> {
+        let start = normalized(identity.address, self.arm);
+        self.ranges
+            .get(&identity.name)
+            .and_then(|rows| rows.iter().find(|(row_start, _, _)| *row_start == start))
+            .map(|(_, end, _)| *end)
     }
 
     /// The `nm` row a name is reported at, or an external identity.
@@ -125,6 +147,9 @@ struct Annotation<'a> {
     name: &'a str,
     /// The `+0xN` interior offset the annotation names, when it carries one.
     offset: Option<u64>,
+    /// The value the annotation prints in parentheses: `l32r` prints the
+    /// literal's value after the slot it names (FastLED/fbuild#2667).
+    literal: bool,
     address: u64,
 }
 
@@ -148,24 +173,86 @@ fn parse_annotation(instruction: &str) -> Option<Annotation<'_>> {
         None if annotation.contains("-0x") => return None,
         None => (annotation, None),
     };
-    let address_text = instruction[..open].split_whitespace().last()?;
+    let text = instruction[..open].split_whitespace().last()?;
     // Xtensa prints an `l32r` literal's value as `(4200cee4 <name>)`.
-    let address_text = address_text
-        .trim_start_matches('(')
-        .trim_start_matches("0x");
-    let address = u64::from_str_radix(address_text, 16).ok()?;
+    let literal = text.starts_with('(');
+    let text = text.trim_start_matches('(').trim_start_matches("0x");
+    let at = u64::from_str_radix(text, 16).ok()?;
     Some(Annotation {
         name,
         offset,
-        address,
+        literal,
+        address: at,
     })
 }
 
+/// True when `instruction` transfers control to the address it names. Any
+/// other annotation names an address the instruction loads, stores or compares,
+/// which is a data operand and never a call (FastLED/fbuild#2673).
+fn is_control_transfer(instruction: &str) -> bool {
+    let mnemonic = instruction
+        .trim_start_matches('{')
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    if mnemonic.starts_with("call") || mnemonic.starts_with("tail") {
+        return true;
+    }
+    matches!(
+        mnemonic,
+        "j" | "jmp"
+            | "jmpq"
+            | "jr"
+            | "jal"
+            | "jalr"
+            | "bl"
+            | "blx"
+            | "bx"
+            | "bsr"
+            | "b"
+            | "br"
+            | "bal"
+            | "bra"
+            | "rcall"
+            | "rjmp"
+            | "ljmp"
+            | "lcall"
+    )
+}
+
+/// The linker-script boundary label the map assigns `address`, when there is
+/// one. An instruction that names such an address refers to the label: the
+/// neighbouring symbol `objdump` printed owns none of those bytes, and
+/// attributing the reference to it invents a caller (FastLED/fbuild#2673).
+fn boundary_label(labels: &BTreeMap<u64, String>, address: u64) -> Option<SymbolIdentity> {
+    labels.get(&address).map(|name| SymbolIdentity {
+        name: name.clone(),
+        address,
+        source: "elf".into(),
+    })
+}
+
+/// [`attribute_disassembly_with`] without linker labels: the tests that supply
+/// their own map have no linker script to read.
+#[cfg(test)]
 pub(super) fn attribute_disassembly(
     map: &mut FineGrainedSymbolMap,
     text: &str,
     arm: bool,
     image: Option<&dyn super::elf_image::ImageWord>,
+) -> usize {
+    attribute_disassembly_with(map, text, arm, image, &BTreeMap::new())
+}
+
+/// [`attribute_disassembly`], told which addresses the linker script assigns a
+/// boundary label: a reference to such an address names the label, not the
+/// neighbouring symbol `objdump` printed (FastLED/fbuild#2673).
+pub(super) fn attribute_disassembly_with(
+    map: &mut FineGrainedSymbolMap,
+    text: &str,
+    arm: bool,
+    image: Option<&dyn super::elf_image::ImageWord>,
+    labels: &BTreeMap<u64, String>,
 ) -> usize {
     let rows = NmRows::new(map, arm);
     let mut current: Option<SymbolIdentity> = None;
@@ -205,18 +292,40 @@ pub(super) fn attribute_disassembly(
         if source.source == "external" {
             continue;
         }
-        let Some((_, instruction)) = trimmed.split_once(':') else {
+        let Some((address_text, instruction)) = trimmed.split_once(':') else {
             continue;
         };
+        // A row's bytes end at its size: an unattributed instruction after it
+        // belongs to the next input section, not to this row
+        // (FastLED/fbuild#2673).
+        if let Ok(address) = u64::from_str_radix(address_text.trim().trim_start_matches("0x"), 16) {
+            if rows.end_of(source).is_some_and(|end| address >= end) {
+                current = None;
+                continue;
+            }
+        }
         let Some(annotation) = parse_annotation(instruction) else {
             continue;
+        };
+        // An annotation on a control transfer is a call; on any other
+        // instruction it names an address the code loads, stores or compares
+        // (FastLED/fbuild#2673).
+        // A parenthesised annotation is the literal's value (FastLED/fbuild#2667);
+        // a PC-relative load whose word named no entry keeps the slot owner.
+        let kind = if annotation.literal && !instruction.contains("[pc,") {
+            ReferenceKind::LiteralPool
+        } else if is_control_transfer(instruction) {
+            ReferenceKind::Disassembly
+        } else {
+            ReferenceKind::DataOperand
         };
         // A PC-relative literal load (`ldr rX, [pc, #n]`) names the pool slot,
         // not the value in it, so the annotation's offset identifies the slot's
         // owner and the word read back from the image identifies the target
         // (FastLED/fbuild#2670).
         if instruction.contains("[pc,") {
-            if let Some(target) = literal_pool_target(&rows, image, annotation.address, arm) {
+            if let Some(target) = literal_pool_target(&rows, labels, image, annotation.address, arm)
+            {
                 if source != &target && seen.insert((source.clone(), target.clone(), None)) {
                     map.reference_analysis.edges.push(ReferenceEdge {
                         source: source.clone(),
@@ -242,12 +351,16 @@ pub(super) fn attribute_disassembly(
                 (target, Some(offset))
             }
             None => (
-                rows.resolve(annotation.name, normalized(annotation.address, arm)),
+                boundary_label(labels, normalized(annotation.address, arm)).unwrap_or_else(|| {
+                    rows.resolve(annotation.name, normalized(annotation.address, arm))
+                }),
                 None,
             ),
         };
-        // A null pointer, printed with the name of a symbol whose value is 0.
-        if target.address == 0 && target.source == "external" {
+        // A null pointer, printed with the name of a symbol whose value is 0:
+        // only a row that owns bytes there is a real target
+        // (FastLED/fbuild#2673).
+        if target.address == 0 && !rows.is_sized(&target) {
             continue;
         }
         if source == &target || !seen.insert((source.clone(), target.clone(), offset)) {
@@ -258,7 +371,7 @@ pub(super) fn attribute_disassembly(
         map.reference_analysis.edges.push(ReferenceEdge {
             source: source.clone(),
             target,
-            kind: ReferenceKind::Disassembly,
+            kind,
             offset,
         });
     }
@@ -269,12 +382,16 @@ pub(super) fn attribute_disassembly(
 /// The symbol whose entry address a literal-pool slot holds.
 fn literal_pool_target(
     rows: &NmRows,
+    labels: &BTreeMap<u64, String>,
     image: Option<&dyn super::elf_image::ImageWord>,
     slot: u64,
     arm: bool,
 ) -> Option<SymbolIdentity> {
     let word = image.and_then(|image| image.word32(slot))?;
-    rows.at_address(normalized(word, arm))
+    let address = normalized(word, arm);
+    // A literal that holds a section boundary names the script label there
+    // (FastLED/fbuild#2673).
+    boundary_label(labels, address).or_else(|| rows.at_address(address))
 }
 
 fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
@@ -286,7 +403,7 @@ fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
     for edge in &map.reference_analysis.edges {
         if !matches!(
             edge.kind,
-            ReferenceKind::Disassembly | ReferenceKind::LiteralPool
+            ReferenceKind::Disassembly | ReferenceKind::LiteralPool | ReferenceKind::DataOperand
         ) {
             continue;
         }
@@ -294,10 +411,13 @@ fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
             .entry(edge.source.clone())
             .or_default()
             .insert(edge.target.name.clone());
-        backward
-            .entry(edge.target.clone())
-            .or_default()
-            .insert(edge.source.name.clone());
+        // A data operand is no call (FastLED/fbuild#2673).
+        if edge.kind != ReferenceKind::DataOperand {
+            backward
+                .entry(edge.target.clone())
+                .or_default()
+                .insert(edge.source.name.clone());
+        }
     }
     // A twin an instruction never named still holds the bytes that were
     // referenced, so it inherits its address siblings' evidence instead of
@@ -657,328 +777,4 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
         .into_iter()
         .map(|(name, address)| UnresolvedReference { name, address })
         .collect();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_vtable_at_its_abi_address_point_is_a_reference() {
-        // A constructor loads a vtable at `_ZTV...+2*pointer size`, i.e. at an
-        // interior offset, so this annotation is the only edge the vtable gets
-        // (FastLED/fbuild#2668).
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![
-                (0x100, 32, 'T', "ctor".into()),
-                (0x1f000, 0x10, 'r', "_ZTV1A".into()),
-            ],
-            vec!["ctor".into(), "_ZTV1A".into()],
-            vec![],
-        );
-        let disassembly = "00000100 <ctor>:\n\
-            100:\taddi\ta5,a5,-248 # 1f008 <_ZTV1A+0x8>\n";
-        assert_eq!(attribute_disassembly(&mut map, disassembly, false, None), 1);
-        let edge = &map.reference_analysis.edges[0];
-        assert_eq!(edge.kind, ReferenceKind::Disassembly);
-        assert_eq!(edge.target.name, "_ZTV1A");
-        assert_eq!(edge.target.address, 0x1f000);
-        assert_eq!(edge.offset, Some(8));
-    }
-
-    #[test]
-    fn an_interior_offset_outside_a_reported_row_is_still_dropped() {
-        // `caller+0x2` is a relative branch inside the reporting function and
-        // `_iram_text_start+0x1fc` names a linker marker without a row: neither
-        // may invent an edge.
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![(0x100, 0x20, 'T', "caller".into())],
-            vec!["caller".into()],
-            vec![],
-        );
-        for line in [
-            "call\t102 <caller+0x2>",
-            "l32r\ta8, 1f600 <_iram_text_start+0x1fc>",
-        ] {
-            let text = format!("00000100 <caller>:\n 100:\t{line}\n");
-            assert_eq!(
-                attribute_disassembly(&mut map, &text, false, None),
-                0,
-                "{line}"
-            );
-        }
-    }
-    #[test]
-    fn legacy_lists_do_not_bind_an_overlay_by_input_order() {
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![
-                (0x100, 16, 'T', "caller".into()),
-                (0x200, 8, 'B', "state".into()),
-            ],
-            vec!["caller".into(), "state".into()],
-            vec![],
-        );
-        map.symbols.push(map.symbols[1].clone());
-        map.symbols[1].output_section = Some(".bss".into());
-        map.symbols[2].output_section = Some(".tbss".into());
-        attribute_disassembly(
-            &mut map,
-            "100 <caller>:\n 100: load 200 <state>\n",
-            false,
-            None,
-        );
-        assert!(map.symbols.iter().all(|s| s.called_by.is_empty()));
-        assert_eq!(map.symbols[0].references_to, ["state"]);
-    }
-
-    #[test]
-    fn disassembly_edges_do_not_leak_into_same_name_rodata_fragments() {
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![
-                (0x100, 16, 'T', "caller".into()),
-                (0x200, 16, 'T', "target".into()),
-                (0x300, 8, 'r', "target".into()),
-            ],
-            vec!["caller".into(), "target".into(), "target".into()],
-            vec![],
-        );
-        map.symbols[2].source = "map-derived".into();
-        assert_eq!(
-            attribute_disassembly(
-                &mut map,
-                "00000100 <caller>:\n 100: call 200 <target>\n",
-                false,
-                None
-            ),
-            1
-        );
-        assert_eq!(map.symbols[1].called_by, vec!["caller"]);
-        assert!(map.symbols[2].called_by.is_empty());
-        assert_eq!(map.reference_analysis.edges[0].target.address, 0x200);
-    }
-    #[test]
-    fn missing_local_or_rom_symbols_remain_addressed_external_targets() {
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![(0x100, 16, 'T', "caller".into())],
-            vec!["caller".into()],
-            vec![],
-        );
-        assert_eq!(
-            attribute_disassembly(
-                &mut map,
-                "00000100 <caller>:\n 100: call 400 <rom_func>\n",
-                false,
-                None
-            ),
-            1
-        );
-        let edge = &map.reference_analysis.edges[0];
-        assert_eq!(edge.target.source, "external");
-        assert_eq!(edge.target.address, 0x400);
-    }
-    #[test]
-    fn xtensa_l32r_literal_value_is_a_reference() {
-        // -mlongcalls: objdump prints the literal's value in parentheses,
-        // and `callx8` itself has no annotation (FastLED/fbuild#2667).
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![
-                (0x403763f4, 32, 'T', "call_start_cpu0".into()),
-                (0x4200cee4, 619, 'T', "system_early_init".into()),
-            ],
-            vec!["call_start_cpu0".into(), "system_early_init".into()],
-            vec![],
-        );
-        let disassembly = "403763f4 <call_start_cpu0>:\n\
-            403763fa:\tffc881        \tl32r\ta8, 40374600 <_iram_text_start+0x1fc> (4200cee4 <system_early_init>)\n\
-            403763fd:\t0008e0        \tcallx8\ta8\n";
-        assert_eq!(attribute_disassembly(&mut map, disassembly, false, None), 1);
-        let target = map
-            .symbols
-            .iter()
-            .find(|s| s.address == 0x4200cee4 && s.mangled == "system_early_init")
-            .unwrap();
-        assert_eq!(target.called_by, vec!["call_start_cpu0"]);
-        let edge = &map.reference_analysis.edges[0];
-        assert_eq!(edge.target.address, target.address);
-        assert_eq!(edge.target.source, "nm");
-    }
-    #[test]
-    fn a_null_value_is_no_reference_to_the_symbol_at_address_zero() {
-        // An l32r of the constant 0, and an AVR call to an undefined weak
-        // function: objdump names whatever symbol has the value 0.
-        for line in [
-            "l32r\ta8, 40375164 <_iram_text_start+0xd60> (0 <IDF_TARGET_ESP32S3>)",
-            "call\t0\t; 0x0 <__vectors>",
-        ] {
-            let mut map = build_fine_grained_map(
-                "x".into(),
-                None,
-                vec![(0x100, 16, 'T', "caller".into())],
-                vec!["caller".into()],
-                vec![],
-            );
-            let text = format!("00000100 <caller>:\n 100:\t{line}\n");
-            assert_eq!(
-                attribute_disassembly(&mut map, &text, false, None),
-                0,
-                "{line}"
-            );
-        }
-    }
-    #[test]
-    fn a_sized_function_at_address_zero_is_still_a_target() {
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![
-                (0x0, 16, 'T', "itcm_first".into()),
-                (0x100, 16, 'T', "caller".into()),
-            ],
-            vec!["itcm_first".into(), "caller".into()],
-            vec![],
-        );
-        let text = "00000100 <caller>:\n 100:\tbl\t0 <itcm_first>\n";
-        assert_eq!(attribute_disassembly(&mut map, text, true, None), 1);
-    }
-    #[test]
-    fn a_disassembly_header_inside_the_image_is_a_source_without_a_row() {
-        // `objdump` prints `__vectors` at 0: the ELF types it NOTYPE and gives
-        // it no size, so it is stripped from the byte tables, but its body holds
-        // the only edge to the AVR reset handler (FastLED/fbuild#2669).
-        let ranges = parse_linker_map(
-            "\
-Linker script and memory map
-
-.text           0x00000000       0xde0
- .vectors       0x00000000       0x68 crtatmega328p.o
- .text          0x00000068       0x2 ltrans0.o
-",
-        );
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![(0xaae, 148, 'T', "__vector_16".into())],
-            vec!["__vector_16".into()],
-            ranges,
-        );
-        let text = "00000000 <__vectors>:\n 0:\tjmp\t0xaae <__vector_16>\n";
-        assert_eq!(attribute_disassembly(&mut map, text, false, None), 1);
-        let edge = &map.reference_analysis.edges[0];
-        assert_eq!(edge.source.name, "__vectors");
-        assert_eq!(edge.source.source, "elf");
-        assert_eq!(edge.target.name, "__vector_16");
-    }
-
-    #[test]
-    fn a_disassembly_header_outside_the_image_stays_unresolved() {
-        // A header objdump synthesised for a linker marker names no section in
-        // the image, so it must not become a source (FastLED/fbuild#2669).
-        let ranges = parse_linker_map(
-            "\
-Linker script and memory map
-
-.text           0x00000000       0xde0
- .text          0x00000068       0x2 ltrans0.o
-",
-        );
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![(0xaae, 148, 'T', "__vector_16".into())],
-            vec!["__vector_16".into()],
-            ranges,
-        );
-        let text = "000f000 <stray>:\n f000:\tjmp\t0xaae <__vector_16>\n";
-        assert_eq!(attribute_disassembly(&mut map, text, false, None), 0);
-    }
-
-    #[test]
-    fn same_name_local_fragment_owners_require_matching_object_provenance() {
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![
-                (0x100, 16, 'T', "local_fn".into()),
-                (0x200, 16, 'T', "local_fn".into()),
-                (0x300, 8, 'r', "local_fn".into()),
-                (0x400, 8, 'r', "local_fn".into()),
-            ],
-            vec!["local_fn".into(); 4],
-            vec![],
-        );
-        for (i, symbol) in map.symbols.iter_mut().enumerate() {
-            symbol.object = Some(if i % 2 == 0 { "first.o" } else { "second.o" }.into());
-            if i >= 2 {
-                symbol.source = "map-derived".into();
-            }
-        }
-        finalize(&mut map);
-        assert_eq!(map.reference_analysis.edges.len(), 2);
-        assert!(
-            map.reference_analysis
-                .edges
-                .iter()
-                .all(|e| (e.source.address == 0x100 && e.target.address == 0x300)
-                    || (e.source.address == 0x200 && e.target.address == 0x400))
-        );
-    }
-
-    #[test]
-    fn merged_string_pool_gets_no_fragment_owner_edge() {
-        // `ld` keeps the first contributor's function name on the row of a
-        // string pool that folded every other object's strings into it
-        // (FastLED/fbuild#2651). That function owns none of those bytes, so
-        // the pool must not become one of its fragments.
-        let ranges = parse_linker_map(
-            "\
-Linker script and memory map
-
-.flash.text     0x3c000100       0x10
- .text.fa
-                0x3c000100       0x10 a.o
-.flash.rodata   0x3c030000       0x40
- .rodata.fa.str1.1
-                0x3c030000       0x40 a.o
-                                         0x10 (size before relaxing)
- .rodata.fb.str1.1
-                0x3c030010        0x0 b.o
-                                         0x30 (size before relaxing)
-",
-        );
-        let mut map = build_fine_grained_map(
-            "x".into(),
-            None,
-            vec![(0x3c000100, 0x10, 'T', "fa".into())],
-            vec!["fa".into()],
-            ranges,
-        );
-        finalize(&mut map);
-        assert!(
-            map.symbols
-                .iter()
-                .any(|s| s.mangled.starts_with("[merged strings] ")),
-            "the pool must be reported as a pool: {:?}",
-            map.symbols
-        );
-        assert!(
-            map.reference_analysis
-                .edges
-                .iter()
-                .all(|e| e.kind != ReferenceKind::FragmentOwner),
-            "no function may own the merged pool: {:?}",
-            map.reference_analysis.edges
-        );
-    }
 }

@@ -519,6 +519,7 @@ fn emit_typed_references(
             let kind = match edge.kind {
                 fbuild_core::symbol_analysis::ReferenceKind::Disassembly => "instruction reference",
                 fbuild_core::symbol_analysis::ReferenceKind::LiteralPool => "literal pool",
+                fbuild_core::symbol_analysis::ReferenceKind::DataOperand => "data operand",
                 fbuild_core::symbol_analysis::ReferenceKind::StaticData => "static pointer",
                 fbuild_core::symbol_analysis::ReferenceKind::DataPointer => "data pointer",
                 fbuild_core::symbol_analysis::ReferenceKind::FragmentOwner => "fragment owner",

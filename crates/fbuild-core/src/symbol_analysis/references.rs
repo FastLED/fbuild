@@ -20,6 +20,9 @@ pub enum ReferenceKind {
     /// A word inside a sized data object that is exactly a function's
     /// entry address.
     DataPointer,
+    /// An instruction that only loads, stores or compares the address it
+    /// annotates: a reference, never a call (FastLED/fbuild#2673).
+    DataOperand,
     FragmentOwner,
 }
 
