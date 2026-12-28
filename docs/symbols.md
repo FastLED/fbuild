@@ -291,6 +291,12 @@ complete runtime call graph.
 Edges identify each endpoint by `(name, address, source)` so a function and its
 map-derived literal/string pools cannot be confused. Edge kinds are:
 
+`nm` prints one name per address, so a C1/C2 constructor pair or a newlib alias
+pair is one function under two rows, and an instruction can only ever name one
+of them. The row it did not name inherits its siblings' evidence: both show the
+callers and callees in `called_by` / `references_to`, and neither is listed as
+unexplained ([#2672](https://github.com/FastLED/fbuild/issues/2672)).
+
 - `disassembly`: an address-qualified symbol annotation in the final ELF's
   disassembly, which may be a code or data reference, not necessarily a call.
 - `literal_pool`: the value in the slot an ARM PC-relative load (`ldr rX,
@@ -324,7 +330,9 @@ interrupt table, and `init_array` / `ctors` for each function pointer a
 constructor array holds. A root that has no row in the byte tables (a zero-size
 symbol) carries the `elf` provenance. `unresolved` retains external/ROM/local
 targets with their addresses; `unexplained` retains positive-size rows without a
-recorded incoming edge, object reference, or confirmed root. Empty lists do not
+recorded incoming edge, object reference, or confirmed root. An alias row counts
+as referenced when another name at its address has an edge or a root
+([#2672](https://github.com/FastLED/fbuild/issues/2672)). Empty lists do not
 prove unused code: indirect dispatch, generic callback tables, `KEEP` directives
 and additional platform linker roots may remain unexplained. `limitations`
 states that scope in the transport so consumers can show it alongside the

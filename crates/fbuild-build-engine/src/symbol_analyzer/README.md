@@ -24,6 +24,7 @@ gate:
   `SidecarOptions`, `write_sidecar_dot_files`, plus the internal
   graph-section helpers.
 - `literal_pool_tests.rs` — literal-pool and data-pointer edges.
+- `alias_tests.rs` — rows `nm` printed at one address share their edges (#2672).
 - `tests.rs` — the unit tests for everything in the module.
 
 `elf_references.rs` reads absolute method pointers from allocated Itanium
@@ -32,5 +33,7 @@ including AVR word addresses and ARM Thumb pointers.
 `reference_analysis.rs` attributes disassembly by address and name — including
 the value an ARM PC-relative literal load reaches, read back from the image —
 classifies weak objects from their ELF sections, and records confirmed entry
-roots and unexplained retention without guessing linker `KEEP` rules.
+roots and unexplained retention without guessing linker `KEEP` rules. Rows that
+`nm` printed at one address are the same bytes, so their forward and backward
+lists are shared and one twin's edge or root explains the other (#2672).
 `literal_pool_tests.rs` covers both with a stub image and real ARM firmware.
