@@ -197,7 +197,9 @@ impl<'a> LookupRow<'a> {
             .filter(|edge| {
                 matches!(
                     edge.kind,
-                    ReferenceKind::Disassembly | ReferenceKind::LiteralPool
+                    ReferenceKind::Disassembly
+                        | ReferenceKind::LiteralPool
+                        | ReferenceKind::DataOperand
                 )
             })
             .map(|edge| &edge.target)

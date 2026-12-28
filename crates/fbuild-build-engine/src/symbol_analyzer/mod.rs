@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use fbuild_core::symbol_analysis::{
     FineGrainedSymbol, FineGrainedSymbolMap, InputSectionRange, PlacementInput, Rollups,
     SymbolReference, build_fine_grained_map_with_synth, collect_map_derived_owners,
-    parse_cref_table, parse_linker_map, parse_linker_script_symbols, parse_nm_output,
-    retain_allocated_ranges, rollup, strip_linker_markers, strip_unsized_symbols,
+    parse_cref_table, parse_linker_map, parse_linker_script_labels, parse_linker_script_symbols,
+    parse_nm_output, retain_allocated_ranges, rollup, strip_linker_markers, strip_unsized_symbols,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -39,6 +39,9 @@ mod literal_pool_tests;
 
 #[cfg(test)]
 mod alias_tests;
+
+#[cfg(test)]
+mod reference_analysis_tests;
 
 // Re-export the markdown-side public surface so existing call sites
 // (`fbuild_build::symbol_analyzer::format_markdown_report`, etc.)
@@ -276,8 +279,16 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     };
     map.reference_analysis.disassembly.tool =
         cfg.objdump_path.map(|p| p.to_string_lossy().into_owned());
+    // Boundary labels own no bytes, so `nm` never reports them: attribution is
+    // told what the linker script assigns where (FastLED/fbuild#2673).
+    let labels = checked_map
+        .as_ref()
+        .map(|map| parse_linker_script_labels(&map.text))
+        .unwrap_or_default();
     if let Some(objdump_path) = cfg.objdump_path {
-        match run_objdump_and_attribute(objdump_path, cfg.elf_path, &mut map, arm, &elf).await {
+        match run_objdump_and_attribute(objdump_path, cfg.elf_path, &mut map, arm, &elf, &labels)
+            .await
+        {
             Ok(_) => map.reference_analysis.disassembly.status = AnalysisStatus::Analyzed,
             Err(e) => {
                 map.reference_analysis.disassembly.status = AnalysisStatus::Error;
@@ -344,6 +355,7 @@ async fn run_objdump_and_attribute(
     map: &mut FineGrainedSymbolMap,
     arm: bool,
     elf: &elf_image::ElfImage,
+    labels: &BTreeMap<u64, String>,
 ) -> Result<usize> {
     use fbuild_core::subprocess::run_command;
 
@@ -379,11 +391,12 @@ async fn run_objdump_and_attribute(
             "objdump emitted no function headers for a report containing executable symbols".into(),
         ));
     }
-    Ok(reference_analysis::attribute_disassembly(
+    Ok(reference_analysis::attribute_disassembly_with(
         map,
         &result.stdout,
         arm,
         Some(elf),
+        labels,
     ))
 }
 

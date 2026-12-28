@@ -14,7 +14,7 @@
 //! so the set of marker names is recovered from the map and those rows
 //! are dropped before attribution.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Collect the names assigned by the linker script in the map's
 /// "Linker script and memory map" section.
@@ -27,7 +27,16 @@ use std::collections::BTreeSet;
 /// ```
 /// Location-counter assignments (`. = ALIGN (0x4)`) are ignored.
 pub fn parse_linker_script_symbols(map_text: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+    parse_linker_script_assignments(map_text)
+        .into_values()
+        .flatten()
+        .collect()
+}
+
+/// The same assignments keyed by the address they name. Several labels share
+/// one address (`_stext` and `_text_start`), so each address carries a set.
+pub fn parse_linker_script_assignments(map_text: &str) -> BTreeMap<u64, BTreeSet<String>> {
+    let mut out: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
     let mut in_link_view = false;
     for raw in map_text.lines() {
         if !in_link_view {
@@ -36,9 +45,9 @@ pub fn parse_linker_script_symbols(map_text: &str) -> BTreeSet<String> {
         }
         let mut it = raw.split_whitespace();
         let Some(addr) = it.next() else { continue };
-        if !addr.starts_with("0x") {
+        let Ok(address) = u64::from_str_radix(addr.trim_start_matches("0x"), 16) else {
             continue;
-        }
+        };
         let rest: Vec<&str> = it.collect();
         let (name, eq) = match rest.as_slice() {
             ["PROVIDE", name, eq, ..] | ["PROVIDE_HIDDEN", name, eq, ..] => {
@@ -50,9 +59,19 @@ pub fn parse_linker_script_symbols(map_text: &str) -> BTreeSet<String> {
         if eq != "=" || name == "." || name.is_empty() {
             continue;
         }
-        out.insert(name.to_string());
+        out.entry(address).or_default().insert(name.to_string());
     }
     out
+}
+
+/// One name per address, for attribution: `objdump` prints the neighbouring
+/// symbol at a boundary address, and only the label names the bytes there
+/// (FastLED/fbuild#2673).
+pub fn parse_linker_script_labels(map_text: &str) -> BTreeMap<u64, String> {
+    parse_linker_script_assignments(map_text)
+        .into_iter()
+        .filter_map(|(address, names)| names.into_iter().next().map(|name| (address, name)))
+        .collect()
 }
 
 /// Drop `nm` rows whose name is a linker-script marker.

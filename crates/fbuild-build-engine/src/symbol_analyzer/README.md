@@ -25,6 +25,8 @@ gate:
   graph-section helpers.
 - `literal_pool_tests.rs` — literal-pool and data-pointer edges.
 - `alias_tests.rs` — rows `nm` printed at one address share their edges (#2672).
+- `reference_analysis_tests.rs` — the attribution rules: annotations, mnemonic
+  classes, boundary labels and a row's extent (#2673).
 - `tests.rs` — the unit tests for everything in the module.
 
 `elf_references.rs` reads absolute method pointers from allocated Itanium
@@ -37,3 +39,10 @@ roots and unexplained retention without guessing linker `KEEP` rules. Rows that
 `nm` printed at one address are the same bytes, so their forward and backward
 lists are shared and one twin's edge or root explains the other (#2672).
 `literal_pool_tests.rs` covers both with a stub image and real ARM firmware.
+An annotation is evidence of a reference, and of a call only when the
+instruction transfers control: any other annotation names an operand address
+and is recorded as a `data_operand` edge, which never makes the target's
+caller (#2673). An instruction past the end of the row that owns its address
+belongs to the next input section, a zero-sized row at address 0 is a null
+pointer, and an address the linker script assigns a boundary label names that
+label rather than whichever symbol `objdump` printed there.

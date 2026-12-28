@@ -60,7 +60,10 @@ pub use map_check::{
     MapFormatError, MapMismatch, SectionExtent, find_map_mismatch, parse_output_sections,
 };
 pub use map_rows::parse_linker_map;
-pub use markers::{parse_linker_script_symbols, strip_linker_markers, strip_unsized_symbols};
+pub use markers::{
+    parse_linker_script_assignments, parse_linker_script_labels, parse_linker_script_symbols,
+    strip_linker_markers, strip_unsized_symbols,
+};
 pub use merged_pools::MergedShare;
 pub use rollup::{RollupRow, Rollups};
 
