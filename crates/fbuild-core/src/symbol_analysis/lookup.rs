@@ -58,6 +58,27 @@ impl FineGrainedSymbolMap {
         ambiguous
     }
 
+    /// Rows `nm` printed at one start address with one extent: one function
+    /// under several names (a C1/C2 constructor pair, a newlib alias pair).
+    /// One instruction can only ever name one of them, so they share one
+    /// function's evidence (FastLED/fbuild#2672).
+    #[must_use]
+    pub fn address_aliases(&self) -> BTreeMap<(u64, u64), Vec<&FineGrainedSymbol>> {
+        let mut aliases: BTreeMap<(u64, u64), Vec<&FineGrainedSymbol>> = BTreeMap::new();
+        for symbol in self
+            .symbols
+            .iter()
+            .filter(|s| s.source == "nm" && s.size > 0)
+        {
+            aliases
+                .entry((symbol.address, symbol.size))
+                .or_default()
+                .push(symbol);
+        }
+        aliases.retain(|_, rows| rows.len() > 1);
+        aliases
+    }
+
     /// Look up one symbol. Never picks one of several for the caller.
     #[must_use]
     pub fn find_symbol(&self, query: &SymbolQuery<'_>) -> SymbolLookup<'_> {

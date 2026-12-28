@@ -299,6 +299,33 @@ fn populate_legacy_lists(map: &mut FineGrainedSymbolMap) {
             .or_default()
             .insert(edge.source.name.clone());
     }
+    // A twin an instruction never named still holds the bytes that were
+    // referenced, so it inherits its address siblings' evidence instead of
+    // being reported as referring to nothing (FastLED/fbuild#2672).
+    for rows in map.address_aliases().values() {
+        let mut references = BTreeSet::new();
+        let mut callers = BTreeSet::new();
+        for &row in rows {
+            let id = SymbolIdentity::from(row);
+            if let Some(names) = forward.get(&id) {
+                references.extend(names.iter().cloned());
+            }
+            if let Some(names) = backward.get(&id) {
+                callers.extend(names.iter().cloned());
+            }
+        }
+        for &row in rows {
+            let id = SymbolIdentity::from(row);
+            forward
+                .entry(id.clone())
+                .or_default()
+                .extend(references.iter().cloned());
+            backward
+                .entry(id.clone())
+                .or_default()
+                .extend(callers.iter().cloned());
+        }
+    }
     let ambiguous = map.ambiguous_identities();
     for symbol in &mut map.symbols {
         let id = SymbolIdentity::from(&*symbol);
@@ -598,14 +625,23 @@ pub(super) fn finalize(map: &mut FineGrainedSymbolMap) {
         .iter()
         .map(|r| r.symbol.clone())
         .collect();
+    // Every name at one address covers the same bytes, so an edge or a root
+    // that names one of them explains all of them (FastLED/fbuild#2672).
+    let mut explained: BTreeSet<_> = incoming.union(&roots).cloned().collect();
+    for rows in map.address_aliases().values() {
+        let ids: BTreeSet<SymbolIdentity> =
+            rows.iter().map(|row| SymbolIdentity::from(*row)).collect();
+        if ids.iter().any(|id| explained.contains(id)) {
+            explained.extend(ids);
+        }
+    }
     map.reference_analysis.unexplained = map
         .symbols
         .iter()
         .filter(|s| {
             s.size > 0
                 && s.referenced_by.is_empty()
-                && !incoming.contains(&SymbolIdentity::from(*s))
-                && !roots.contains(&SymbolIdentity::from(*s))
+                && !explained.contains(&SymbolIdentity::from(*s))
         })
         .map(SymbolIdentity::from)
         .collect();
