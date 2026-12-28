@@ -18,9 +18,10 @@ import tomllib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_python_types import (  # noqa: E402
-    BASEDPYRIGHT_VERSION,
-    basedpyright_command,
+    PYRIGHTER_PIN,
+    PYRIGHTER_VERSION,
     check,
+    pyrighter_command,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,7 +66,7 @@ class CommandCase(unittest.TestCase):
     def run_check(self, name: str, body: str) -> subprocess.CompletedProcess[str]:
         (self.root / name).write_text(body, encoding="utf-8")
         return subprocess.run(
-            basedpyright_command([name]),
+            pyrighter_command([name]),
             cwd=self.root,
             capture_output=True,
             text=True,
@@ -96,9 +97,10 @@ class CommandCase(unittest.TestCase):
 class PolicyCase(unittest.TestCase):
     def test_policy_is_not_loosened(self) -> None:
         config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        settings = config["tool"]["basedpyright"]
+        settings = config["tool"]["pyrighter"]
         self.assertIn(
-            settings["typeCheckingMode"], ("standard", "strict", "recommended", "all")
+            settings["typeCheckingMode"],
+            ("standard", "strict", "recommended", "all", "pyrighter"),
         )
         self.assertEqual(settings["reportUnnecessaryTypeIgnoreComment"], "error")
         # No rule may be switched off wholesale; fix or narrowly ignore instead.
@@ -110,10 +112,11 @@ class PolicyCase(unittest.TestCase):
         self.assertEqual(disabled, [])
 
     def test_version_is_pinned(self) -> None:
-        self.assertRegex(BASEDPYRIGHT_VERSION, r"^basedpyright==\d+\.\d+\.\d+$")
+        self.assertRegex(PYRIGHTER_PIN, r"^\d+\.\d+\.\d+$")
+        self.assertIn(f"pyrighter-{PYRIGHTER_PIN}-py3-none-any.whl", PYRIGHTER_VERSION)
 
     def test_repository_is_currently_clean(self) -> None:
-        self.assertEqual(check(ROOT), 0, "every tracked .py must pass basedpyright")
+        self.assertEqual(check(ROOT), 0, "every tracked .py must pass pyrighter")
 
 
 if __name__ == "__main__":

@@ -71,10 +71,10 @@ external = ["D401", "E402", "F401"]
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
-# Every tracked Python file is type-checked by basedpyright
+# Every tracked Python file is type-checked by pyrighter
 # (ci/check_python_types.py runs the pinned version over `git ls-files '*.py'`).
 # `standard` with zero errors is the floor; tighten the mode, never loosen it.
-[tool.basedpyright]
+[tool.pyrighter]
 typeCheckingMode = "standard"
 # CI scripts, hooks and tests run under uv's Python 3.12.
 pythonVersion = "3.12"
