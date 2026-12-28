@@ -342,6 +342,34 @@ fn avr_eeprom_fuses_and_lock_bits_are_neither_flash_nor_ram() {
     assert_eq!(fuse.section.as_deref(), Some(".fuse"));
 }
 
+/// RISC-V puts small data in its own addressing space and `nm` prints it with
+/// its own letters; a report that did not know them dropped the row
+/// (FastLED/fbuild#2680).
+#[test]
+fn risc_v_small_data_letters_are_placed_not_dropped() {
+    let table = SectionTable::new(
+        vec![
+            section(".sdata", 0x80_1000, 0x80_1000, 64, W),
+            section(".sbss", 0x80_1040, 0x80_1040, 64, W | NOBITS),
+            section(".srodata", 0x80_1080, 0x80_1080, 64, 0),
+        ],
+        true,
+    );
+    for (letter, region) in [
+        ('G', MemoryRegion::Ram),
+        ('g', MemoryRegion::Ram),
+        ('S', MemoryRegion::Ram),
+        ('s', MemoryRegion::Ram),
+        ('n', MemoryRegion::Flash),
+    ] {
+        let addr = if letter == 'n' { 0x80_1080 } else { 0x80_1000 };
+        let place = table.place_symbol(addr, letter).unwrap();
+        assert_eq!(place.region, region, "{letter}");
+        // Initialised data lives in the image and takes RAM (FastLED/fbuild#2659).
+        assert_eq!(place.in_ram, region == MemoryRegion::Ram, "{letter}");
+    }
+}
+
 /// Rows made from a map range follow the kind of their output section.
 #[test]
 fn pools_are_placed_by_their_section() {
