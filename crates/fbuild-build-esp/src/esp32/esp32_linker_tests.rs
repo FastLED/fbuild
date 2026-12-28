@@ -859,3 +859,35 @@ fn bloat_analysis_appends_noinhibit_exec_flag() {
         "{args:?}"
     );
 }
+
+#[test]
+fn deduplicates_repeated_libs_inside_start_group() {
+    let mut linker = test_linker("esp32c6");
+    linker.sdk_lib_flags = vec![
+        "-lphy".to_string(),
+        "-lnet80211".to_string(),
+        "-lphy".to_string(),
+        "-lnet80211".to_string(),
+        "-lstdc++".to_string(),
+    ];
+    let args = linker.link_command(
+        &[],
+        &[],
+        Path::new("out"),
+        &LinkExtraArgs {
+            libs: vec!["-lphy".to_string(), "-lcustom".to_string()],
+            ..Default::default()
+        },
+    );
+    let group_start = args.iter().position(|a| a == "-Wl,--start-group").unwrap();
+    let group_end = args.iter().position(|a| a == "-Wl,--end-group").unwrap();
+    let group_libs: Vec<&str> = args[group_start + 1..group_end]
+        .iter()
+        .filter(|a| a.starts_with("-l"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        group_libs,
+        vec!["-lphy", "-lnet80211", "-lstdc++", "-lcustom"]
+    );
+}

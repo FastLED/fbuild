@@ -10,7 +10,9 @@ use fbuild_core::subprocess::run_command;
 
 #[cfg(feature = "espflash-native")]
 use super::parse::parse_hex_offset_u32;
-use super::verify::{FlashRegion, VerifyOutcome, parse_verify_regions};
+use super::verify::{
+    FlashRegion, VerifyOutcome, parse_verify_regions_with_otadata, resolve_boot_app0_region,
+};
 use crate::{DeployOutcome, Deployer, DeploymentResult};
 
 /// Esptool flash parameters sourced from MCU config JSON.
@@ -367,6 +369,12 @@ impl Esp32Deployer {
             args.push(self.partitions_offset.clone());
             args.push(partitions_path.to_string_lossy().to_string());
         }
+        if let Some((otadata_off, boot_app0_path)) =
+            super::verify::resolve_boot_app0_region(build_dir)
+        {
+            args.push(format!("0x{otadata_off:x}"));
+            args.push(boot_app0_path.as_path().to_string_lossy().to_string());
+        }
         args.push(self.firmware_offset.clone());
         args.push(firmware_path.to_string_lossy().to_string());
         args
@@ -443,11 +451,14 @@ impl Esp32Deployer {
             // contains the literal "Verification failed" string.
             let combined = format!("{}\n{}", result.stdout, result.stderr);
             if combined.contains("Verification failed") || combined.contains("digest mismatch") {
-                let regions = parse_verify_regions(
+                let build_dir = firmware_path.parent().unwrap_or_else(|| Path::new("."));
+                let otadata_off = resolve_boot_app0_region(build_dir).map(|(off, _)| off);
+                let regions = parse_verify_regions_with_otadata(
                     &combined,
                     &self.bootloader_offset,
                     &self.partitions_offset,
                     &self.firmware_offset,
+                    otadata_off,
                 );
                 Ok(VerifyOutcome::Mismatch {
                     stdout: result.stdout,
@@ -821,6 +832,12 @@ impl Esp32Deployer {
             args.push(partitions_path.to_string_lossy().to_string());
         }
         if include(FlashRegion::Firmware) {
+            if let Some((otadata_off, boot_app0_path)) =
+                super::verify::resolve_boot_app0_region(build_dir)
+            {
+                args.push(format!("0x{otadata_off:x}"));
+                args.push(boot_app0_path.as_path().to_string_lossy().to_string());
+            }
             args.push(self.firmware_offset.clone());
             args.push(firmware_path.to_string_lossy().to_string());
         }

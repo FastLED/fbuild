@@ -746,6 +746,17 @@ impl BuildOrchestrator for Esp32Orchestrator {
                 params.caller_path.as_deref(),
             ),
         };
+        let sketch_overlay = {
+            let _g = perf.phase("sketch-pch");
+            super::sketch_pch::prepare_sketch_pch_overlay(
+                &compiler,
+                &sources.sketch_sources,
+                &ctx.src_dir,
+                build_dir,
+                &src_overlay,
+            )
+            .await
+        };
         // The pool future is ~40 KB under MSVC (clippy::large_futures), so it
         // lives on the heap; the host that sizes it that way is the Windows
         // ci-full lane, which builds with `-D warnings` (#2217).
@@ -761,7 +772,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
             super::compile_phases::CompileTarget {
                 sources: &sources.sketch_sources,
                 build_dir: src_build_dir,
-                overlay: &src_overlay,
+                overlay: &sketch_overlay,
             },
             &build_log_mutex,
             &fw_libs,

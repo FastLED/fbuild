@@ -45,6 +45,7 @@ mod packages;
 mod prebuilt_core;
 mod prefix_map;
 mod shrink_link;
+mod sketch_pch;
 
 pub use packages::installed_framework;
 pub use packages::resolve_deploy_esptool;

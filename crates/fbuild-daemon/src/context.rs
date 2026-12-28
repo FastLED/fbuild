@@ -68,14 +68,12 @@ impl BroadcastHub {
 
 /// Self-eviction timeout: daemon shuts down after this many seconds with
 /// 0 clients, 0 operations, and 0 serial sessions.
-/// 30s is enough to bridge the gap between a compile finishing and the
-/// next `fbuild` invocation in an interactive workflow, without leaving
-/// the daemon holding shell-inherited resources (see #91) for two minutes
-/// after a one-shot command returns.
+/// 900s (15 min) keeps the embedded zccache metadata index and depgraph warm
+/// across normal interactive edit/test/deploy cycles, avoiding ~8-17s cold
+/// daemon reload penalties after short pauses.
 ///
-/// Overridable at runtime via `FBUILD_SELF_EVICTION_SECS` (useful for
-/// benchmarks that need the daemon to stay alive across multiple CLI
-/// invocations without re-paying daemon spawn cost).
+/// Overridable at runtime via `FBUILD_SELF_EVICTION_SECS` (e.g. set to a
+/// small value in tests or CI one-shot runs).
 pub fn self_eviction_timeout() -> Duration {
     std::env::var("FBUILD_SELF_EVICTION_SECS")
         .ok()
@@ -84,7 +82,7 @@ pub fn self_eviction_timeout() -> Duration {
         .unwrap_or(SELF_EVICTION_TIMEOUT_DEFAULT)
 }
 
-pub const SELF_EVICTION_TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
+pub const SELF_EVICTION_TIMEOUT_DEFAULT: Duration = Duration::from_secs(900);
 pub const SELF_EVICTION_TIMEOUT: Duration = SELF_EVICTION_TIMEOUT_DEFAULT;
 
 /// Freshness window for [`crate::watch_set_cache::DaemonWatchSetCache`],

@@ -124,10 +124,14 @@ pub fn try_verify_deployment_native(
             matched,
             "native verify region result"
         );
-        results.push(RegionVerifyResult {
-            region: r.region,
-            matched,
-        });
+        if let Some(existing) = results.iter_mut().find(|prev| prev.region == r.region) {
+            existing.matched &= matched;
+        } else {
+            results.push(RegionVerifyResult {
+                region: r.region,
+                matched,
+            });
+        }
     }
 
     // Keep the three offsets threaded through even though we no longer
@@ -179,7 +183,7 @@ pub fn collect_standard_regions(
     let bootloader_path = build_dir.join("bootloader.bin");
     let partitions_path = build_dir.join("partitions.bin");
 
-    let mut out = Vec::with_capacity(3);
+    let mut out = Vec::with_capacity(4);
     if bootloader_path.exists() {
         out.push(NativeVerifyRegion {
             region: FlashRegion::Bootloader,
@@ -192,6 +196,13 @@ pub fn collect_standard_regions(
             region: FlashRegion::Partitions,
             offset: partitions_offset,
             path: partitions_path,
+        });
+    }
+    if let Some((otadata_off, boot_app0_path)) = crate::esp32::resolve_boot_app0_region(build_dir) {
+        out.push(NativeVerifyRegion {
+            region: FlashRegion::Firmware,
+            offset: otadata_off,
+            path: boot_app0_path.into_path_buf(),
         });
     }
     out.push(NativeVerifyRegion {
