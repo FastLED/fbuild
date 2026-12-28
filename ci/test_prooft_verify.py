@@ -254,7 +254,7 @@ class PolicyTests(unittest.TestCase):
         job, which is a test lane and may never be skipped (GATE-019).
         """
         gates = [
-            "python/all/basedpyright",
+            "python/all/pyrighter",
             "python/all/ruff-check",
             "python/all/ruff-format",
         ]
@@ -286,14 +286,14 @@ class PolicyTests(unittest.TestCase):
 
     def test_gate_020_python_lint_gates_are_declared(self) -> None:
         for gate in (
-            "python/all/basedpyright",
+            "python/all/pyrighter",
             "python/all/ruff-check",
             "python/all/ruff-format",
         ):
             self.assertEqual({"lane": "py-static"}, self.policy["gates"][gate])
         commands = check_python_lint.python_lint_commands(["ci/check_python_lint.py"])
         self.assertEqual(3, len(commands))
-        self.assertIn("basedpyright", " ".join(commands[0]))
+        self.assertIn("pyrighter", " ".join(commands[0]))
         self.assertIn("--select", commands[1])
         self.assertIn("format", commands[2])
 
