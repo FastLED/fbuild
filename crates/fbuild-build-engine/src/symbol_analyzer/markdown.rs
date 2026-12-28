@@ -81,6 +81,9 @@ pub fn format_markdown_report_with_graphs(
     if super::lacks_cross_reference_table(map) {
         let _ = writeln!(out, "- {}", super::NO_CREF_TABLE_NOTICE);
     }
+    for warning in &map.warnings {
+        let _ = writeln!(out, "- **WARNING**: {warning}");
+    }
     let _ = writeln!(out, "- {}", super::flash_summary(map));
     let _ = writeln!(out, "- {}", super::ram_summary(map));
     if let Some(line) = super::nvm_summary(map) {

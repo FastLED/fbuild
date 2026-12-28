@@ -33,6 +33,8 @@ mod fixture_tests;
 mod tests;
 #[cfg(test)]
 mod tests_discovery;
+#[cfg(test)]
+mod warnings_tests;
 
 #[cfg(test)]
 mod literal_pool_tests;
@@ -189,7 +191,10 @@ fn read_map_attribution(
 
 /// Run nm + c++filt + map-file parse and return the fully-attributed
 /// per-symbol map.
-#[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over one ELF; each probe's degradations are a line here (FastLED/fbuild#2680)"
+)]
 pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap> {
     let checked_map = cfg
         .map_path
@@ -215,7 +220,10 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     let names = nm_rows.iter().map(|row| &row.3);
     let names = names.chain(synth_owners.iter().map(|(_, owner, _)| owner));
     let mangled: Vec<String> = names.cloned().collect();
-    let (mut demangled, demangler) = demangle::demangle(&mangled, cfg.cppfilt_path).await;
+    let mut warnings: Vec<String> = Vec::new();
+    let (mut demangled, demangler, demangle_warning) =
+        demangle::demangle(&mangled, cfg.cppfilt_path).await;
+    warnings.extend(demangle_warning);
     let synth_demangled = demangled.split_off(nm_rows.len());
 
     let mut map = build_fine_grained_map_with_synth(
@@ -237,9 +245,9 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     // markers (`__StackTop`, `__flash_arduino_end`, ...) for which `nm` prints
     // the gap to the next symbol, up to gigabytes.
     if elf.loaded.is_empty() {
-        tracing::warn!(
-            "no PT_LOAD segments found in {}; emitting unfiltered symbol report",
-            cfg.elf_path.display()
+        warnings.push(
+            "no PT_LOAD segments in the ELF; linker boundary labels with multi-GB sizes stay in the report"
+                .to_string(),
         );
     }
     map.retain_loaded_symbols(&elf.loaded);
@@ -293,16 +301,36 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
             Err(e) => {
                 map.reference_analysis.disassembly.status = AnalysisStatus::Error;
                 map.reference_analysis.disassembly.reason = Some(e.to_string());
-                tracing::warn!("objdump reference extraction failed: {e}");
+                warnings.push(format!("objdump could not attribute call edges: {e}"));
             }
         }
     } else {
         map.reference_analysis.disassembly.reason = Some("No objdump tool available.".into());
+        warnings.push("no objdump available: references_to and called_by are empty".to_string());
     }
     reference_analysis::static_edges(&mut map, cfg.elf_path, arm);
     reference_analysis::finalize(&mut map);
 
+    warnings.extend(coverage_warning(&map));
+    map.warnings.extend(warnings);
     Ok(map)
+}
+
+/// A report that explains almost none of the image is silently wrong rather
+/// than obviously broken (FastLED/fbuild#2680): say so on the report.
+fn coverage_warning(map: &FineGrainedSymbolMap) -> Option<String> {
+    if map.symbols.is_empty() {
+        return Some("the report has no symbol rows at all".to_string());
+    }
+    let Some(image) = map.image_flash.filter(|bytes| *bytes > 0) else {
+        return Some(
+            "the image size could not be read from the ELF, so no byte totals".to_string(),
+        );
+    };
+    let percent = map.total_flash.saturating_mul(100) / image;
+    (percent < 50).then(|| {
+        format!("symbol rows explain only {percent}% of the {image} B image; most bytes are unattributed")
+    })
 }
 
 /// Symbols as printed by an external `nm`, for `--nm`.
@@ -467,6 +495,11 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     }
     if lacks_cross_reference_table(map) {
         lines.push(NO_CREF_TABLE_NOTICE.to_string());
+    }
+    // A degradation that is not printed is what makes a report wrong
+    // (FastLED/fbuild#2680): these change the numbers below.
+    for warning in &map.warnings {
+        lines.push(format!("WARNING: {warning}"));
     }
     lines.push(flash_summary(map));
     lines.push(ram_summary(map));

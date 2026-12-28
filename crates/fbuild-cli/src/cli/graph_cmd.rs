@@ -73,6 +73,12 @@ pub async fn run_bloat_graph(
     };
     let report = analyze_elf(cfg).await?;
 
+    // A degradation changes the numbers below, so it may not be silent: stderr
+    // carries it and stdout keeps the report alone (FastLED/fbuild#2680).
+    for warning in &report.warnings {
+        cli_output::visible_warning(warning);
+    }
+
     let graph_config = parse_graph_config(
         &depth,
         fan_out,

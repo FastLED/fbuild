@@ -129,6 +129,12 @@ pub async fn run_symbols(
 
     let report = analyze_elf(cfg).await?;
 
+    // A degradation changes the numbers below, so it may not be silent: stderr
+    // carries it and stdout keeps the report alone (FastLED/fbuild#2680).
+    for warning in &report.warnings {
+        output::visible_warning(warning);
+    }
+
     if check {
         let broken = fbuild_core::symbol_analysis::check_report(&report);
         if !broken.is_empty() {

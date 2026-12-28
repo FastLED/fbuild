@@ -281,6 +281,10 @@ impl SectionTable {
         let by_letter = match sym_type {
             'T' | 't' | 'R' | 'r' | 'W' | 'w' | 'i' => MemoryRegion::Flash,
             'D' | 'd' | 'B' | 'b' => MemoryRegion::Ram,
+            // RISC-V small data: initialized, uninitialized, read-only
+            // (FastLED/fbuild#2680).
+            'G' | 'g' | 'S' | 's' => MemoryRegion::Ram,
+            'n' => MemoryRegion::Flash,
             // Weak or GNU unique object: the letter does not say which.
             'V' | 'v' | 'u' => match entry {
                 Some(e) if e.section.writable || !e.section.has_contents => MemoryRegion::Ram,

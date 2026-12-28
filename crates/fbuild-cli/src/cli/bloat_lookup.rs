@@ -73,6 +73,12 @@ pub async fn run_bloat_lookup(
     };
     let report = analyze_elf(cfg).await?;
 
+    // A degradation changes the numbers below, so it may not be silent: stderr
+    // carries it and stdout keeps the report alone (FastLED/fbuild#2680).
+    for warning in &report.warnings {
+        output::visible_warning(warning);
+    }
+
     let query_str = symbol
         .clone()
         .or_else(|| symbol_mangled.clone())

@@ -13,18 +13,28 @@ use fbuild_core::{FbuildError, Result};
 /// Deeply nested template names need more than the default of 96.
 const RECURSION_LIMIT: u32 = 1024;
 
-/// The readable form of every name, in the same order, and what made them.
+/// The readable form of every name, in the same order, what made them, and a
+/// warning when an asked-for `c++filt` could not be used (FastLED/fbuild#2680).
 /// Names that are not C++ come back unchanged.
-pub(super) async fn demangle(mangled: &[String], cppfilt: Option<&Path>) -> (Vec<String>, String) {
+pub(super) async fn demangle(
+    mangled: &[String],
+    cppfilt: Option<&Path>,
+) -> (Vec<String>, String, Option<String>) {
+    let mut warning = None;
     let names: Vec<Cow<'_, str>> = mangled.iter().map(|name| gnu_clone_name(name)).collect();
     if let Some(cppfilt) = cppfilt {
         match run_cppfilt(&names, cppfilt).await {
-            Ok(demangled) => return (demangled, cppfilt.display().to_string()),
-            Err(error) => tracing::warn!("{error}; using the built-in demangler"),
+            Ok(demangled) => return (demangled, cppfilt.display().to_string(), None),
+            Err(error) => {
+                tracing::warn!("{error}; using the built-in demangler");
+                warning = Some(format!(
+                    "c++filt could not be used ({error}); names come from the built-in demangler"
+                ));
+            }
         }
     }
     let demangled = names.iter().map(|name| demangle_name(name)).collect();
-    (demangled, "built-in".to_string())
+    (demangled, "built-in".to_string(), warning)
 }
 
 /// Xtensa GCC writes `foo$isra$0` where other targets have `foo.isra.0`, the
@@ -144,8 +154,10 @@ mod tests {
     async fn names_are_readable_without_a_cppfilt() {
         let mangled = MANGLED.map(str::to_string);
         for missing in [None, Some(Path::new("/nonexistent/c++filt"))] {
-            let (names, tool) = demangle(&mangled, missing).await;
+            let (names, tool, warning) = demangle(&mangled, missing).await;
             assert_eq!(tool, "built-in");
+            // A c++filt that was asked for and failed is a warning; none was asked for here.
+            assert_eq!(warning.is_some(), missing.is_some(), "{missing:?}");
             assert_eq!(
                 names,
                 [

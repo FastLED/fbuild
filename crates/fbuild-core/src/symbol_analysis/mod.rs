@@ -220,6 +220,13 @@ pub struct FineGrainedSymbolMap {
     /// rows in `symbols` (FastLED/fbuild#2655).
     #[serde(default)]
     pub rollups: Rollups,
+    /// Degradations that changed the numbers below (FastLED/fbuild#2680): a
+    /// probe that failed and was worked around, or rows the report had to
+    /// drop. `fbuild symbols`\/`bloat` print each on stderr and echo them in
+    /// the text and markdown headers, because a report that silently lost
+    /// attribution is worse than one that says it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub symbols: Vec<FineGrainedSymbol>,
     /// Per-`(archive, object, output_section)` byte totals from the map.
     /// Empty when no map file was supplied. Complements `symbols` by
@@ -531,30 +538,19 @@ pub fn build_fine_grained_map_with_synth(
     // placement for both map suppression and object attribution.
     let placements = table.place_rows(&nm_rows);
     let nm_covered = placed_coverage(&nm_rows, &placements);
+    let total_rows = nm_rows.len();
+    let mut dropped_rows = 0usize;
     let index = index_ranges_by_section(&ranges, table);
     let mut symbols = Vec::with_capacity(nm_rows.len());
     for (((addr, size, sym_type, mangled), demangled), place) in
         nm_rows.into_iter().zip(demangled).zip(placements)
     {
         let Some(place) = place else {
+            dropped_rows += 1;
             continue;
         };
-        // The table lists global symbols only. A local one with the same name
-        // is another symbol (FastLED/fbuild#2681).
-        let referenced_by = match cref.get(&mangled) {
-            // GNU nm also uses lowercase for unique globals and indirect functions.
-            Some(references) if !sym_type.is_ascii_lowercase() || matches!(sym_type, 'u' | 'i') => {
-                references.clone()
-            }
-            _ => Vec::new(),
-        };
-        let attribution = place
-            .section
-            .as_deref()
-            .and_then(|name| index.get(name))
-            .and_then(|ranges| ranges.range(..=addr).next_back())
-            .map(|(_, &range)| range)
-            .filter(|range| addr - range.addr < range.size && range.merged.is_empty());
+        let referenced_by = cross_referencing_tu(cref, &mangled, sym_type);
+        let attribution = attributed_range(&index, &place, addr);
         symbols.push(FineGrainedSymbol {
             mangled,
             demangled,
@@ -620,11 +616,62 @@ pub fn build_fine_grained_map_with_synth(
         static_ram: Some(table.ram_bytes()),
         output_sections: check::section_evidence(table.to_report(), &ranges),
         rollups: Rollups::default(),
+        warnings: Vec::new(),
         symbols,
         sections,
     };
     map.recompute_totals();
+    map.warnings = dropped_rows_warning(dropped_rows, total_rows);
+    if map.symbols.is_empty() {
+        map.warnings
+            .push("the report has no symbol rows at all".to_string());
+    }
     map
+}
+
+/// Rows that took no bytes in the image are not in the report, and a report
+/// that does not say so reads as a complete one (FastLED/fbuild#2680): the
+/// `nm` letter or the section they sat in is outside what the region table
+/// knows, e.g. a debug symbol, or a RISC-V small-data letter.
+fn dropped_rows_warning(dropped: usize, total: usize) -> Vec<String> {
+    if dropped == 0 {
+        return Vec::new();
+    }
+    vec![format!(
+        "{dropped} of {total} symbol rows take no bytes in the image and are not in the report"
+    )]
+}
+
+/// The map's cross-reference entries for `mangled`; the table lists global
+/// symbols only, so a local symbol of the same name gets none
+/// (FastLED/fbuild#2681).
+fn cross_referencing_tu(
+    cref: &BTreeMap<String, Vec<SymbolReference>>,
+    mangled: &str,
+    sym_type: char,
+) -> Vec<SymbolReference> {
+    match cref.get(mangled) {
+        // GNU nm also uses lowercase for unique globals and indirect functions.
+        Some(references) if !sym_type.is_ascii_lowercase() || matches!(sym_type, 'u' | 'i') => {
+            references.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The map's input section holding `addr`, when it belongs to one object.
+fn attributed_range<'a>(
+    index: &BTreeMap<&'a str, BTreeMap<u64, &'a InputSectionRange>>,
+    place: &Placement,
+    addr: u64,
+) -> Option<&'a InputSectionRange> {
+    place
+        .section
+        .as_deref()
+        .and_then(|name| index.get(name))
+        .and_then(|ranges| ranges.range(..=addr).next_back())
+        .map(|(_, &range)| range)
+        .filter(|range| addr - range.addr < range.size && range.merged.is_empty())
 }
 
 /// Largest first, with deterministic tie breakers for repeated reports.
@@ -681,5 +728,7 @@ pub fn collect_map_derived_owners(
 mod merged_pool_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod warnings_tests;
 #[cfg(test)]
 mod zero_base_tests;
