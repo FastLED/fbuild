@@ -56,8 +56,11 @@ const BOARDS: [Expected; 3] = [
         image_flash: 46_080,
         static_ram: 49_772,
         // Exclude the writable-flagged XIP boot header: FlexSPI_NOR_Config
-        // (512), ImageVectorTable (32) and BootData (12).
-        total_ram: 21_152,
+        // (512), ImageVectorTable (32) and BootData (12). The last byte is the
+        // `_sbss` label, which the ELF gives no size: its inferred extent is
+        // the 2 bytes up to the next label, 1 of which no row covered
+        // (FastLED/fbuild#2682).
+        total_ram: 21_153,
     },
     Expected {
         board: "ch32v003",

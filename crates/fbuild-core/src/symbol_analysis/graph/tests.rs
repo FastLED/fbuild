@@ -20,6 +20,7 @@ pub(super) fn sym(
         address: 0x1000,
         size,
         sym_type: 'T',
+        size_inferred: false,
         region: MemoryRegion::Flash,
         in_image: true,
         in_ram: false,

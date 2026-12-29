@@ -22,6 +22,10 @@ pub(super) struct ElfImage {
     pub loaded: Vec<LoadedRegion>,
     /// Defined symbols that have a size and a type letter.
     pub symbols: Vec<SymbolRow>,
+    /// Defined symbols in an allocated section that have no size, as
+    /// `(address, 0, letter, name)`; the bytes they own are inferred
+    /// (FastLED/fbuild#2682).
+    pub unsized_symbols: Vec<SymbolRow>,
     tls: TlsAddresses,
     /// Backing bytes plus the address range each one is stored at, so a word a
     /// machine instruction loads from the image can be read back
@@ -192,15 +196,17 @@ impl ElfImage {
             spans,
             little_endian: endian == Endianness::Little,
         };
+        let (symbols, unsized_symbols) = symbol_rows(
+            elf,
+            thread_local_base.unwrap_or(0),
+            &mut tls,
+            &ordinals,
+            &mut sections,
+        );
         Ok(Self {
             image,
-            symbols: symbol_rows(
-                elf,
-                thread_local_base.unwrap_or(0),
-                &mut tls,
-                &ordinals,
-                &mut sections,
-            ),
+            symbols,
+            unsized_symbols,
             tls,
             sections,
             loaded,
@@ -227,11 +233,12 @@ fn symbol_rows<Elf: FileHeader<Endian = Endianness>>(
     tls: &mut TlsAddresses,
     ordinals: &BTreeMap<usize, usize>,
     sections: &mut SectionTable,
-) -> Vec<SymbolRow> {
+) -> (Vec<SymbolRow>, Vec<SymbolRow>) {
     let arm = elf.architecture() == object::Architecture::Arm;
-    elf.symbols()
-        .filter(|symbol| symbol.size() > 0)
-        .filter_map(|symbol| {
+    let mut sized: Vec<SymbolRow> = Vec::new();
+    let mut no_size: Vec<SymbolRow> = Vec::new();
+    for symbol in elf.symbols() {
+        let row = (|| {
             let raw = symbol.elf_symbol();
             let kind = raw.st_type();
             let section = elf.section_by_index(symbol.section_index()?).ok()?;
@@ -253,8 +260,15 @@ fn symbol_rows<Elf: FileHeader<Endian = Endianness>>(
             let row = (address, symbol.size(), letter, name);
             sections.bind_symbol(&row, *ordinals.get(&section.index().0)?);
             Some(row)
-        })
-        .collect()
+        })();
+        let Some(row) = row else { continue };
+        if row.1 > 0 {
+            sized.push(row);
+        } else {
+            no_size.push(row);
+        }
+    }
+    (sized, no_size)
 }
 
 /// The letter `nm` prints for a defined symbol.

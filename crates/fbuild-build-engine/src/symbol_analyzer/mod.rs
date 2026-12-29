@@ -15,21 +15,27 @@ use std::collections::BTreeMap;
 use fbuild_core::symbol_analysis::{
     FillSpan, FineGrainedSymbol, FineGrainedSymbolMap, ImageSection, InputSectionRange,
     PlacementInput, Rollups, SymbolReference, build_fine_grained_map_with_synth,
-    collect_map_derived_owners, parse_cref_table, parse_linker_layout, parse_linker_script_labels,
-    parse_linker_script_symbols, parse_nm_output, retain_allocated_fills, retain_allocated_ranges,
-    rollup, strip_linker_markers, strip_unsized_symbols,
+    collect_map_derived_owners, parse_cref_table, parse_linker_layout,
+    parse_linker_script_assignments, parse_linker_script_labels, parse_linker_script_symbols,
+    parse_nm_output, retain_allocated_fills, retain_allocated_ranges, rollup, strip_linker_markers,
+    strip_unsized_symbols,
 };
+
 use fbuild_core::{FbuildError, Result};
+use inferred::infer_extents;
 
 mod demangle;
 mod elf_image;
 pub mod elf_references;
+mod inferred;
 mod map_input;
 pub mod markdown;
 mod reference_analysis;
 
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod inferred_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -74,11 +80,19 @@ pub fn read_unsized_symbols(elf_path: &Path) -> Result<std::collections::BTreeSe
     let file = object::File::parse(&bytes[..]).map_err(|e| {
         FbuildError::BuildFailed(format!("ELF parse failed for {}: {e}", elf_path.display()))
     })?;
+    let arm = file.architecture() == object::Architecture::Arm;
     let mut zero_sized = std::collections::BTreeSet::new();
     let mut sized = std::collections::BTreeSet::new();
     for sym in file.symbols() {
         let Ok(name) = sym.name() else { continue };
-        let key = (sym.address(), name.to_string());
+        // Bit 0 marks Thumb code; it is not part of the address, and `nm`
+        // prints the normalised one (FastLED/fbuild#2682).
+        let at = if arm && sym.kind() == object::SymbolKind::Text {
+            sym.address() & !1
+        } else {
+            sym.address()
+        };
+        let key = (at, name.to_string());
         if sym.size() == 0 {
             zero_sized.insert(key);
         } else {
@@ -210,7 +224,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
 
     let elf = elf_image::ElfImage::read(cfg.elf_path)?;
     let elf_s = cfg.elf_path.to_string_lossy().to_string();
-    let nm_rows = match cfg.nm_path {
+    let mut nm_rows = match cfg.nm_path {
         Some(nm) => {
             let mut rows = rows_from_nm(nm, cfg.elf_path, checked_map.as_ref()).await?;
             elf.normalize_tls(&mut rows);
@@ -219,6 +233,27 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         None => elf.symbols.clone(),
     };
     let (ranges, cref_map, fills) = read_map_attribution(checked_map.as_ref());
+
+    // A symbol with no size in the ELF still owns the bytes up to the next
+    // address, so it gets a row instead of those bytes falling into the
+    // unexplained gap (FastLED/fbuild#2682).
+    let markers = checked_map
+        .as_ref()
+        .map(|map| parse_linker_script_assignments(&map.text))
+        .unwrap_or_default();
+    let inferred_rows = infer_extents(
+        &elf.unsized_symbols,
+        &nm_rows,
+        &markers.keys().copied().collect(),
+        &ranges,
+        &elf.sections,
+        &elf.loaded,
+    );
+    let inferred: BTreeMap<(u64, String), u64> = inferred_rows
+        .iter()
+        .map(|(addr, size, _, name)| ((*addr, name.clone()), *size))
+        .collect();
+    nm_rows.extend(inferred_rows);
 
     // Owners of map-derived rows (anonymous rodata, string pools) are
     // demangled together with the symbols.
@@ -248,6 +283,11 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     );
 
     map.demangler = Some(demangler);
+    for symbol in &mut map.symbols {
+        if inferred.get(&(symbol.address, symbol.mangled.clone())) == Some(&symbol.size) {
+            symbol.size_inferred = true;
+        }
+    }
 
     // Drop rows that take no bytes on the target: linker-script boundary
     // markers (`__StackTop`, `__flash_arduino_end`, ...) for which `nm` prints

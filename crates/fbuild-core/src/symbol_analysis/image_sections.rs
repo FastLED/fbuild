@@ -280,6 +280,20 @@ impl SectionTable {
         Self::place_entry(self.entry_at(addr), sym_type)
     }
 
+    /// The allocated section holding `addr`: its name and `[start, end)`.
+    ///
+    /// A symbol the ELF gives no size still sits somewhere, and inferring its
+    /// extent needs the bound it may never pass (FastLED/fbuild#2682).
+    pub fn extent_at(&self, addr: u64) -> Option<(&str, u64, u64)> {
+        let entry = self.entry_at(addr)?;
+        let start = entry.section.addr;
+        Some((
+            entry.section.name.as_str(),
+            start,
+            start.saturating_add(entry.section.size),
+        ))
+    }
+
     fn place_entry(entry: Option<&Entry>, sym_type: char) -> Option<Placement> {
         if entry.is_some_and(|e| !e.in_image && !e.in_ram && !e.nvm) {
             return None;

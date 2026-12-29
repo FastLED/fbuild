@@ -16,6 +16,7 @@ fn sample_symbol(addr: u64, size: u64, region: MemoryRegion, name: &str) -> Fine
             MemoryRegion::Flash => 'T',
             MemoryRegion::Ram | MemoryRegion::Nvm => 'B',
         },
+        size_inferred: false,
         region,
         in_image: region == MemoryRegion::Flash,
         in_ram: region == MemoryRegion::Ram,
