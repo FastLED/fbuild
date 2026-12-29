@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 
 use fbuild_core::symbol_analysis::{
-    FineGrainedSymbol, FineGrainedSymbolMap, InputSectionRange, PlacementInput, Rollups,
-    SymbolReference, build_fine_grained_map_with_synth, collect_map_derived_owners,
-    parse_cref_table, parse_linker_map, parse_linker_script_labels, parse_linker_script_symbols,
-    parse_nm_output, retain_allocated_ranges, rollup, strip_linker_markers, strip_unsized_symbols,
+    FillSpan, FineGrainedSymbol, FineGrainedSymbolMap, ImageSection, InputSectionRange,
+    PlacementInput, Rollups, SymbolReference, build_fine_grained_map_with_synth,
+    collect_map_derived_owners, parse_cref_table, parse_linker_layout, parse_linker_script_labels,
+    parse_linker_script_symbols, parse_nm_output, retain_allocated_fills, retain_allocated_ranges,
+    rollup, strip_linker_markers, strip_unsized_symbols,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -181,12 +182,15 @@ fn read_map_attribution(
 ) -> (
     Vec<InputSectionRange>,
     BTreeMap<String, Vec<SymbolReference>>,
+    Vec<FillSpan>,
 ) {
     let Some(map) = map else {
         return Default::default();
     };
-    let ranges = retain_allocated_ranges(parse_linker_map(&map.text), &map.allocated);
-    (ranges, parse_cref_table(&map.text))
+    let layout = parse_linker_layout(&map.text);
+    let ranges = retain_allocated_ranges(layout.ranges, &map.allocated);
+    let fills = retain_allocated_fills(layout.fills, &map.allocated);
+    (ranges, parse_cref_table(&map.text), fills)
 }
 
 /// Run nm + c++filt + map-file parse and return the fully-attributed
@@ -211,7 +215,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         }
         None => elf.symbols.clone(),
     };
-    let (ranges, cref_map) = read_map_attribution(checked_map.as_ref());
+    let (ranges, cref_map, fills) = read_map_attribution(checked_map.as_ref());
 
     // Owners of map-derived rows (anonymous rodata, string pools) are
     // demangled together with the symbols.
@@ -236,6 +240,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
             table: &elf.sections,
             synth_demangled: &synth_demangled,
             cref: &cref_map,
+            fills,
         },
     );
 
@@ -465,6 +470,55 @@ fn summary(what: &str, total: Option<u64>, unattributed: u64, count: usize) -> S
     }
 }
 
+/// `flash`, `ram`, `flash+ram` (initialised data and RAM code) or `nvm`.
+pub fn layout_label(section: &ImageSection) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if section.in_image {
+        parts.push("flash");
+    }
+    if section.in_ram {
+        parts.push("ram");
+    }
+    if section.in_nvm {
+        parts.push("nvm");
+    }
+    if parts.is_empty() {
+        return "-".to_string();
+    }
+    parts.join("+")
+}
+
+/// One row per output section: its size, the bytes its rows explain, the
+/// linker's padding, and the rest (FastLED/fbuild#2666). Without this table a
+/// report that lost a quarter of the image reads like a complete one: the
+/// summary lines only give totals.
+pub fn section_table(map: &FineGrainedSymbolMap) -> Vec<String> {
+    if map.output_sections.is_empty() {
+        return Vec::new();
+    }
+    let mut sections: Vec<&ImageSection> = map.output_sections.iter().collect();
+    sections.sort_by(|a, b| (b.size, &a.name).cmp(&(a.size, &b.name)));
+    let mut lines = vec![
+        "--- Image sections ---".to_string(),
+        format!(
+            "{:>9}  {:>10}  {:>8}  {:>12}  {:<11}  SECTION",
+            "BYTES", "ATTRIBUTED", "PADDING", "UNATTRIBUTED", "LAYOUT"
+        ),
+    ];
+    for section in sections {
+        lines.push(format!(
+            "{:>9}  {:>10}  {:>8}  {:>12}  {:<11}  {}",
+            section.size,
+            section.attributed,
+            section.fill_bytes,
+            section.unattributed,
+            layout_label(section),
+            section.name
+        ));
+    }
+    lines
+}
+
 /// Emitted once per report when the linker map carries no `Cross Reference
 /// Table` block, so `referenced_by` and the object-level back-reference graph
 /// have no data (FastLED/fbuild#2657). Links built by fbuild pass `--cref`;
@@ -505,6 +559,8 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     lines.push(ram_summary(map));
     lines.extend(nvm_summary(map));
     lines.extend(map.lto_note());
+    lines.push(String::new());
+    lines.extend(section_table(map));
     lines.push(String::new());
 
     fn emit_region_block(

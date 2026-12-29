@@ -157,6 +157,7 @@ fn overlapping_pool_checks_each_contributor_even_when_the_total_is_right() {
             table: &table,
             synth_demangled: &[],
             cref: &Default::default(),
+            fills: Vec::new(),
         },
     );
     assert_eq!(report.output_sections[0].attributed, 0xfc);

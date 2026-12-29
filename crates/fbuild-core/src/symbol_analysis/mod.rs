@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use allocated::retain_allocated_ranges;
+pub use allocated::{retain_allocated_fills, retain_allocated_ranges};
 pub use check::check_report;
 #[cfg(test)]
 use coverage::union_spans;
@@ -58,7 +58,7 @@ pub use lookup::{SymbolLookup, SymbolQuery};
 pub use map_check::{
     MapFormatError, MapMismatch, SectionExtent, find_map_mismatch, parse_output_sections,
 };
-pub use map_rows::parse_linker_map;
+pub use map_rows::{FillSpan, LinkerLayout, parse_linker_layout, parse_linker_map};
 pub use markers::{
     parse_linker_script_assignments, parse_linker_script_labels, parse_linker_script_symbols,
     strip_linker_markers, strip_unsized_symbols,
@@ -470,6 +470,7 @@ pub fn build_fine_grained_map(
             table: &table,
             synth_demangled: &[],
             cref: &BTreeMap::new(),
+            fills: Vec::new(),
         },
     );
     // Linker-map ranges support attribution, not physical ELF measurements.
@@ -500,6 +501,9 @@ pub struct PlacementInput<'a> {
     pub table: &'a SectionTable,
     pub synth_demangled: &'a [String],
     pub cref: &'a BTreeMap<String, Vec<SymbolReference>>,
+    /// The map's `*fill*` padding, recorded on the sections it sits in
+    /// (FastLED/fbuild#2666); empty without a map.
+    pub fills: Vec<FillSpan>,
 }
 
 /// Build a per-symbol view, optionally consuming pre-demangled names
@@ -526,6 +530,7 @@ pub fn build_fine_grained_map_with_synth(
         table,
         synth_demangled,
         cref,
+        fills,
     } = placement;
     assert_eq!(
         nm_rows.len(),
@@ -614,7 +619,7 @@ pub fn build_fine_grained_map_with_synth(
         total_ram: 0,
         image_flash: Some(table.image_bytes()),
         static_ram: Some(table.ram_bytes()),
-        output_sections: check::section_evidence(table.to_report(), &ranges),
+        output_sections: check::section_evidence(table.to_report(), &ranges, &fills),
         rollups: Rollups::default(),
         warnings: Vec::new(),
         symbols,

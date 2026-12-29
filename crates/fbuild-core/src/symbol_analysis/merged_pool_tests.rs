@@ -148,6 +148,7 @@ fn overlay_coverage_only_suppresses_the_bound_sections_pool() {
             table: &table,
             synth_demangled: &[],
             cref: &BTreeMap::new(),
+            fills: Vec::new(),
         },
     );
     assert_eq!(report.symbols.len(), 2);

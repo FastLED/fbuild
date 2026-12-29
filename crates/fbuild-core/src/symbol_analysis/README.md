@@ -4,6 +4,12 @@ Pure parsers and aggregators behind `fbuild bloat` (legacy `fbuild symbols`):
 
 - `parse_nm_line` / `parse_nm_output` — `nm --print-size -S` row parsing.
 - `parse_linker_map` — GNU `ld -Map` output → per-input-section ranges.
+- `parse_linker_layout` — the same rows plus every `*fill*` line: linker
+  alignment padding, which is emitted bytes that no input section and no symbol
+  owns. `retain_allocated_fills` drops the ones in sections that never load,
+  and `fill_evidence` records the rest on the section they sit in, so
+  `attributed + fill_bytes + unattributed == size` for every output section
+  ([#2666](https://github.com/FastLED/fbuild/issues/2666)).
 - `parse_output_sections` / `find_map_mismatch` — compare the map's output sections with the ELF's, so a map of another build is refused; empty files and lld maps get a named error.
 - `retain_allocated_ranges` — drop ranges of sections that never load (`.debug_*`, `.comment`), whose offsets from 0 would shadow flash that starts at address 0. The caller supplies the ELF's allocated section names.
 - `parse_cref_table` — GNU `ld --cref` `Cross Reference Table` block → mangled-symbol → referencer `(archive, object)` list. See [#459](https://github.com/FastLED/fbuild/issues/459). Empty result when the map lacks a cref block (older `ld`, `-Wl,--no-cref`) — never a hard error.

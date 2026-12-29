@@ -19,7 +19,10 @@ impl FineGrainedSymbolMap {
         self.rollups = Rollups::of(self);
         for section in &mut self.output_sections {
             section.attributed = section_coverage(section, &self.symbols);
-            section.unattributed = section.size.saturating_sub(section.attributed);
+            // Padding is emitted, but no row explains it (FastLED/fbuild#2666).
+            section.unattributed = section
+                .size
+                .saturating_sub(section.attributed.saturating_add(section.fill_bytes));
         }
     }
 

@@ -13,7 +13,14 @@ gate:
   (`derive_cppfilt_path`, `default_map_path`,
   `AnalyzeConfig`), the text-report formatter, and ELF/project
   discovery (`discover_elf_in_project` and friends). Re-exports the
-  markdown surface so existing call sites keep resolving.
+  markdown surface so existing call sites keep resolving. The text report
+  prints one row per output section — `BYTES`, `ATTRIBUTED`, `PADDING`,
+  `UNATTRIBUTED` and the region — and `markdown.rs` prints the same table,
+  so a report that lost a quarter of the image reads as incomplete instead of
+  merely short ([#2666](https://github.com/FastLED/fbuild/issues/2666)).
+  `image_flash` is the sum of the `SHF_ALLOC` section headers; on ESP32 the
+  `.bin` is 100-121 B larger because of its segment headers, checksum and
+  SHA-256, on AVR, Teensy, RP2040 and SAMD it is the file exactly.
 - `demangle.rs` — batch demangling with `c++filt` or the built-in demangler.
 - `elf_image.rs` — one read of the ELF: section table, loaded ranges and
   symbols. `nm` runs only with `--nm`.
