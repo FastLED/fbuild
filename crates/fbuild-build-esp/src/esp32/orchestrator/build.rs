@@ -198,6 +198,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
         };
 
         if !params.compiledb_only
+            && !params.bloat_analysis
             && !params.symbol_analysis
             && params.symbol_analysis_path.is_none()
         {
@@ -916,7 +917,8 @@ impl BuildOrchestrator for Esp32Orchestrator {
             &crate::linker::LinkExtraArgs {
                 flags: overlay_link_flags.clone(),
                 libs: ctx.overlay_link_libs.clone(),
-                bloat_analysis: false,
+                bloat_analysis: params.bloat_analysis,
+                emit_map: params.bloat_analysis || params.symbol_analysis,
                 project_dir: params.project_dir.clone(),
             },
             params.symbol_analysis,

@@ -179,32 +179,64 @@ fn test_flash_size_uses_board_max_flash_for_elf2image_and_cache() {
     assert_eq!(cache.flash_size, "4MB");
 }
 
-/// Regression test: `build_link_args` always emits `-Wl,-Map=` next to
-/// `firmware.elf`. ESP32 was the only platform linker not emitting the
-/// map before #491 / #508; without it `fbuild bloat` cannot attribute
-/// symbols to their source archives.
+/// Routine builds skip `-Wl,-Map=` and `--cref` (saving ~23 MB of map
+/// formatting), while `bloat_analysis` or `emit_map` emits both next to
+/// `firmware.elf` for `fbuild bloat` / `fbuild symbols` (FastLED/fbuild#2725).
 #[test]
-fn test_esp32_link_command_emits_linker_map_next_to_elf() {
+fn test_esp32_link_command_emits_linker_map_only_when_requested() {
     let linker = test_linker("esp32c6");
-    let args = linker.build_link_args(
+    let routine = linker.build_link_args(
         &[],
         &[],
         Path::new("/build/firmware.elf"),
         &LinkExtraArgs::default(),
     );
     assert!(
-        args.iter().any(|a| a == "-Wl,-Map=/build/firmware.map"),
-        "expected -Wl,-Map=/build/firmware.map next to firmware.elf. Args: {:?}",
-        args,
+        !routine.iter().any(|a| a.starts_with("-Wl,-Map=")),
+        "routine build should omit -Wl,-Map=. Args: {:?}",
+        routine,
     );
-    // FastLED/fbuild#2657: `--cref` is what puts the Cross Reference Table in
-    // that map, and `referenced_by` is empty without it.
     assert!(
-        args.iter().any(|a| a == crate::linker::CREF_FLAG),
-        "expected {} so the map carries a Cross Reference Table. Args: {:?}",
+        !routine.iter().any(|a| a == crate::linker::CREF_FLAG),
+        "routine build should omit {}. Args: {:?}",
         crate::linker::CREF_FLAG,
-        args,
+        routine,
     );
+
+    let bloat_args = linker.build_link_args(
+        &[],
+        &[],
+        Path::new("/build/firmware.elf"),
+        &LinkExtraArgs {
+            bloat_analysis: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        bloat_args
+            .iter()
+            .any(|a| a == "-Wl,-Map=/build/firmware.map"),
+        "expected -Wl,-Map=/build/firmware.map when bloat_analysis=true. Args: {:?}",
+        bloat_args,
+    );
+    assert!(
+        bloat_args.iter().any(|a| a == crate::linker::CREF_FLAG),
+        "expected {} when bloat_analysis=true. Args: {:?}",
+        crate::linker::CREF_FLAG,
+        bloat_args,
+    );
+
+    let map_args = linker.build_link_args(
+        &[],
+        &[],
+        Path::new("/build/firmware.elf"),
+        &LinkExtraArgs {
+            emit_map: true,
+            ..Default::default()
+        },
+    );
+    assert!(map_args.iter().any(|a| a == "-Wl,-Map=/build/firmware.map"));
+    assert!(map_args.iter().any(|a| a == crate::linker::CREF_FLAG));
 }
 
 #[test]
@@ -215,7 +247,10 @@ fn legacy_xtensa_linker_omits_unsupported_memory_report() {
             &[],
             &[],
             Path::new("/build/firmware.elf"),
-            &LinkExtraArgs::default(),
+            &LinkExtraArgs {
+                emit_map: true,
+                ..Default::default()
+            },
         );
     assert!(!args.iter().any(|arg| arg == "-Wl,--print-memory-usage"));
     assert!(args.iter().any(|arg| arg == "-Wl,-Map=/build/firmware.map"));
@@ -889,5 +924,34 @@ fn deduplicates_repeated_libs_inside_start_group() {
     assert_eq!(
         group_libs,
         vec!["-lphy", "-lnet80211", "-lstdc++", "-lcustom"]
+    );
+}
+
+#[test]
+fn quick_profile_adds_no_relax_only_for_riscv() {
+    let mut c6_quick = test_linker("esp32c6");
+    c6_quick.profile = BuildProfile::Quick;
+    let c6_quick_args =
+        c6_quick.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+    assert!(
+        c6_quick_args.iter().any(|a| a == "-Wl,--no-relax"),
+        "RISC-V quick build should pass -Wl,--no-relax: {c6_quick_args:?}"
+    );
+
+    let c6_release = test_linker("esp32c6");
+    let c6_release_args =
+        c6_release.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+    assert!(
+        !c6_release_args.iter().any(|a| a == "-Wl,--no-relax"),
+        "RISC-V release build must not pass -Wl,--no-relax: {c6_release_args:?}"
+    );
+
+    let mut s3_quick = test_linker("esp32s3");
+    s3_quick.profile = BuildProfile::Quick;
+    let s3_quick_args =
+        s3_quick.link_command(&[], &[], Path::new("out"), &LinkExtraArgs::default());
+    assert!(
+        !s3_quick_args.iter().any(|a| a == "-Wl,--no-relax"),
+        "Xtensa quick build must not pass -Wl,--no-relax: {s3_quick_args:?}"
     );
 }

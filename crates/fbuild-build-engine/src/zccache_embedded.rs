@@ -337,6 +337,54 @@ fn erased_compile(
     Box::pin(service.compile(request))
 }
 
+/// Non-blocking probe for whether another process currently holds zccache's
+/// cache-root `.writer.lock` (FastLED/fbuild#2727, #2640).
+///
+/// Lets `fbuild-daemon` keep the synchronous `"compile_backend"` startup-gate
+/// phase during a genuine daemon handover while launching cold startups
+/// asynchronously in the background (< 0.2 s readiness).
+pub fn is_writer_lock_contended() -> bool {
+    let root = std::env::var_os("FBUILD_ZCCACHE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fbuild_paths::get_fbuild_root().join("zccache"));
+    is_writer_lock_contended_in(&root)
+}
+
+fn is_lock_file_contended(lock_path: &Path) -> bool {
+    if !lock_path.is_file() {
+        return false;
+    }
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    {
+        Ok(file) => file,
+        Err(err) => {
+            return matches!(
+                err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::PermissionDenied
+            ) || err.raw_os_error() == Some(32);
+        }
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+pub(crate) fn is_writer_lock_contended_in(root: &Path) -> bool {
+    if is_lock_file_contended(&root.join(".writer.lock")) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if is_lock_file_contended(&entry.path().join(".writer.lock")) {
+            return true;
+        }
+    }
+    false
+}
+
 impl FbuildZccacheService {
     /// Start the embedded service on the caller's tokio runtime.
     ///

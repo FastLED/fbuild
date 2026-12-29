@@ -648,14 +648,7 @@ pub async fn compile_source(
     );
     all_flags.extend(["-c".to_string(), source_arg, "-o".to_string(), output_arg]);
 
-    let global = crate::compile_backend::get_global().ok_or_else(|| {
-        fbuild_core::FbuildError::BuildFailed(
-            "compile_backend not installed — fbuild-daemon must call \
-             compile_backend::install_global at startup before any compile \
-             fires (FastLED/fbuild#800)"
-                .to_string(),
-        )
-    })?;
+    let global = crate::compile_backend::wait_global().await?;
     let svc = global.service();
     let cwd = compile_cwd
         .clone()

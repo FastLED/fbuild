@@ -273,7 +273,7 @@ fn copy_artifacts(
         }
         let dst = dst_dir.join(entry.file_name());
         if dst.exists() {
-            if !overwrite {
+            if !overwrite || is_identical_artifact(&src, &dst) {
                 outcome.stats.skipped += 1;
                 continue;
             }
@@ -288,6 +288,22 @@ fn copy_artifacts(
         outcome.stats.copied += 1;
     }
     Ok(outcome)
+}
+
+/// True when `src` and `dst` already hold identical artifact bytes. Lets
+/// `FrameworkCoreCache::store` skip rewriting all 168 files on warm 1-line
+/// sketch edits (FastLED/fbuild#2730).
+fn is_identical_artifact(src: &Path, dst: &Path) -> bool {
+    let (Ok(src_meta), Ok(dst_meta)) = (std::fs::metadata(src), std::fs::metadata(dst)) else {
+        return false;
+    };
+    if src_meta.len() != dst_meta.len() {
+        return false;
+    }
+    match (std::fs::read(src), std::fs::read(dst)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 #[derive(Default)]
@@ -920,5 +936,32 @@ mod tests {
         assert_eq!(copied.stats.copied, 2);
         assert_eq!(copied.deliveries.aliased(), 0);
         assert_eq!(copied.deliveries.copied, 2);
+    }
+
+    #[test]
+    fn store_skips_unchanged_artifacts_and_updates_modified_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let build = tmp.path().join("build");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("a.cpp.o"), b"obj-a").unwrap();
+        std::fs::write(build.join("a.cpp.d"), b"dep-a").unwrap();
+        std::fs::write(build.join("a.cpp.o.cmdhash"), b"hash-a").unwrap();
+
+        let first = copy_artifacts(&build, &cache, true, true, false).unwrap();
+        assert_eq!(first.stats.copied, 3);
+        assert_eq!(first.stats.skipped, 0);
+
+        // Second store with identical files must perform zero copies (FastLED/fbuild#2730).
+        let second = copy_artifacts(&build, &cache, true, true, false).unwrap();
+        assert_eq!(second.stats.copied, 0);
+        assert_eq!(second.stats.skipped, 3);
+
+        // Modifying one file must copy only that modified file.
+        std::fs::write(build.join("a.cpp.o"), b"obj-a-v2").unwrap();
+        let third = copy_artifacts(&build, &cache, true, true, false).unwrap();
+        assert_eq!(third.stats.copied, 1);
+        assert_eq!(third.stats.skipped, 2);
+        assert_eq!(std::fs::read(cache.join("a.cpp.o")).unwrap(), b"obj-a-v2");
     }
 }

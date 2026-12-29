@@ -368,29 +368,31 @@ async fn run_async(
         }
     });
 
-    // FastLED/fbuild#800 (Phase 4 stage 2 of #789): start the embedded
-    // zccache service inside this tokio runtime and install the global
-    // handle BEFORE any compile work begins. The wrapper-binary path is
-    // gone; failing to start here is a hard error — the daemon refuses
-    // to come up rather than silently degrading. A cache-root writer that is
-    // still releasing is waited out first (FastLED/fbuild#2640).
+    // FastLED/fbuild#2727: start zccache asynchronously in the background on
+    // clean cold starts so the daemon becomes HTTP-ready in < 0.2 s instead of
+    // blocking ~9 s deserializing `metadata.bin`. If another outgoing daemon
+    // still holds `.writer.lock` (FastLED/fbuild#2640 handover), keep the
+    // synchronous `"compile_backend"` startup-gate phase until handover finishes.
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     startup.set_phase("compile_backend");
-    let compile_backend =
-        match CompileBackend::start_with_writer_retry(WRITER_HANDOVER_BUDGET).await {
-            Ok(backend) => backend,
-            Err(err) => {
-                report_compile_backend_start_failure(&err).await;
-                std::process::exit(1);
-            }
-        };
-    fbuild_build::compile_backend::install_global(compile_backend.clone());
-
-    // The handle is held inside `install_global`'s `OnceLock` for the
-    // daemon's full lifetime — no need to duplicate it on the context.
-    drop(compile_backend);
+    if fbuild_build::zccache_embedded::is_writer_lock_contended() {
+        let compile_backend =
+            match CompileBackend::start_with_writer_retry(WRITER_HANDOVER_BUDGET).await {
+                Ok(backend) => backend,
+                Err(err) => {
+                    report_compile_backend_start_failure(&err).await;
+                    std::process::exit(1);
+                }
+            };
+        fbuild_build::compile_backend::install_global(compile_backend);
+    } else {
+        fbuild_build::compile_backend::start_global_background(
+            WRITER_HANDOVER_BUDGET,
+            Some(shutdown_tx.clone()),
+        );
+    }
 
     startup.set_phase("device_leases");
-    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let context =
         match device_leases::initialize_context(port, shutdown_tx, args.spawner_cwd, broadcast_hub)
             .await

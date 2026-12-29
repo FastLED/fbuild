@@ -14,12 +14,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use fbuild_core::path::NormalizedPath;
 use fbuild_library_select::cache::{CacheKeyInputs, FileKvStore, resolve_cached};
 use fbuild_library_select::{declared_dep_name, resolve as resolve_library_selection};
 use fbuild_packages::library::FrameworkLibrary;
+use sha2::{Digest, Sha256};
 use walkdir::{DirEntry, WalkDir};
 
 /// Resolve framework library source files needed by a project.
@@ -129,14 +130,286 @@ pub fn resolve_framework_library_selection_active_declared_with_extra(
     for project_path in project_search_paths(&roots)? {
         push_existing_unique(&mut search_paths, project_path);
     }
-    Ok(fbuild_library_select::resolve_with_stats_active_declared(
+    let cache_key = ldf_selection_cache_key(
+        &filtered,
+        &roots,
+        &seeds,
+        extra_source_files,
+        &search_paths,
+        defines,
+        declared,
+    );
+    let cache = LDF_SELECTION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            tracing::debug!(
+                libraries = hit.required_libraries.len(),
+                "LDF selection cache hit"
+            );
+            return Ok(hit.clone());
+        }
+    }
+    let selection = fbuild_library_select::resolve_with_stats_active_declared(
         &seeds,
         &search_paths,
         &filtered,
         defines,
         declared,
     )
-    .0)
+    .0;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, selection.clone());
+    }
+    Ok(selection)
+}
+
+static LDF_SELECTION_CACHE: OnceLock<Mutex<HashMap<String, fbuild_library_select::Selection>>> =
+    OnceLock::new();
+
+/// Fingerprint every input that can affect active LDF selection while ignoring
+/// non-preprocessor edits inside function bodies (`setup()`/`loop()`).
+/// Any change to `#include`, `#define`, `#if*`, `#undef`, defines, declared
+/// deps, include paths, or library layout invalidates immediately
+/// (FastLED/fbuild#2726).
+fn ldf_selection_cache_key(
+    libraries: &[FrameworkLibrary],
+    roots: &[PathBuf],
+    seeds: &[PathBuf],
+    extra_source_files: &[PathBuf],
+    search_paths: &[PathBuf],
+    defines: &HashMap<String, String>,
+    declared: &[String],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update([0]);
+
+    let mut lib_keys: Vec<_> = libraries
+        .iter()
+        .map(|l| {
+            let mut srcs: Vec<_> = l
+                .source_files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            srcs.sort();
+            let mut incs: Vec<_> = l
+                .include_dirs
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            incs.sort();
+            format!(
+                "{}|{}|{}|{}",
+                l.name,
+                l.dir.display(),
+                srcs.join(","),
+                incs.join(",")
+            )
+        })
+        .collect();
+    lib_keys.sort();
+    for k in lib_keys {
+        hasher.update(k.as_bytes());
+        hasher.update([0]);
+    }
+
+    let mut decl_sorted: Vec<&str> = declared.iter().map(String::as_str).collect();
+    decl_sorted.sort_unstable();
+    for d in decl_sorted {
+        hasher.update(d.as_bytes());
+        hasher.update([0]);
+    }
+
+    let mut def_sorted: Vec<(&str, &str)> = defines
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    def_sorted.sort_unstable();
+    for (k, v) in def_sorted {
+        hasher.update(k.as_bytes());
+        hasher.update(b"=");
+        hasher.update(v.as_bytes());
+        hasher.update([0]);
+    }
+
+    for sp in search_paths {
+        hasher.update(sp.to_string_lossy().as_bytes());
+        hasher.update([0]);
+    }
+
+    // Hash preprocessor directives of every project source/header under roots
+    // plus any seed files, so body-only edits hit the cache in < 1 ms.
+    let mut scan_files: Vec<PathBuf> = seeds.to_vec();
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|e| !should_skip_scan_dir(e))
+            .flatten()
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let p = entry.path();
+            if matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("h" | "hpp" | "hh" | "hxx" | "ino" | "pde" | "c" | "cc" | "cpp" | "cxx")
+            ) {
+                scan_files.push(p.to_path_buf());
+            }
+        }
+    }
+    let extra_set: HashSet<&Path> = extra_source_files.iter().map(PathBuf::as_path).collect();
+    scan_files.sort();
+    scan_files.dedup();
+    for file in scan_files {
+        hasher.update(file.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        if extra_set.contains(file.as_path()) {
+            // External lib sources don't change during sketch edits; stat them fast.
+            if let Ok(meta) = std::fs::metadata(&file) {
+                hasher.update(meta.len().to_le_bytes());
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        hasher.update(dur.as_nanos().to_le_bytes());
+                    }
+                }
+            }
+            hasher.update([0xff]);
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&file) {
+            hash_preprocessor_directives(&mut hasher, &bytes);
+        }
+        hasher.update([0xff]);
+    }
+
+    format!("{:x}", hasher.finalize())
+}
+
+/// Hash active preprocessor directives from raw C/C++ source bytes while
+/// tracking `/* ... */` block comments, `//` line comments, string/char
+/// literals, and `\` line continuations. Commented-out directives are excluded
+/// so toggling comments around `#include`/`#define` invalidates the cache key.
+fn hash_preprocessor_directives(hasher: &mut Sha256, bytes: &[u8]) {
+    let mut i = 0usize;
+    let mut in_block_comment = false;
+    let mut at_line_start = true;
+    let mut in_directive = false;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_block_comment {
+            if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if in_directive {
+                hasher.update([b]);
+            }
+            if b == b'\\' && i + 1 < bytes.len() {
+                if in_directive {
+                    hasher.update([bytes[i + 1]]);
+                }
+                i += 2;
+                continue;
+            }
+            if b == q || b == b'\n' {
+                quote = None;
+                if b == b'\n' {
+                    at_line_start = true;
+                    in_directive = false;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\\' {
+            let next = bytes.get(i + 1).copied();
+            if next == Some(b'\n') {
+                i += 2;
+                continue;
+            }
+            if next == Some(b'\r') && bytes.get(i + 2) == Some(&b'\n') {
+                i += 3;
+                continue;
+            }
+        }
+        if b == b'\n' {
+            if in_directive {
+                hasher.update(b"\n");
+            }
+            at_line_start = true;
+            in_directive = false;
+            i += 1;
+            continue;
+        }
+        if at_line_start {
+            if matches!(b, b' ' | b'\t' | b'\r') {
+                i += 1;
+                continue;
+            }
+            at_line_start = false;
+            if b == b'#' {
+                in_directive = true;
+                hasher.update(b"#");
+                i += 1;
+                continue;
+            }
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        }
+        if in_directive && b != b'\r' {
+            hasher.update([b]);
+        }
+        i += 1;
+    }
+    if in_directive {
+        hasher.update(b"\n");
+    }
+}
+
+fn should_skip_scan_dir(entry: &DirEntry) -> bool {
+    if !entry.file_type().is_dir() {
+        return false;
+    }
+    matches!(
+        entry.file_name().to_str(),
+        Some(
+            ".git"
+                | fbuild_paths::FBUILD_DIR_NAME
+                | ".pio"
+                | ".build"
+                | "build"
+                | "target"
+                | "node_modules"
+        )
+    )
 }
 
 /// Warn when a project sets `lib_ldf_mode`, which fbuild does not implement.
@@ -538,10 +811,98 @@ pub fn select_local_libraries(
     )
 }
 
+static LOCAL_LIB_SELECTION_CACHE: OnceLock<Mutex<HashMap<String, Vec<FrameworkLibrary>>>> =
+    OnceLock::new();
+
+fn local_lib_selection_cache_key(roots: &[PathBuf], declared: &[String]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update([0]);
+
+    let mut decl_sorted: Vec<&str> = declared.iter().map(String::as_str).collect();
+    decl_sorted.sort_unstable();
+    for d in decl_sorted {
+        hasher.update(d.as_bytes());
+        hasher.update([0]);
+    }
+
+    for root in roots {
+        hasher.update(root.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        if is_library_root(root) {
+            if root.is_dir() {
+                let mut lib_files = Vec::new();
+                for entry in WalkDir::new(root)
+                    .into_iter()
+                    .filter_entry(|e| !should_skip_scan_dir(e))
+                    .flatten()
+                {
+                    if entry.file_type().is_file() {
+                        lib_files.push(entry.path().to_path_buf());
+                    }
+                }
+                lib_files.sort();
+                for path in lib_files {
+                    hasher.update(path.to_string_lossy().as_bytes());
+                    hasher.update([0]);
+                    if let Ok(m) = std::fs::metadata(&path) {
+                        hasher.update(m.len().to_le_bytes());
+                        if let Ok(t) = m.modified() {
+                            if let Ok(dur) = t.duration_since(std::time::UNIX_EPOCH) {
+                                hasher.update(dur.as_nanos().to_le_bytes());
+                            }
+                        }
+                    }
+                    hasher.update([0]);
+                }
+            }
+            continue;
+        }
+        if !root.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|e| !should_skip_scan_dir(e))
+            .flatten()
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let p = entry.path();
+            if matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("h" | "hpp" | "hh" | "hxx" | "ino" | "pde" | "c" | "cc" | "cpp" | "cxx")
+            ) {
+                files.push(p.to_path_buf());
+            }
+        }
+        files.sort();
+        for file in files {
+            hasher.update(file.to_string_lossy().as_bytes());
+            hasher.update([0]);
+            if let Ok(bytes) = std::fs::read(&file) {
+                hash_preprocessor_directives(&mut hasher, &bytes);
+            }
+            hasher.update([0xff]);
+        }
+    }
+
+    format!("{:x}", hasher.finalize())
+}
+
 fn select_local_libraries_in(
     roots: &[PathBuf],
     declared: &[String],
 ) -> fbuild_core::Result<Vec<FrameworkLibrary>> {
+    let cache_key = local_lib_selection_cache_key(roots, declared);
+    let cache = LOCAL_LIB_SELECTION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            return Ok(hit.clone());
+        }
+    }
     let libraries: Vec<FrameworkLibrary> = roots
         .iter()
         .filter(|root| is_library_root(root))
@@ -563,7 +924,7 @@ fn select_local_libraries_in(
         &libraries,
         declared,
     );
-    Ok(libraries
+    let result: Vec<FrameworkLibrary> = libraries
         .into_iter()
         .filter(|library| {
             let used = selection.required_libraries.contains(&library.name);
@@ -575,7 +936,14 @@ fn select_local_libraries_in(
             }
             used
         })
-        .collect())
+        .collect();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, result.clone());
+    }
+    Ok(result)
 }
 
 /// Every library directory under a `lib/` root, described by what the build
@@ -932,5 +1300,61 @@ mod manifest_example_search_tests {
             search.contains(&code),
             "example dependency scan must see project library headers: {search:?}"
         );
+    }
+
+    #[test]
+    fn ldf_selection_cache_key_ignores_body_edits_and_invalidates_on_include_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let sketch = src.join("Blink.ino");
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\nvoid setup() {}\nvoid loop() { delay(10); }\n",
+        )
+        .unwrap();
+        let roots = vec![temp.path().to_path_buf(), src.clone()];
+        let seeds = vec![sketch.clone()];
+        let defines = std::collections::HashMap::new();
+
+        let key1 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+
+        // Editing function bodies only must keep the exact same LDF cache key.
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\nvoid setup() { Serial.begin(115200); }\nvoid loop() { delay(42); }\n",
+        )
+        .unwrap();
+        let key2 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_eq!(key1, key2);
+
+        // Adding a preprocessor directive must immediately invalidate the cache key.
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\n#include <WiFi.h>\nvoid setup() {}\nvoid loop() {}\n",
+        )
+        .unwrap();
+        let key3 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_ne!(key1, key3);
+
+        // Commenting out an #include inside a block comment must invalidate the cache key.
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\n/*\n#include <WiFi.h>\n*/\nvoid setup() {}\nvoid loop() {}\n",
+        )
+        .unwrap();
+        let key4 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_ne!(key3, key4);
+        assert_eq!(key1, key4);
+
+        // Multiline backslash-continued #define and non-UTF-8 comments must invalidate cleanly.
+        let mut raw =
+            b"#include <FastLED.h>\n#define FOO \\\n  1\n// caf\xe9\nvoid setup() {}\n".to_vec();
+        std::fs::write(&sketch, &raw).unwrap();
+        let key5 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        raw = b"#include <FastLED.h>\n#define FOO \\\n  2\n// caf\xe9\nvoid setup() {}\n".to_vec();
+        std::fs::write(&sketch, &raw).unwrap();
+        let key6 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_ne!(key5, key6);
     }
 }
