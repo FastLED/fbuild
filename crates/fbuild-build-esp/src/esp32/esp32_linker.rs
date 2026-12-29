@@ -585,12 +585,44 @@ impl Esp32Linker {
             link_args.push(archive.to_string_lossy().to_string());
         }
 
-        // SDK precompiled libraries (ordered flags from flags/ld_libs)
-        link_args.extend(self.sdk_lib_flags.clone());
-        if !self.sdk_lib_flags.iter().any(|flag| flag == "-lstdc++") {
-            link_args.extend(self.mcu_config.linker_libs.iter().cloned());
+        // SDK precompiled libraries (ordered flags from flags/ld_libs).
+        // Because everything here sits inside `--start-group ... --end-group`,
+        // GNU ld already rescans the whole group until symbols converge, so
+        // repeated joined `-l<name>` entries outside `--whole-archive` (the
+        // ESP-IDF SDK repeats its 100-lib list up to 6x) are redundant and
+        // only bloat the command line.
+        let mut seen_group_libs = std::collections::HashSet::new();
+        let mut in_whole_archive = false;
+        let mut push_group_lib = |flag: String| {
+            if flag.contains("--no-whole-archive") {
+                in_whole_archive = false;
+                link_args.push(flag);
+                return;
+            }
+            if flag.contains("--whole-archive") {
+                in_whole_archive = true;
+                link_args.push(flag);
+                return;
+            }
+            if !in_whole_archive && flag.starts_with("-l") && flag.len() > 2 {
+                if seen_group_libs.insert(flag.clone()) {
+                    link_args.push(flag);
+                }
+            } else {
+                link_args.push(flag);
+            }
+        };
+        for flag in &self.sdk_lib_flags {
+            push_group_lib(flag.clone());
         }
-        link_args.extend(extra.libs.iter().cloned());
+        if !self.sdk_lib_flags.iter().any(|flag| flag == "-lstdc++") {
+            for flag in &self.mcu_config.linker_libs {
+                push_group_lib(flag.clone());
+            }
+        }
+        for flag in &extra.libs {
+            push_group_lib(flag.clone());
+        }
 
         link_args.push("-Wl,--end-group".to_string());
 

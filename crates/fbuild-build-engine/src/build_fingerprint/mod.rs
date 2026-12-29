@@ -354,7 +354,7 @@ where
             });
         }
 
-        save_json(
+        save_json_compact(
             &watch_stamp_cache_path(watch),
             &PersistedWatchStampCache {
                 version: WATCH_STAMP_CACHE_VERSION,
@@ -382,6 +382,22 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| {
+        fbuild_core::FbuildError::BuildFailed(format!(
+            "failed to serialize {}: {}",
+            path.display(),
+            e
+        ))
+    })?;
+    write_if_changed(path, &bytes)
+}
+
+/// Serialize compact JSON (no indentation/newlines) for large internal caches
+/// such as `stamp_cache.json` where pretty-printing inflates file size ~2.5x.
+pub fn save_json_compact<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec(value).map_err(|e| {
         fbuild_core::FbuildError::BuildFailed(format!(
             "failed to serialize {}: {}",
             path.display(),

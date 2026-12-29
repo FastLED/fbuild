@@ -43,6 +43,8 @@ mod image;
 #[cfg(feature = "espflash-native")]
 mod native_fallback;
 mod native_usb;
+#[cfg(test)]
+mod otadata_tests;
 mod parse;
 mod qemu;
 mod region;
@@ -59,4 +61,8 @@ pub use qemu::{
     resolve_qemu_flash_size_bytes,
 };
 pub use region::RegionFlashResult;
-pub use verify::{FlashRegion, RegionVerifyResult, VerifyOutcome, parse_verify_regions};
+pub use verify::{
+    DEFAULT_OTADATA_OFFSET, FlashRegion, RegionVerifyResult, VerifyOutcome,
+    parse_otadata_offset_from_partitions, parse_verify_regions, parse_verify_regions_with_otadata,
+    resolve_boot_app0_region,
+};

@@ -48,14 +48,27 @@ pub const FAST_PATH_EXTENSIONS: &[&str] = &[
 
 /// Directories skipped during watch-set traversal.
 ///
-/// These are either generated (build, target, .pio, .fbuild) or
-/// developer-environment noise (.git, .venv, node_modules) that
-/// should not invalidate a warm build.
+/// These are either generated (.build, build, target, .pio, .fbuild) or
+/// developer-environment noise (.git, .venv, node_modules, agent/cache dirs)
+/// that should not invalidate a warm build or bloat the stamp cache.
 pub const FAST_PATH_EXCLUDES: &[&str] = &[
+    ".agents",
+    ".build",
     ".cache",
+    ".cached",
+    ".claude",
+    ".clud",
+    ".codex",
+    ".cursor",
+    ".eggs",
     fbuild_paths::FBUILD_DIR_NAME,
     ".git",
+    ".logs",
+    ".mypy_cache",
     ".pio",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
     ".venv",
     ".vscode",
     "__pycache__",
@@ -782,6 +795,46 @@ mod tests {
         assert!(
             hit.is_some(),
             "persisted contract should produce a fast-path hit"
+        );
+    }
+
+    #[test]
+    fn fast_path_excludes_dot_build_and_tool_caches() {
+        assert!(FAST_PATH_EXCLUDES.contains(&".build"));
+        assert!(FAST_PATH_EXCLUDES.contains(&".cached"));
+        assert!(FAST_PATH_EXCLUDES.contains(&".pytest_cache"));
+        assert!(FAST_PATH_EXCLUDES.contains(&".venv"));
+
+        let fx = Fixture::new();
+        let dot_build = fx.src_root.join("lib").join("FastLED").join(".build");
+        fs::create_dir_all(&dot_build).unwrap();
+        fs::write(dot_build.join("giant_artifact.cpp"), "// ignored").unwrap();
+
+        persist_fast_path_success(
+            &fx.contract,
+            &FastPathPersistInputs {
+                metadata_hash: "meta-dot-build",
+                size_info: None,
+                watch_set_cache: None,
+                compiler_cache: None,
+            },
+        );
+
+        // Mutating a file under `.build` must not invalidate the fast-path hash.
+        fs::write(dot_build.join("giant_artifact.cpp"), "// changed").unwrap();
+        let hit = fast_path_check(
+            &fx.contract,
+            &FastPathCheckInputs {
+                metadata_hash: "meta-dot-build",
+                extra_artifact_ok: None,
+                watch_set_cache: None,
+                compiler_cache: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            hit.is_some(),
+            "changes inside .build/ must be excluded from fast-path watch traversal"
         );
     }
 }

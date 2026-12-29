@@ -677,6 +677,32 @@ pub(super) async fn resolve_lib_deps(
     .await
 }
 
+/// Log the outcome of storing the framework core cache (one line per outcome,
+/// shared with the orchestrator body so it keeps a single phase step).
+pub(super) fn log_core_cache_store(
+    core_cache: &crate::framework_core_cache::FrameworkCoreCache,
+    outcome: &std::io::Result<crate::framework_core_cache::ArtifactCopyStats>,
+) {
+    match outcome {
+        Ok(stats) if stats.copied > 0 => tracing::info!(
+            "framework core cache store key={} copied={} to {}",
+            core_cache.key(),
+            stats.copied,
+            core_cache.path().display()
+        ),
+        Ok(_) => tracing::debug!(
+            "framework core cache store key={} had no new artifacts",
+            core_cache.key()
+        ),
+        Err(e) => tracing::warn!(
+            "framework core cache store failed key={} at {}: {}",
+            core_cache.key(),
+            core_cache.path().display(),
+            e
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

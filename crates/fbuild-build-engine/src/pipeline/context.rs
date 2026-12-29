@@ -110,6 +110,11 @@ impl BuildContext {
         params: &BuildParams,
         mut perf: Option<&mut crate::perf_log::PerfTimer>,
     ) -> Result<Self> {
+        // Drop any memoized symlink realpaths from earlier builds in a
+        // long-lived daemon before resolving include paths or fingerprints
+        // across all entrypoints (build, deploy, emulator).
+        fbuild_core::path::clear_canonicalize_memo();
+
         let project_dir = &params.project_dir;
         let env_name = &params.env_name;
         fbuild_paths::long_paths::validate_legacy_path(project_dir)?;

@@ -192,18 +192,22 @@ pub fn try_write_deployment_native(
 /// `FullFlash` and selective rewrites carry the region list.
 pub(super) fn outcome_for(selective: bool, regions: &[NativeWriteRegion]) -> DeployOutcome {
     if selective {
-        DeployOutcome::SelectiveFlash {
-            regions: regions.iter().map(|r| r.region).collect(),
+        let mut unique: Vec<FlashRegion> = Vec::with_capacity(regions.len());
+        for r in regions {
+            if !unique.contains(&r.region) {
+                unique.push(r.region);
+            }
         }
+        DeployOutcome::SelectiveFlash { regions: unique }
     } else {
         DeployOutcome::FullFlash
     }
 }
 
 /// Collect the full three-region write set (bootloader + partitions +
-/// firmware where present) from a firmware path. Mirrors
-/// [`super::verify::collect_standard_regions`] but returns
-/// [`NativeWriteRegion`].
+/// optional `boot_app0.bin` otadata reset + firmware where present) from a
+/// firmware path. Mirrors [`super::verify::collect_standard_regions`] but
+/// returns [`NativeWriteRegion`].
 pub fn collect_standard_write_regions(
     firmware_path: &Path,
     bootloader_offset: u32,
@@ -214,7 +218,7 @@ pub fn collect_standard_write_regions(
     let bootloader_path = build_dir.join("bootloader.bin");
     let partitions_path = build_dir.join("partitions.bin");
 
-    let mut out = Vec::with_capacity(3);
+    let mut out = Vec::with_capacity(4);
     if bootloader_path.exists() {
         out.push(NativeWriteRegion {
             region: FlashRegion::Bootloader,
@@ -227,6 +231,13 @@ pub fn collect_standard_write_regions(
             region: FlashRegion::Partitions,
             offset: partitions_offset,
             path: partitions_path,
+        });
+    }
+    if let Some((otadata_off, boot_app0_path)) = crate::esp32::resolve_boot_app0_region(build_dir) {
+        out.push(NativeWriteRegion {
+            region: FlashRegion::Firmware,
+            offset: otadata_off,
+            path: boot_app0_path.into_path_buf(),
         });
     }
     out.push(NativeWriteRegion {
@@ -254,8 +265,19 @@ pub fn collect_selected_write_regions(
         ));
     }
     let build_dir = firmware_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut out = Vec::with_capacity(requested.len());
+    let mut out = Vec::with_capacity(requested.len() + 1);
     for r in requested {
+        if *r == FlashRegion::Firmware {
+            if let Some((otadata_off, boot_app0_path)) =
+                crate::esp32::resolve_boot_app0_region(build_dir)
+            {
+                out.push(NativeWriteRegion {
+                    region: FlashRegion::Firmware,
+                    offset: otadata_off,
+                    path: boot_app0_path.into_path_buf(),
+                });
+            }
+        }
         let (path, offset) = match r {
             FlashRegion::Bootloader => (build_dir.join("bootloader.bin"), bootloader_offset),
             FlashRegion::Partitions => (build_dir.join("partitions.bin"), partitions_offset),

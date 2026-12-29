@@ -432,6 +432,19 @@ fn canonicalize_memo() -> &'static std::sync::RwLock<std::collections::HashMap<P
     MEMO.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
 }
 
+/// Clear the process-global [`canonicalize_lexical`] memo.
+///
+/// Long-lived daemon processes must drop memoized `realpath` resolutions at
+/// the start of each build so a re-pointed symlink (for example swapping a
+/// local `lib/FastLED` worktree symlink between builds) cannot silently feed
+/// stale `-I` paths into the compiler.
+pub fn clear_canonicalize_memo() {
+    canonicalize_memo()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 /// Canonicalize an existing path (stripping the Windows `\\?\` prefix),
 /// falling back to canonicalizing the parent + rejoining the file name when
 /// the full path does not yet exist. Returns `None` if neither resolves.
@@ -883,6 +896,32 @@ mod tests {
         assert_eq!(canonicalize_lexical(&dir), Some(resolved.clone()));
         // A second call is served from the memo rather than a fresh realpath.
         assert_eq!(canonicalize_lexical(&dir), Some(resolved));
+    }
+
+    #[test]
+    fn clear_canonicalize_memo_drops_stale_symlink_resolution() {
+        // Windows directory symlinks need a privilege this lane does not hold.
+        if !crate::platform::host::current().is_unix() {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target_a = tmp.path().join("target_a");
+        let target_b = tmp.path().join("target_b");
+        std::fs::create_dir_all(&target_a).unwrap();
+        std::fs::create_dir_all(&target_b).unwrap();
+        let link = tmp.path().join("lib");
+        crate::platform::fs::symlink_dir(&target_a, &link).unwrap();
+
+        let resolved_a = strip_unc_prefix(&target_a.canonicalize().unwrap());
+        let resolved_b = strip_unc_prefix(&target_b.canonicalize().unwrap());
+        assert_eq!(canonicalize_lexical(&link), Some(resolved_a));
+
+        // Re-point the symlink, then clear the memo (as fbuild-daemon does at build start).
+        std::fs::remove_file(&link).unwrap();
+        crate::platform::fs::symlink_dir(&target_b, &link).unwrap();
+        clear_canonicalize_memo();
+
+        assert_eq!(canonicalize_lexical(&link), Some(resolved_b));
     }
 
     #[test]
