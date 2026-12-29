@@ -898,16 +898,19 @@ mod tests {
         assert_eq!(canonicalize_lexical(&dir), Some(resolved));
     }
 
-    #[cfg(unix)]
     #[test]
     fn clear_canonicalize_memo_drops_stale_symlink_resolution() {
+        // Windows directory symlinks need a privilege this lane does not hold.
+        if !crate::platform::host::current().is_unix() {
+            return;
+        }
         let tmp = tempfile::TempDir::new().unwrap();
         let target_a = tmp.path().join("target_a");
         let target_b = tmp.path().join("target_b");
         std::fs::create_dir_all(&target_a).unwrap();
         std::fs::create_dir_all(&target_b).unwrap();
         let link = tmp.path().join("lib");
-        std::os::unix::fs::symlink(&target_a, &link).unwrap();
+        crate::platform::fs::symlink_dir(&target_a, &link).unwrap();
 
         let resolved_a = strip_unc_prefix(&target_a.canonicalize().unwrap());
         let resolved_b = strip_unc_prefix(&target_b.canonicalize().unwrap());
@@ -915,7 +918,7 @@ mod tests {
 
         // Re-point the symlink, then clear the memo (as fbuild-daemon does at build start).
         std::fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(&target_b, &link).unwrap();
+        crate::platform::fs::symlink_dir(&target_b, &link).unwrap();
         clear_canonicalize_memo();
 
         assert_eq!(canonicalize_lexical(&link), Some(resolved_b));

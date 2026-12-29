@@ -43,6 +43,8 @@ mod image;
 #[cfg(feature = "espflash-native")]
 mod native_fallback;
 mod native_usb;
+#[cfg(test)]
+mod otadata_tests;
 mod parse;
 mod qemu;
 mod region;

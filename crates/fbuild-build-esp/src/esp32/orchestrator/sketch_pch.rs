@@ -440,6 +440,20 @@ pub(super) async fn prepare_sketch_pch_overlay<S: AsRef<Path>>(
     overlay
 }
 
+/// Phase-marking wrapper around [`prepare_sketch_pch_overlay`] so the orchestrator
+/// body keeps one statement per perf phase.
+pub(super) async fn prepare_sketch_pch_overlay_phase<S: AsRef<Path>>(
+    perf: &mut crate::perf_log::PerfTimer,
+    compiler: &Esp32Compiler,
+    sketch_sources: &[S],
+    src_dir: &Path,
+    build_dir: &Path,
+    src_overlay: &LanguageExtraFlags,
+) -> LanguageExtraFlags {
+    let _g = perf.phase("sketch-pch");
+    prepare_sketch_pch_overlay(compiler, sketch_sources, src_dir, build_dir, src_overlay).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

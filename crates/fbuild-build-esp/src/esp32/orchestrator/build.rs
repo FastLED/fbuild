@@ -746,17 +746,15 @@ impl BuildOrchestrator for Esp32Orchestrator {
                 params.caller_path.as_deref(),
             ),
         };
-        let sketch_overlay = {
-            let _g = perf.phase("sketch-pch");
-            super::sketch_pch::prepare_sketch_pch_overlay(
-                &compiler,
-                &sources.sketch_sources,
-                &ctx.src_dir,
-                build_dir,
-                &src_overlay,
-            )
-            .await
-        };
+        let sketch_overlay = super::sketch_pch::prepare_sketch_pch_overlay_phase(
+            &mut perf,
+            &compiler,
+            &sources.sketch_sources,
+            &ctx.src_dir,
+            build_dir,
+            &src_overlay,
+        )
+        .await;
         // The pool future is ~40 KB under MSVC (clippy::large_futures), so it
         // lives on the heap; the host that sizes it that way is the Windows
         // ci-full lane, which builds with `-D warnings` (#2217).
@@ -787,24 +785,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(core_cache.store_summary(&outcome));
-            match &outcome {
-                Ok(stats) if stats.copied > 0 => tracing::info!(
-                    "framework core cache store key={} copied={} to {}",
-                    core_cache.key(),
-                    stats.copied,
-                    core_cache.path().display()
-                ),
-                Ok(_) => tracing::debug!(
-                    "framework core cache store key={} had no new artifacts",
-                    core_cache.key()
-                ),
-                Err(e) => tracing::warn!(
-                    "framework core cache store failed key={} at {}: {}",
-                    core_cache.key(),
-                    core_cache.path().display(),
-                    e
-                ),
-            }
+            super::helpers::log_core_cache_store(&core_cache, &outcome);
         }
 
         // Unwrap build log and flush collected warnings
