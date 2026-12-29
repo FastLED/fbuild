@@ -23,6 +23,7 @@ mod allocated;
 pub mod check;
 mod coverage;
 mod cref;
+pub mod evidence;
 pub mod graph;
 mod image_sections;
 mod lookup;
@@ -35,6 +36,7 @@ mod owner;
 pub mod references;
 pub mod rollup;
 mod totals;
+pub use evidence::{PassEvidence, ReferenceEvidence};
 pub use owner::{extract_owner_from_section, pool_name};
 pub use references::*;
 

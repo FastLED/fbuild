@@ -238,6 +238,10 @@ pub struct BackrefGraph {
     pub root_id: String,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+    /// The report's reference evidence, rendered as the graph label so a
+    /// `.dot` never shows an empty neighbourhood as a finding
+    /// (FastLED/fbuild#2675).
+    pub evidence: Option<String>,
 }
 
 /// Index over a symbol map for fast "what symbols live in this TU?"
@@ -379,11 +383,14 @@ impl BackrefGraph {
         root: &super::FineGrainedSymbol,
         config: &GraphConfig,
     ) -> Self {
-        if typed::available(map) {
+        let mut graph = if typed::available(map) {
             typed::build(index, root, config)
         } else {
             Self::build_untyped(map, index, root, config)
-        }
+        };
+        graph.evidence =
+            Some(super::evidence::ReferenceEvidence::measure_with_index(map, index).summary_line());
+        graph
     }
 
     /// Same as [`Self::build`] but reuses a pre-built index — useful when
@@ -419,6 +426,10 @@ impl BackrefGraph {
                     depth: 0,
                 }],
                 edges: Vec::new(),
+                evidence: Some(
+                    super::evidence::ReferenceEvidence::measure_with_index(map, index)
+                        .summary_line(),
+                ),
             };
         };
 
@@ -698,6 +709,7 @@ impl BackrefGraph {
             root_id,
             nodes,
             edges,
+            evidence: None,
         }
     }
 
@@ -706,6 +718,12 @@ impl BackrefGraph {
         let mut out = String::new();
         out.push_str("digraph backref {\n");
         out.push_str("  rankdir=LR;\n");
+        if let Some(evidence) = &self.evidence {
+            out.push_str(&format!(
+                "  label=\"{}\";\n  labelloc=\"t\";\n",
+                escape_dot_label(evidence)
+            ));
+        }
         out.push_str("  node [shape=box, style=\"filled,rounded\", fontname=\"Helvetica\"];\n");
         out.push_str("  edge [fontname=\"Helvetica\", fontsize=10];\n");
         for n in &self.nodes {

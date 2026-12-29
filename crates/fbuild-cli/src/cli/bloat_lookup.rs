@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use crate::output;
 use fbuild_build::symbol_analyzer::{AnalyzeConfig, analyze_elf, discover_elf_in_project};
 use fbuild_core::symbol_analysis::{
-    FineGrainedSymbol, ReferenceKind, SymbolIdentity, SymbolQuery, TuIndex, graph::node_id,
+    FineGrainedSymbol, ReferenceEvidence, ReferenceKind, SymbolIdentity, SymbolQuery, TuIndex,
+    graph::node_id,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -98,7 +99,8 @@ pub async fn run_bloat_lookup(
             } else {
                 // format_symbol_block already terminates lines with '\n'; strip
                 // the trailing newline so result()'s newline doesn't double up.
-                output::result(format_symbol_block(&row).trim_end_matches('\n'));
+                let evidence = ReferenceEvidence::measure_with_index(&report, &index);
+                output::result(format_symbol_block(&row, &evidence).trim_end_matches('\n'));
             }
             Ok(())
         }
@@ -256,8 +258,10 @@ fn neighbors<'a>(
     rows
 }
 
-/// Render the same direct neighbors as JSON, followed by TU-level referencers.
-fn format_symbol_block(row: &LookupRow<'_>) -> String {
+/// Render the same direct neighbors as JSON, followed by TU-level referencers,
+/// and close with the report's reference evidence: an empty list must not read
+/// as a finding (FastLED/fbuild#2675).
+fn format_symbol_block(row: &LookupRow<'_>, evidence: &ReferenceEvidence) -> String {
     let sym = row.symbol;
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -333,6 +337,19 @@ fn format_symbol_block(row: &LookupRow<'_>) -> String {
             );
         }
     }
+
+    if row.callers.is_empty() && row.callees.is_empty() && row.data_references.is_empty() {
+        let _ = writeln!(
+            out,
+            "  No direct reference edges resolved for this symbol: that is missing \
+             evidence, not proof that nothing calls it."
+        );
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "  Reference evidence: {}", evidence.summary_line());
+    for pass in &evidence.passes {
+        let _ = writeln!(out, "    {}: {}", pass.name, pass.describe());
+    }
     out
 }
 
@@ -367,7 +384,9 @@ mod tests {
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["callees"][0]["source"], "external");
         assert!(json["callees"][0]["size"].is_null());
-        assert!(format_symbol_block(&row).contains("? B  rom@0x200"));
+        assert!(
+            format_symbol_block(&row, &ReferenceEvidence::measure(&map)).contains("? B  rom@0x200")
+        );
     }
 
     #[test]
@@ -462,7 +481,7 @@ mod tests {
         assert_eq!(row.callees[0].demangled, "helper");
         assert_eq!(row.data_references.len(), 1);
         assert_eq!(row.data_references[0].demangled, "leds");
-        let text = format_symbol_block(&row);
+        let text = format_symbol_block(&row, &ReferenceEvidence::measure(&map));
         assert!(text.contains("Calls (per-symbol, 1 direct):"), "{text}");
         assert!(
             text.contains("Data references (per-symbol, 1 direct):"),
@@ -525,9 +544,36 @@ mod tests {
         );
         assert_eq!(json["node_id"], graph.root_id);
         assert_eq!(json["callees"][0]["node_id"], "sym__68656c706572__400__nm");
-        let text = format_symbol_block(&row);
+        let text = format_symbol_block(&row, &ReferenceEvidence::measure(&map));
         assert!(text.contains("helper@0x400"));
         assert!(text.contains("helper@0x500"));
         assert!(!text.contains("helper@0x300"));
+    }
+
+    /// An empty neighbourhood must say it is missing evidence, and every block
+    /// carries the report's own coverage numbers (FastLED/fbuild#2675).
+    #[test]
+    fn lookup_block_names_the_missing_evidence() {
+        let map = build_fine_grained_map(
+            "test.elf".into(),
+            None,
+            vec![
+                (256, 4, 'T', "lonely".into()),
+                (512, 8, 'B', "other".into()),
+            ],
+            vec!["lonely".into(), "other".into()],
+            vec![],
+        );
+        let index = TuIndex::build(&map);
+        let row = LookupRow::new(&map.symbols[0], &index);
+        let evidence = ReferenceEvidence::measure_with_index(&map, &index);
+        let text = format_symbol_block(&row, &evidence);
+        assert!(
+            text.contains("No direct reference edges resolved for this symbol"),
+            "{text}"
+        );
+        assert!(text.contains("  Reference evidence:"), "{text}");
+        assert!(text.contains("0/3 reference passes analyzed"), "{text}");
+        assert!(text.contains("disassembly: unavailable"), "{text}");
     }
 }

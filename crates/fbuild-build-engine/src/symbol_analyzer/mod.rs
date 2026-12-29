@@ -46,6 +46,9 @@ mod alias_tests;
 #[cfg(test)]
 mod reference_analysis_tests;
 
+#[cfg(test)]
+mod evidence_tests;
+
 // Re-export the markdown-side public surface so existing call sites
 // (`fbuild_build::symbol_analyzer::format_markdown_report`, etc.)
 // keep resolving unchanged after the split.
@@ -561,6 +564,9 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     lines.extend(map.lto_note());
     lines.push(String::new());
     lines.extend(section_table(map));
+    lines.push(String::new());
+    // An empty caller list must not read as dead code (FastLED/fbuild#2675).
+    lines.extend(fbuild_core::symbol_analysis::ReferenceEvidence::measure(map).text());
     lines.push(String::new());
 
     fn emit_region_block(

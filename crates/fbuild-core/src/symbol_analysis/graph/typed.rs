@@ -239,6 +239,7 @@ pub(super) fn build(
             root_id: id.clone(),
             nodes: vec![root_node],
             edges: vec![],
+            evidence: None,
         },
         nodes: BTreeSet::from([id]),
         expanded: BTreeSet::new(),
