@@ -1030,6 +1030,20 @@ pub async fn deploy(
                     no_probe_rs,
                     deploy_caller_path.clone(),
                 ),
+                fbuild_core::Platform::NordicNrf52 => {
+                    let board_config = fbuild_config::BoardConfig::from_board_id_or_default(
+                        &board_id,
+                        "xiaoblesense_adafruit",
+                        &deploy_board_overrides,
+                        Some(deploy_project.as_path()),
+                    );
+                    fbuild_deploy::size_check::preflight_artifact_for_board(
+                        &deploy_fw,
+                        &board_config,
+                        skip_flash_size_preflight,
+                    )?;
+                    Box::new(fbuild_deploy::nrf52::Nrf52Deployer::default())
+                }
                 fbuild_core::Platform::Ch32v => match req.protocol.as_deref() {
                     Some("isp") => {
                         let mcu = board.as_ref().map(|b| b.mcu.as_str()).unwrap_or_default();

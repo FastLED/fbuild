@@ -6,7 +6,8 @@
       "ldscript": "nrf52840_s140_v7.ld"
     },
     "extra_flags": "-DARDUINO_Seeed_XIAO_nRF52840_Sense -DNRF52840_XXAA",
-    "framework_package": "framework-arduinoadafruitnrf52-seeed"
+    "framework_package": "framework-arduinoadafruitnrf52-seeed",
+    "usb_product": "Seeed XIAO nRF52840 Sense"
   },
   "connectivity": [
     "bluetooth"
