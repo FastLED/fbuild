@@ -112,17 +112,22 @@ async fn empty_core_leg_does_not_inherit_the_sketch_time() {
 
     let (core, sketch) = compile_core_and_sketch(
         &compiler,
+        &compiler,
         &mut perf,
         &gate,
         CompileTarget {
             sources: &core_sources,
             build_dir: &root.join("core"),
             overlay: &overlay,
+            pch_ino_cpp: None,
+            pch_overlay: None,
         },
         CompileTarget {
             sources: &sketch_sources,
             build_dir: &root.join("sketch"),
             overlay: &overlay,
+            pch_ino_cpp: None,
+            pch_overlay: None,
         },
         &build_log,
     )
@@ -185,17 +190,22 @@ async fn core_leg_is_recorded_independently_of_the_sketch() {
 
     let (core, sketch) = compile_core_and_sketch(
         &compiler,
+        &compiler,
         &mut perf,
         &gate,
         CompileTarget {
             sources: &core_sources,
             build_dir: &root.join("core"),
             overlay: &overlay,
+            pch_ino_cpp: None,
+            pch_overlay: None,
         },
         CompileTarget {
             sources: &sketch_sources,
             build_dir: &root.join("sketch"),
             overlay: &overlay,
+            pch_ino_cpp: None,
+            pch_overlay: None,
         },
         &build_log,
     )

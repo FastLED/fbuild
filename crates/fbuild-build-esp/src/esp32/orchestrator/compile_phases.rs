@@ -32,6 +32,10 @@ pub(super) struct CompileTarget<'a, S: AsRef<Path>> {
     pub build_dir: &'a Path,
     /// Per-language extra flags for this source set.
     pub overlay: &'a LanguageExtraFlags,
+    /// Optional single `.ino.cpp` path that receives `pch_overlay` while any
+    /// sibling `.cpp`/`.c` files compile with `overlay` (FastLED/fbuild#2738).
+    pub pch_ino_cpp: Option<&'a Path>,
+    pub pch_overlay: Option<&'a LanguageExtraFlags>,
 }
 
 /// Compile the framework core sources and the sketch sources concurrently,
@@ -52,7 +56,8 @@ pub(super) struct CompileTarget<'a, S: AsRef<Path>> {
 /// item 2 recorded: with a fully hydrated core cache it compiles nothing and
 /// still reports the sketch's compile time.
 pub(super) async fn compile_core_and_sketch<S, T>(
-    compiler: &(dyn Compiler + Send + Sync),
+    core_compiler: &(dyn Compiler + Send + Sync),
+    sketch_compiler: &(dyn Compiler + Send + Sync),
     perf: &mut PerfTimer,
     gate: &Arc<Semaphore>,
     core: CompileTarget<'_, S>,
@@ -74,16 +79,66 @@ where
             .iter()
             .map(|s| s.as_ref().to_path_buf())
             .collect();
-        let result = compile_sources_parallel_shared(
-            compiler,
-            &paths,
-            sketch.build_dir,
-            sketch.overlay,
-            gate,
-            Some(build_log),
-            None,
-        )
-        .await;
+        let result = match (sketch.pch_ino_cpp, sketch.pch_overlay) {
+            (Some(ino_cpp), Some(pch_overlay)) if paths.len() > 1 => {
+                let norm_ino = fbuild_core::path::NormalizedPath::new(ino_cpp);
+                let (ino_paths, other_paths): (Vec<_>, Vec<_>) = paths
+                    .into_iter()
+                    .partition(|p| fbuild_core::path::NormalizedPath::new(p) == norm_ino);
+                let (r_ino, r_other) = tokio::join!(
+                    compile_sources_parallel_shared(
+                        sketch_compiler,
+                        &ino_paths,
+                        sketch.build_dir,
+                        pch_overlay,
+                        gate,
+                        Some(build_log),
+                        None,
+                    ),
+                    compile_sources_parallel_shared(
+                        sketch_compiler,
+                        &other_paths,
+                        sketch.build_dir,
+                        sketch.overlay,
+                        gate,
+                        Some(build_log),
+                        None,
+                    )
+                );
+                match (r_ino, r_other) {
+                    (Ok(mut a), Ok(b)) => {
+                        a.objects.extend(b.objects);
+                        a.warnings.extend(b.warnings);
+                        Ok(a)
+                    }
+                    (Err(e), _) | (_, Err(e)) => Err(e),
+                }
+            }
+            (Some(_), Some(pch_overlay)) => {
+                compile_sources_parallel_shared(
+                    sketch_compiler,
+                    &paths,
+                    sketch.build_dir,
+                    pch_overlay,
+                    gate,
+                    Some(build_log),
+                    None,
+                )
+                .await
+            }
+            _ => {
+                compile_sources_parallel_shared(
+                    sketch_compiler,
+                    &paths,
+                    sketch.build_dir,
+                    sketch.overlay,
+                    gate,
+                    Some(build_log),
+                    None,
+                )
+                .await
+            }
+        };
         (result, sketch_started.elapsed())
     };
     let core_fut = async {
@@ -93,7 +148,7 @@ where
             .map(|s| s.as_ref().to_path_buf())
             .collect();
         let compiled = compile_sources_parallel_shared(
-            compiler,
+            core_compiler,
             &paths,
             core.build_dir,
             core.overlay,

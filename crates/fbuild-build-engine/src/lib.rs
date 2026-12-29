@@ -45,6 +45,7 @@ mod link_digest;
 mod link_output_cache;
 mod link_overflow;
 pub mod linker;
+pub mod macro_scope;
 pub mod mcu_config;
 pub mod package_override;
 pub mod parallel;
@@ -140,6 +141,30 @@ pub fn warn_debug_build_flags(user_build_flags: &[String]) {
          or replace it with '-g0' in build_flags to disable debug info for all files.",
         flag_str,
         flag_str,
+    );
+}
+
+/// Log an actionable hint when `build_flags` carries project-private `-D`
+/// macros that are not referenced by the framework core or bundled libraries
+/// (FastLED/fbuild#2734).
+pub fn log_scoped_private_build_flags(stripped_macros: &[String]) {
+    if stripped_macros.is_empty() {
+        return;
+    }
+    let sample = if stripped_macros.len() <= 5 {
+        stripped_macros.join(", ")
+    } else {
+        format!(
+            "{}, ... (+{} more)",
+            stripped_macros[..5].join(", "),
+            stripped_macros.len() - 5
+        )
+    };
+    tracing::info!(
+        "scoped {} sketch-only macro(s) out of framework core cache ({}); \
+         tip: put sketch-only defines in `build_src_flags` in platformio.ini",
+        stripped_macros.len(),
+        sample
     );
 }
 

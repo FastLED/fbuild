@@ -9,7 +9,6 @@ use fbuild_build_engine::framework_libs::resolve_framework_library_selection_act
 use fbuild_core::{Platform, Result};
 use fbuild_packages::Framework;
 
-use super::super::esp32_compiler::Esp32Compiler;
 use super::super::esp32_linker::Esp32Linker;
 use super::super::espidf_delegate::{self, EspBuildSystem};
 use super::super::fixups;
@@ -282,10 +281,13 @@ impl BuildOrchestrator for Esp32Orchestrator {
 
         let builtin_libs_dir = framework.get_libraries_dir();
 
-        include_dirs.push(ctx.src_dir.clone());
-        crate::pipeline::discover_project_includes(&params.project_dir, &mut include_dirs)?;
+        let base_sdk_includes = include_dirs.clone();
+        let mut project_includes = vec![ctx.src_dir.clone()];
+        crate::pipeline::discover_project_includes(&params.project_dir, &mut project_includes)?;
+        include_dirs.extend(project_includes.iter().cloned());
         // Toolchain sysroot includes (xtensa headers, etc.)
-        include_dirs.extend(toolchain.get_include_dirs());
+        let toolchain_includes = toolchain.get_include_dirs();
+        include_dirs.extend(toolchain_includes.iter().cloned());
 
         let sdk_ld_flags = fixups::effective_sdk_ld_flags(
             framework.get_sdk_ld_flags(&sdk_variant),
@@ -375,6 +377,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
         );
         let external_compile_includes =
             compile_include_dirs(sdk_farm.as_ref(), &external_base_includes);
+        let mut extra_macro_include_dirs = project_includes.clone();
         let mut external_library_sources = Vec::new();
         let mut lib_deps_plan = None;
 
@@ -405,6 +408,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
             external_library_sources = resolved.source_files;
             let mut lib_include_dirs = resolved.include_dirs;
             lib_include_dirs.sort();
+            extra_macro_include_dirs.extend(lib_include_dirs.iter().cloned());
             include_dirs.extend(lib_include_dirs);
             tracing::info!(
                 "libraries: {} planned archives, {} include dirs",
@@ -491,19 +495,33 @@ impl BuildOrchestrator for Esp32Orchestrator {
             .entry("ARDUINO_VARIANT".to_string())
             .or_insert_with(|| format!("\\\"{}\\\"", ctx.board.variant));
 
-        let compiler = Esp32Compiler::with_temp_dir(
-            toolchain.get_gcc_path(),
-            toolchain.get_gxx_path(),
-            mcu_config.clone(),
+        let (core_compile_includes_norm, core_user_overlay) =
+            super::include_scope::prepare_core_scope(
+                &base_sdk_includes,
+                &toolchain_includes,
+                &project_includes,
+                sdk_farm.as_ref(),
+                &core_dir,
+                &variant_dir,
+                &user_overlay,
+            );
+        let core_compile_includes: Vec<std::path::PathBuf> = core_compile_includes_norm
+            .into_iter()
+            .map(fbuild_core::path::NormalizedPath::into_path_buf)
+            .collect();
+        let (core_compiler, compiler) = super::include_scope::build_esp32_compiler_pair(
+            &toolchain,
+            &mcu_config,
             &ctx.board.f_cpu,
             defines,
-            compile_includes.clone(),
+            &core_compile_includes,
+            &compile_includes,
             params.profile,
             params.verbose,
-            build_dir.join("tmp"),
-        )
-        .with_build_unflags(ctx.build_unflags.clone())
-        .with_eh_frame_policy(eh_frame_policy);
+            build_dir,
+            &ctx.build_unflags,
+            eh_frame_policy,
+        );
         let jobs = crate::parallel::effective_jobs(params.jobs);
         tracing::info!("parallel compilation: {} jobs", jobs);
 
@@ -599,10 +617,12 @@ impl BuildOrchestrator for Esp32Orchestrator {
             &ctx.board,
             &ctx.build_unflags,
             eh_frame_policy,
-            &compile_includes,
+            &core_compile_includes,
+            &project_includes,
             &user_overlay,
             build_dir,
             compiler_cache.as_deref(),
+            &framework_libraries,
             &selected_framework_libraries,
             &already_compiled,
             &mut ctx.build_log,
@@ -613,73 +633,30 @@ impl BuildOrchestrator for Esp32Orchestrator {
         // `--clean` resets only the project build directory. Framework core
         // objects are content-addressed global artifacts, so hydrate them even
         // for a clean build; `--clean-all` is the explicit cache eviction path.
-        crate::compiler::require_compiler_versions(&compiler).await?;
+        crate::compiler::require_compiler_versions(&core_compiler).await?;
         let core_cache = crate::framework_core_cache::FrameworkCoreCache::new(
             &params.project_dir,
             "esp32",
             &params.env_name,
             params.profile,
-            &compiler,
+            &core_compiler,
             &all_core_sources,
-            &user_overlay,
+            &core_user_overlay,
         );
-        if params.clean_all {
-            let _g = perf.phase("core-cache-remove");
-            match core_cache.remove() {
-                Ok(()) => tracing::info!(
-                    "removed framework core cache {}",
-                    core_cache.path().display()
-                ),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => tracing::warn!(
-                    "failed to remove framework core cache {}: {error}",
-                    core_cache.path().display()
-                ),
-            }
-        }
+        super::helpers::remove_core_cache_if_clean_all(params.clean_all, &mut perf, &core_cache);
         if params.clean_only {
-            if params.build_dir.exists() {
-                std::fs::remove_dir_all(&params.build_dir)?;
-            }
-            return Ok(BuildResult {
-                success: true,
-                firmware_path: None,
-                elf_path: None,
-                size_info: None,
-                symbol_map: None,
-                build_time_secs: start.elapsed().as_secs_f64(),
-                message: format!(
-                    "cleaned {} ({})",
-                    params.env_name,
-                    params.profile.as_dir_name()
-                ),
-                compile_database_path: None,
-                build_log: ctx.build_log,
-            });
+            return super::helpers::finish_clean_only(params, start, ctx.build_log);
         }
         let build_log_mutex = std::sync::Mutex::new(ctx.build_log);
-        {
-            let _g = perf.phase("core-cache-hydrate");
-            let outcome =
-                core_cache.hydrate(core_build_dir, &compiler, &all_core_sources, &user_overlay);
-            let mut log = build_log_mutex.lock().unwrap_or_else(|e| e.into_inner());
-            log.push(core_cache.hydrate_summary(&outcome));
-            match &outcome {
-                Ok(stats) if stats.copied > 0 || stats.skipped > 0 => tracing::info!(
-                    "framework core cache hydrate key={} copied={} skipped={} from {}",
-                    core_cache.key(),
-                    stats.copied,
-                    stats.skipped,
-                    core_cache.path().display()
-                ),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    "framework core cache hydrate failed key={} at {}: {e}",
-                    core_cache.key(),
-                    core_cache.path().display()
-                ),
-            }
-        }
+        super::helpers::hydrate_core_cache(
+            &mut perf,
+            &core_cache,
+            core_build_dir,
+            &core_compiler,
+            &all_core_sources,
+            &core_user_overlay,
+            &build_log_mutex,
+        );
         // #1882 / #2196 cell 3: ask the exact-fingerprint ladder for this build's
         // compiled core objects before the core is compiled (opt-in; a failure
         // is one log line, never a build error).
@@ -687,7 +664,7 @@ impl BuildOrchestrator for Esp32Orchestrator {
             params,
             &ctx.board,
             &framework,
-            &compiler,
+            &core_compiler,
             &toolchain_info,
             all_core_sources
                 .iter()
@@ -702,6 +679,14 @@ impl BuildOrchestrator for Esp32Orchestrator {
             &ctx.src_dir,
             &declared_lib_deps,
         )?;
+        let header_macro_roots = super::include_scope::collect_header_macro_roots(
+            &core_dir,
+            &builtin_libs_dir,
+            &variant_dir,
+            &local_libraries,
+            &extra_macro_include_dirs,
+            &ctx.src_dir,
+        );
         let library_jobs = super::job_pool::LibraryJobs {
             lib_deps: async {
                 match lib_deps_plan {
@@ -726,10 +711,15 @@ impl BuildOrchestrator for Esp32Orchestrator {
             ),
             local_libs: compile_local_libraries(
                 &local_libraries,
+                &params.project_dir,
+                &ctx.src_dir,
                 build_dir,
                 &compiler,
                 &toolchain,
-                &compile_includes,
+                &core_compile_includes,
+                &framework_libraries,
+                &extra_macro_include_dirs,
+                &header_macro_roots,
                 &src_overlay,
                 &gate,
                 params.verbose,
@@ -747,13 +737,15 @@ impl BuildOrchestrator for Esp32Orchestrator {
                 params.caller_path.as_deref(),
             ),
         };
-        let sketch_overlay = super::sketch_pch::prepare_sketch_pch_overlay_phase(
+        let sketch_pch = super::sketch_pch::prepare_sketch_pch_overlay_phase(
             &mut perf,
             &compiler,
+            &params.project_dir,
             &sources.sketch_sources,
             &ctx.src_dir,
             build_dir,
             &src_overlay,
+            &header_macro_roots,
         )
         .await;
         // The pool future is ~40 KB under MSVC (clippy::large_futures), so it
@@ -762,16 +754,21 @@ impl BuildOrchestrator for Esp32Orchestrator {
         let pool = Box::pin(super::job_pool::run(
             &mut perf,
             &gate,
+            &core_compiler,
             &compiler,
             super::compile_phases::CompileTarget {
                 sources: &all_core_sources,
                 build_dir: core_build_dir,
-                overlay: &user_overlay,
+                overlay: &core_user_overlay,
+                pch_ino_cpp: None,
+                pch_overlay: None,
             },
             super::compile_phases::CompileTarget {
                 sources: &sources.sketch_sources,
                 build_dir: src_build_dir,
-                overlay: &sketch_overlay,
+                overlay: &src_overlay,
+                pch_ino_cpp: sketch_pch.ino_cpp.as_deref(),
+                pch_overlay: Some(&sketch_pch.pch_overlay),
             },
             &build_log_mutex,
             &fw_libs,
@@ -852,8 +849,8 @@ impl BuildOrchestrator for Esp32Orchestrator {
             let archiver = super::library_flags::core_archiver(
                 &ar_path,
                 &gcc_ar_path,
-                &compiler,
-                &user_overlay,
+                &core_compiler,
+                &core_user_overlay,
                 &ctx.build_unflags,
             );
             crate::linker::LinkerBase::archive_if_stale(

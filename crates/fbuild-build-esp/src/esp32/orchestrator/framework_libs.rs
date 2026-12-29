@@ -64,6 +64,7 @@ enum FwLibEntry {
         name: String,
         index: usize,
         sources: Vec<PathBuf>,
+        include_dirs: Vec<PathBuf>,
         marker: PathBuf,
         archive: bool,
     },
@@ -98,10 +99,12 @@ pub(super) fn prepare_framework_libs(
     board: &fbuild_config::BoardConfig,
     build_unflags: &[String],
     eh_frame_policy: crate::eh_frame_policy::EhFramePolicy,
-    include_dirs: &[PathBuf],
+    core_compile_includes: &[PathBuf],
+    project_includes: &[PathBuf],
     user_overlay: &LanguageExtraFlags,
     build_dir: &Path,
     compiler_cache: Option<&Path>,
+    all_framework_libraries: &[fbuild_packages::library::FrameworkLibrary],
     selected_libraries: &[fbuild_packages::library::FrameworkLibrary],
     already_compiled: &HashSet<String>,
     build_log: &mut fbuild_core::BuildLog,
@@ -121,13 +124,33 @@ pub(super) fn prepare_framework_libs(
 
     // Compile framework libs workspace-relative so their zccache keys are
     // stable across project directories and hit the warm cache instead of
-    // recompiling ~150s on every fresh project (FastLED/fbuild#952). The
-    // object dir lives under `<project>/.fbuild/...`, so this resolves to
-    // the project workspace root (canonicalized).
+    // recompiling ~150s on every fresh project (FastLED/fbuild#952).
     let fw_compile_cwd =
         fbuild_core::path::compile_cwd_from_output(&fw_libs_build_dir.join("obj").join("_probe.o"));
 
-    // Get compiler flags for framework library compilation
+    // FastLED/fbuild#2734, #2735: decouple framework-lib flags & includes from
+    // sketch-only macros and unrelated lib_deps/project headers.
+    let core_dir = framework.get_core_dir(&board.core);
+    let variant_dir = framework.get_variant_dir(&board.variant);
+    let mut filter_roots: Vec<&Path> = vec![builtin_libs_dir.as_path(), core_dir.as_path()];
+    if variant_dir.is_dir() {
+        filter_roots.push(variant_dir.as_path());
+    }
+    let (fw_user_overlay, _) =
+        crate::macro_scope::filter_overlay_for_roots(user_overlay, &filter_roots);
+
+    let mut fw_base_includes = core_compile_includes.to_vec();
+    for shadow in super::include_scope::project_shadowing_include_dirs(
+        project_includes,
+        &[builtin_libs_dir.as_path()],
+        core_compile_includes,
+    ) {
+        let p = shadow.into_path_buf();
+        if !fw_base_includes.contains(&p) {
+            fw_base_includes.push(p);
+        }
+    }
+
     let mut fw_defines = board.get_defines();
     fw_defines.extend(mcu_config.defines_map());
 
@@ -137,7 +160,7 @@ pub(super) fn prepare_framework_libs(
         mcu_config.clone(),
         &board.f_cpu,
         fw_defines,
-        include_dirs.to_vec(),
+        fw_base_includes.clone(),
         params.profile,
         params.verbose,
         build_dir.join("tmp"),
@@ -145,13 +168,19 @@ pub(super) fn prepare_framework_libs(
     .with_build_unflags(build_unflags.to_vec())
     .with_eh_frame_policy(eh_frame_policy);
     let (fw_c_flags, fw_cpp_flags) =
-        super::library_flags::library_compile_flags(&fw_compiler, user_overlay, build_unflags);
-    let fw_signature = framework_signature(include_dirs, &fw_c_flags, &fw_cpp_flags);
-    let cache = FrameworkLibraryCache::new(
+        super::library_flags::library_compile_flags(&fw_compiler, &fw_user_overlay, build_unflags);
+    let fw_signature = framework_signature(&fw_base_includes, &fw_c_flags, &fw_cpp_flags);
+    let mut extra_header_roots: Vec<&Path> = vec![core_dir.as_path()];
+    if variant_dir.is_dir() {
+        extra_header_roots.push(variant_dir.as_path());
+    }
+    let cache = FrameworkLibraryCache::new_with_scope(
         &params.project_dir,
         params.profile,
         &fw_signature,
         &builtin_libs_dir,
+        &extra_header_roots,
+        project_includes,
     );
     // Use gcc-ar for LTO archives so the linker-plugin index is written.
     let ar_path = crate::pipeline::pick_archiver(
@@ -163,7 +192,7 @@ pub(super) fn prepare_framework_libs(
     .to_path_buf();
     let ctx = FwLibsContext {
         build_dir: fw_libs_build_dir,
-        include_dirs: include_dirs.to_vec(),
+        include_dirs: fw_base_includes,
         gcc_path: toolchain.get_gcc_path(),
         gxx_path: toolchain.get_gxx_path(),
         ar_path,
@@ -181,8 +210,9 @@ pub(super) fn prepare_framework_libs(
         cache,
         archive_override,
     };
-    let mut plan = FwLibsPlan::new(
+    let mut plan = FwLibsPlan::new_with_all_libs(
         ctx,
+        all_framework_libraries,
         selected_libraries,
         already_compiled,
         params.clean_all,
@@ -205,7 +235,8 @@ impl FwLibsPlan {
 
     /// Evict (`clean_all`) / hydrate the cache, then classify each selected
     /// library in order: skipped, already archived, or to compile.
-    #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn new(
         ctx: FwLibsContext,
         selected_libraries: &[fbuild_packages::library::FrameworkLibrary],
@@ -215,32 +246,115 @@ impl FwLibsPlan {
         perf: &mut PerfTimer,
         build_log: &mut fbuild_core::BuildLog,
     ) -> Result<Self> {
-        if clean_all {
-            match ctx.cache.remove() {
-                Ok(()) => tracing::info!("removed ESP32 framework library cache"),
-                Err(error) => {
-                    tracing::warn!("failed to remove ESP32 framework library cache: {}", error)
-                }
+        Self::new_with_all_libs(
+            ctx,
+            selected_libraries,
+            selected_libraries,
+            already_compiled,
+            clean_all,
+            clean_only,
+            perf,
+            build_log,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_one_library(
+        ctx: &FwLibsContext,
+        library: &fbuild_packages::library::FrameworkLibrary,
+        all_framework_libraries: &[fbuild_packages::library::FrameworkLibrary],
+        lib_name: String,
+        seen: usize,
+        perf: &mut PerfTimer,
+        hydrated_count: &mut usize,
+    ) -> Result<Option<FwLibEntry>> {
+        let archive = ctx.build_dir.join(format!("lib{}.a", lib_name));
+        let archive_enabled = fbuild_packages::library::library_info::InstalledLibrary::new(
+            &library.dir,
+            &library.name,
+        )
+        .archive_enabled(ctx.archive_override)?;
+        if archive_enabled {
+            if ctx.archive_override != Some(false)
+                && ctx.cache.hydrate_library(&lib_name, &ctx.build_dir)?
+            {
+                *hydrated_count += 1;
             }
+            if archive.exists() {
+                if perf.is_active() {
+                    perf.checkpoint(format!("fw-lib-cache-hit name={} index={}", lib_name, seen));
+                }
+                return Ok(Some(FwLibEntry::Cached { archive }));
+            }
+        }
+        let sources = &library.source_files;
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let marker = framework_failure_marker(&ctx.build_dir, &lib_name);
+        if should_skip_failed_framework_lib(&marker, &ctx.signature, sources)? {
+            if perf.is_active() {
+                perf.checkpoint(format!(
+                    "fw-lib-skip-failed name={} index={} sources={}",
+                    lib_name,
+                    seen,
+                    sources.len()
+                ));
+            }
+            tracing::debug!(
+                "skipping previously failed framework library '{}'",
+                lib_name
+            );
+            return Ok(None);
+        }
+        if ctx.cache.has_failed(&lib_name) {
+            if perf.is_active() {
+                perf.checkpoint(format!(
+                    "fw-lib-cache-skip-failed name={} index={}",
+                    lib_name, seen
+                ));
+            }
+            return Ok(None);
+        }
+        if perf.is_active() {
+            perf.checkpoint(format!(
+                "fw-lib-compile-queued name={} index={} sources={}",
+                lib_name,
+                seen,
+                sources.len()
+            ));
+        }
+        let lib_includes =
+            scoped_fw_lib_includes(&ctx.include_dirs, library, all_framework_libraries);
+        Ok(Some(FwLibEntry::Compile {
+            archive: archive_enabled,
+            name: lib_name,
+            index: seen,
+            sources: sources.clone(),
+            include_dirs: lib_includes,
+            marker,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_all_libs(
+        ctx: FwLibsContext,
+        all_framework_libraries: &[fbuild_packages::library::FrameworkLibrary],
+        selected_libraries: &[fbuild_packages::library::FrameworkLibrary],
+        already_compiled: &HashSet<String>,
+        clean_all: bool,
+        clean_only: bool,
+        perf: &mut PerfTimer,
+        build_log: &mut fbuild_core::BuildLog,
+    ) -> Result<Self> {
+        if clean_all {
+            remove_framework_cache(&ctx.cache);
         }
         if clean_only {
             return Ok(Self::empty(Duration::ZERO));
         }
-        let hydrate_outcome = if ctx.archive_override == Some(false) {
-            Ok(0)
-        } else {
-            ctx.cache.hydrate(&ctx.build_dir)
-        };
-        build_log.push(hydrate_summary(&hydrate_outcome));
-        match hydrate_outcome {
-            Ok(copied) if copied > 0 => tracing::info!(
-                "hydrated {} cached ESP32 framework library archives",
-                copied
-            ),
-            Ok(_) => {}
-            Err(error) => return Err(error.into()),
-        }
 
+        let mut hydrated_count = 0usize;
         let mut entries = Vec::new();
         let mut seen = 0;
         for library in selected_libraries {
@@ -249,67 +363,20 @@ impl FwLibsPlan {
                 continue;
             }
             seen += 1;
-
-            // Check if archive already exists
-            let archive = ctx.build_dir.join(format!("lib{}.a", lib_name));
-            let archive_enabled = fbuild_packages::library::library_info::InstalledLibrary::new(
-                &library.dir,
-                &library.name,
-            )
-            .archive_enabled(ctx.archive_override)?;
-            if archive_enabled && archive.exists() {
-                if perf.is_active() {
-                    perf.checkpoint(format!("fw-lib-cache-hit name={} index={}", lib_name, seen));
-                }
-                entries.push(FwLibEntry::Cached { archive });
-                continue;
+            if let Some(entry) = Self::plan_one_library(
+                &ctx,
+                library,
+                all_framework_libraries,
+                lib_name,
+                seen,
+                perf,
+                &mut hydrated_count,
+            )? {
+                entries.push(entry);
             }
-
-            let sources = &library.source_files;
-            if sources.is_empty() {
-                continue;
-            }
-            let marker = framework_failure_marker(&ctx.build_dir, &lib_name);
-            if should_skip_failed_framework_lib(&marker, &ctx.signature, sources)? {
-                if perf.is_active() {
-                    perf.checkpoint(format!(
-                        "fw-lib-skip-failed name={} index={} sources={}",
-                        lib_name,
-                        seen,
-                        sources.len()
-                    ));
-                }
-                tracing::debug!(
-                    "skipping previously failed framework library '{}'",
-                    lib_name
-                );
-                continue;
-            }
-            if ctx.cache.has_failed(&lib_name) {
-                if perf.is_active() {
-                    perf.checkpoint(format!(
-                        "fw-lib-cache-skip-failed name={} index={}",
-                        lib_name, seen
-                    ));
-                }
-                continue;
-            }
-            if perf.is_active() {
-                perf.checkpoint(format!(
-                    "fw-lib-compile-queued name={} index={} sources={}",
-                    lib_name,
-                    seen,
-                    sources.len()
-                ));
-            }
-            entries.push(FwLibEntry::Compile {
-                archive: archive_enabled,
-                name: lib_name,
-                index: seen,
-                sources: sources.clone(),
-                marker,
-            });
         }
+        build_log.push(hydrate_summary(&Ok(hydrated_count)));
+        log_hydrated_framework_libs(hydrated_count);
         Ok(Self {
             ctx: Some(ctx),
             entries,
@@ -333,13 +400,14 @@ impl FwLibsPlan {
             FwLibEntry::Compile {
                 name,
                 sources,
+                include_dirs,
                 archive,
                 ..
             } => Some(async move {
                 fbuild_packages::library::library_compiler::compile_library_link_inputs_gated(
                     name,
                     sources,
-                    &ctx.include_dirs,
+                    include_dirs,
                     &ctx.gcc_path,
                     &ctx.gxx_path,
                     &ctx.ar_path,
@@ -412,6 +480,7 @@ impl FwLibsPlan {
                             .extension()
                             .is_some_and(|extension| extension == "a")
                         {
+                            let _ = ctx.cache.mark_library_local_fresh(&name, &ctx.build_dir);
                             match ctx.cache.store_archive(archive) {
                                 Ok(()) => stored += 1,
                                 Err(error) => {
@@ -479,6 +548,40 @@ impl FwLibsPlan {
         perf.checkpoint("fw-libs-finish");
         archives
     }
+}
+
+fn remove_framework_cache(cache: &FrameworkLibraryCache) {
+    match cache.remove() {
+        Ok(()) => tracing::info!("removed ESP32 framework library cache"),
+        Err(error) => tracing::warn!("failed to remove ESP32 framework library cache: {}", error),
+    }
+}
+
+fn log_hydrated_framework_libs(hydrated_count: usize) {
+    if hydrated_count > 0 {
+        tracing::info!(
+            "hydrated {} cached ESP32 framework library archives",
+            hydrated_count
+        );
+    }
+}
+
+fn scoped_fw_lib_includes(
+    base_includes: &[PathBuf],
+    library: &fbuild_packages::library::FrameworkLibrary,
+    all_framework_libraries: &[fbuild_packages::library::FrameworkLibrary],
+) -> Vec<PathBuf> {
+    let mut lib_includes = base_includes.to_vec();
+    for inc in super::include_scope::framework_lib_transitive_include_dirs(
+        library,
+        all_framework_libraries,
+    ) {
+        let p = inc.into_path_buf();
+        if !lib_includes.contains(&p) {
+            lib_includes.push(p);
+        }
+    }
+    lib_includes
 }
 
 #[cfg(test)]

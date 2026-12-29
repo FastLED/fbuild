@@ -223,6 +223,9 @@ fn watched_files(watch: &FingerprintWatch) -> Vec<PathBuf> {
         if !matches_extension(entry.path(), &watch.extensions) {
             continue;
         }
+        if is_ignored_watch_file(&watch.root, entry.path()) {
+            continue;
+        }
         files.push(entry.into_path());
     }
     files.sort();
@@ -500,6 +503,40 @@ fn matches_extension(path: &Path, extensions: &[String]) -> bool {
     extensions
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(&ext))
+}
+
+fn is_ignored_watch_file(root: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let lower = file_name.to_ascii_lowercase();
+    let is_root_file = rel.parent().is_none_or(|p| p.as_os_str().is_empty());
+
+    // Generated outputs that fbuild/tools write inside project_dir must never
+    // invalidate the warm-build fast-path (FastLED/fbuild#2739).
+    if is_root_file
+        && (lower == "compile_commands.json"
+            || (lower.starts_with("build_info") && lower.ends_with(".json")))
+    {
+        return true;
+    }
+
+    // Documentation text files (README.txt, LICENSE.txt, etc.) are never build
+    // inputs, while CMakeLists.txt, sdkconfig*.txt, and embedded data files
+    // (board_build.embed_txtfiles like banner.txt / cert.txt) remain watched.
+    if lower.ends_with(".txt")
+        && (lower.starts_with("readme")
+            || lower.starts_with("license")
+            || lower.starts_with("changelog")
+            || lower.starts_with("notice")
+            || lower.starts_with("authors"))
+    {
+        return true;
+    }
+
+    false
 }
 
 fn should_descend(path: &Path, root: &Path, excludes: &[String]) -> bool {
