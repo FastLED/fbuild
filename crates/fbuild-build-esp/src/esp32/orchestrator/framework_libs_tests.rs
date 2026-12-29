@@ -368,6 +368,10 @@ async fn archive_override_bypasses_cached_framework_archive_and_links_all_object
     let _initial = fx.plan(&libraries, &HashSet::new(), &mut log);
     let archive = fx.build_dir().join("libfs.a");
     std::fs::write(&archive, "cached archive").unwrap();
+    fx.ctx()
+        .cache
+        .mark_library_local_fresh("fs", &fx.build_dir())
+        .unwrap();
     let warm = fx.plan(&libraries, &HashSet::new(), &mut log);
     assert!(matches!(&warm.entries[..], [FwLibEntry::Cached { .. }]));
     let mut ctx = fx.ctx();
@@ -408,6 +412,10 @@ fn local_archives_with_matching_compile_identity_are_reused() {
     let mut log = fbuild_core::BuildLog::new();
     let _initial = fx.plan(&libraries, &HashSet::new(), &mut log);
     std::fs::write(fx.build_dir().join("libfs.a"), "matching archive").unwrap();
+    fx.ctx()
+        .cache
+        .mark_library_local_fresh("fs", &fx.build_dir())
+        .unwrap();
     let plan = fx.plan(&libraries, &HashSet::new(), &mut log);
     assert!(matches!(&plan.entries[..], [FwLibEntry::Cached { .. }]));
 }

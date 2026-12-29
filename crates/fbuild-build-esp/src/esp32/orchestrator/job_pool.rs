@@ -90,7 +90,8 @@ pub(super) struct PoolOutput<A> {
 pub(super) async fn run<S, T, A, LD, PL, LL, B>(
     perf: &mut PerfTimer,
     gate: &JobGate,
-    compiler: &(dyn Compiler + Send + Sync),
+    core_compiler: &(dyn Compiler + Send + Sync),
+    sketch_compiler: &(dyn Compiler + Send + Sync),
     core: CompileTarget<'_, S>,
     sketch: CompileTarget<'_, T>,
     build_log: &Mutex<BuildLog>,
@@ -110,7 +111,15 @@ where
     let local_libs = timed(jobs.local_libs);
     let fw = framework_libs.compile(gate);
     // Sketch first inside, so its single TU starts with the first wave.
-    let core_sketch = compile_core_and_sketch(compiler, perf, gate, core, sketch, build_log);
+    let core_sketch = compile_core_and_sketch(
+        core_compiler,
+        sketch_compiler,
+        perf,
+        gate,
+        core,
+        sketch,
+        build_log,
+    );
     let (compiled, fw, (lib_deps, lib_deps_elapsed), project_library, local_libs, boot) = tokio::join!(
         core_sketch,
         fw,

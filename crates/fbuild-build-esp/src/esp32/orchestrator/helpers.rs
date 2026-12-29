@@ -703,6 +703,94 @@ pub(super) fn log_core_cache_store(
     }
 }
 
+/// Remove the framework core cache entry on `--clean-all` (extracted from
+/// `build.rs` to keep the top-level orchestrator under the 1000-LOC gate).
+pub(super) fn remove_core_cache_if_clean_all(
+    clean_all: bool,
+    perf: &mut crate::perf_log::PerfTimer,
+    core_cache: &crate::framework_core_cache::FrameworkCoreCache,
+) {
+    if !clean_all {
+        return;
+    }
+    let _g = perf.phase("core-cache-remove");
+    match core_cache.remove() {
+        Ok(()) => tracing::info!(
+            "removed framework core cache {}",
+            core_cache.path().display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            "failed to remove framework core cache {}: {error}",
+            core_cache.path().display()
+        ),
+    }
+}
+
+/// Complete a `--clean-only` invocation by removing `params.build_dir` and
+/// returning the standard [`crate::BuildResult`].
+pub(super) fn finish_clean_only(
+    params: &crate::BuildParams,
+    start: std::time::Instant,
+    build_log: fbuild_core::BuildLog,
+) -> Result<crate::BuildResult> {
+    if params.build_dir.exists() {
+        std::fs::remove_dir_all(&params.build_dir)?;
+    }
+    Ok(crate::BuildResult {
+        success: true,
+        firmware_path: None,
+        elf_path: None,
+        size_info: None,
+        symbol_map: None,
+        build_time_secs: start.elapsed().as_secs_f64(),
+        message: format!(
+            "cleaned {} ({})",
+            params.env_name,
+            params.profile.as_dir_name()
+        ),
+        compile_database_path: None,
+        build_log,
+    })
+}
+
+/// Hydrate the framework core cache and record both build-log and tracing
+/// summaries in one step.
+pub(super) fn hydrate_core_cache(
+    perf: &mut crate::perf_log::PerfTimer,
+    core_cache: &crate::framework_core_cache::FrameworkCoreCache,
+    core_build_dir: &Path,
+    core_compiler: &dyn crate::compiler::Compiler,
+    all_core_sources: &[PathBuf],
+    core_user_overlay: &crate::flag_overlay::LanguageExtraFlags,
+    build_log_mutex: &std::sync::Mutex<fbuild_core::BuildLog>,
+) {
+    let _g = perf.phase("core-cache-hydrate");
+    let outcome = core_cache.hydrate(
+        core_build_dir,
+        core_compiler,
+        all_core_sources,
+        core_user_overlay,
+    );
+    let mut log = build_log_mutex.lock().unwrap_or_else(|e| e.into_inner());
+    log.push(core_cache.hydrate_summary(&outcome));
+    match &outcome {
+        Ok(stats) if stats.copied > 0 || stats.skipped > 0 => tracing::info!(
+            "framework core cache hydrate key={} copied={} skipped={} from {}",
+            core_cache.key(),
+            stats.copied,
+            stats.skipped,
+            core_cache.path().display()
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(
+            "framework core cache hydrate failed key={} at {}: {e}",
+            core_cache.key(),
+            core_cache.path().display()
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

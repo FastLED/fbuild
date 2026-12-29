@@ -223,6 +223,9 @@ fn watched_files(watch: &FingerprintWatch) -> Vec<PathBuf> {
         if !matches_extension(entry.path(), &watch.extensions) {
             continue;
         }
+        if is_ignored_watch_file(&watch.root, entry.path()) {
+            continue;
+        }
         files.push(entry.into_path());
     }
     files.sort();
@@ -502,19 +505,8 @@ fn matches_extension(path: &Path, extensions: &[String]) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(&ext))
 }
 
-fn should_descend(path: &Path, root: &Path, excludes: &[String]) -> bool {
-    if path == root {
-        return true;
-    }
-    if !path.is_dir() {
-        return true;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    !excludes.iter().any(|exclude| exclude == name)
-}
+mod watch_filter;
+use watch_filter::{is_ignored_watch_file, should_descend};
 
 #[cfg(test)]
 mod identity_tests;

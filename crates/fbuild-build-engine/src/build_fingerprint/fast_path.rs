@@ -837,4 +837,79 @@ mod tests {
             "changes inside .build/ must be excluded from fast-path watch traversal"
         );
     }
+
+    #[test]
+    fn fast_path_ignores_generated_compile_db_build_info_and_readme_txt() {
+        let fx = Fixture::new();
+        fs::write(fx.src_root.join("compile_commands.json"), "[]").unwrap();
+        fs::write(fx.src_root.join("build_info.json"), "{}").unwrap();
+        fs::write(fx.src_root.join("README.txt"), "v1").unwrap();
+
+        persist_fast_path_success(
+            &fx.contract,
+            &FastPathPersistInputs {
+                metadata_hash: "meta-noise",
+                size_info: None,
+                watch_set_cache: None,
+                compiler_cache: None,
+            },
+        );
+
+        fs::write(
+            fx.src_root.join("compile_commands.json"),
+            r#"[{"file":"main.cpp"}]"#,
+        )
+        .unwrap();
+        fs::write(fx.src_root.join("build_info.json"), r#"{"ok":true}"#).unwrap();
+        fs::write(fx.src_root.join("README.txt"), "v2").unwrap();
+
+        let hit = fast_path_check(
+            &fx.contract,
+            &FastPathCheckInputs {
+                metadata_hash: "meta-noise",
+                extra_artifact_ok: None,
+                watch_set_cache: None,
+                compiler_cache: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            hit.is_some(),
+            "rewriting compile_commands.json, build_info.json, or README.txt must preserve FastPathHit"
+        );
+
+        // Embedded text inputs (board_build.embed_txtfiles) must still invalidate.
+        fs::write(fx.src_root.join("banner.txt"), "hello").unwrap();
+        let miss_embed = fast_path_check(
+            &fx.contract,
+            &FastPathCheckInputs {
+                metadata_hash: "meta-noise",
+                extra_artifact_ok: None,
+                watch_set_cache: None,
+                compiler_cache: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            miss_embed.is_none(),
+            "adding or modifying non-doc banner.txt (embed_txtfiles) must invalidate FastPath"
+        );
+
+        // Real build inputs like library.json must still invalidate.
+        fs::write(fx.src_root.join("library.json"), r#"{"name":"demo"}"#).unwrap();
+        let miss = fast_path_check(
+            &fx.contract,
+            &FastPathCheckInputs {
+                metadata_hash: "meta-noise",
+                extra_artifact_ok: None,
+                watch_set_cache: None,
+                compiler_cache: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            miss.is_none(),
+            "adding or modifying library.json must invalidate FastPath"
+        );
+    }
 }

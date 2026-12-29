@@ -35,7 +35,9 @@ mod fingerprint;
 mod framework_library_cache;
 mod framework_libs;
 pub(crate) mod helpers;
+mod include_scope;
 mod job_pool;
+mod lib_archive_cache;
 mod library_flags;
 #[cfg(test)]
 #[path = "library_flags_tests.rs"]

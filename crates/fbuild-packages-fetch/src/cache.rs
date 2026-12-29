@@ -80,6 +80,18 @@ impl Cache {
         self.cache_root.join("framework-libs")
     }
 
+    /// Global content-addressed Sketch PCH (`.gch`) cache shared across
+    /// projects and worktrees (FastLED/fbuild#2738).
+    pub fn pch_artifacts_dir(&self) -> PathBuf {
+        self.cache_root.join("pch")
+    }
+
+    /// Global content-addressed external/local library `.a` archive cache
+    /// shared across projects and worktrees (FastLED/fbuild#2739).
+    pub fn library_archives_dir(&self) -> PathBuf {
+        self.cache_root.join("lib-archives")
+    }
+
     // --- Package path resolution (stem/hash) ---
 
     /// Get the cache path for a package URL + version.
@@ -153,6 +165,8 @@ impl Cache {
         std::fs::create_dir_all(self.libraries_dir())?;
         std::fs::create_dir_all(self.core_artifacts_dir())?;
         std::fs::create_dir_all(self.framework_library_artifacts_dir())?;
+        std::fs::create_dir_all(self.pch_artifacts_dir())?;
+        std::fs::create_dir_all(self.library_archives_dir())?;
         Ok(())
     }
 

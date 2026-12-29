@@ -8,6 +8,121 @@ use fbuild_packages::library::library_compiler::JobGate;
 use super::super::esp32_compiler::Esp32Compiler;
 use crate::flag_overlay::LanguageExtraFlags;
 
+#[allow(clippy::too_many_arguments)]
+async fn compile_one_local_library(
+    library: &fbuild_packages::library::FrameworkLibrary,
+    project_dir: &Path,
+    src_dir: &Path,
+    lib_build_dir: &Path,
+    include_dirs: &[PathBuf],
+    gcc_path: &Path,
+    gxx_path: &Path,
+    archiver: &Path,
+    c_flags: &[String],
+    cpp_flags: &[String],
+    verbose: bool,
+    gate: &JobGate,
+    compiler_cache: Option<&Path>,
+    archive_override: Option<bool>,
+) -> Result<Vec<PathBuf>> {
+    let archive =
+        fbuild_packages::library::library_info::InstalledLibrary::new(&library.dir, &library.name)
+            .archive_enabled(archive_override)?;
+    if archive {
+        let project_dir_owned = project_dir.to_path_buf();
+        let src_dir_owned = src_dir.to_path_buf();
+        let lib_name = library.name.clone();
+        let lib_dir = library.dir.clone();
+        let source_files = library.source_files.clone();
+        let include_dirs_owned = include_dirs.to_vec();
+        let gcc_owned = gcc_path.to_path_buf();
+        let gxx_owned = gxx_path.to_path_buf();
+        let ar_owned = archiver.to_path_buf();
+        let c_flags_owned = c_flags.to_vec();
+        let cpp_flags_owned = cpp_flags.to_vec();
+        let lib_build_owned = lib_build_dir.to_path_buf();
+        let hydrated = tokio::task::spawn_blocking(move || {
+            let inputs = super::lib_archive_cache::LibArchiveInputs {
+                project_dir: &project_dir_owned,
+                src_dir: &src_dir_owned,
+                lib_name: &lib_name,
+                lib_dir: &lib_dir,
+                source_files: &source_files,
+                include_dirs: &include_dirs_owned,
+                gcc_path: &gcc_owned,
+                gxx_path: &gxx_owned,
+                ar_path: &ar_owned,
+                c_flags: &c_flags_owned,
+                cpp_flags: &cpp_flags_owned,
+            };
+            super::lib_archive_cache::try_hydrate_library(&inputs, &lib_build_owned)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(cached) = hydrated {
+            return Ok(vec![cached.into_path_buf()]);
+        }
+    }
+    let inputs = fbuild_packages::library::library_compiler::compile_library_link_inputs_gated(
+        &library.name,
+        &library.source_files,
+        include_dirs,
+        gcc_path,
+        gxx_path,
+        archiver,
+        c_flags,
+        cpp_flags,
+        lib_build_dir,
+        verbose,
+        gate,
+        compiler_cache,
+        None,
+        None,
+        None,
+        archive,
+    )
+    .await?;
+    if archive {
+        if let Some(a_path) = inputs
+            .iter()
+            .find(|p| p.extension().is_some_and(|e| e == "a"))
+            .cloned()
+        {
+            let project_dir_owned = project_dir.to_path_buf();
+            let src_dir_owned = src_dir.to_path_buf();
+            let lib_name = library.name.clone();
+            let lib_dir = library.dir.clone();
+            let source_files = library.source_files.clone();
+            let include_dirs_owned = include_dirs.to_vec();
+            let gcc_owned = gcc_path.to_path_buf();
+            let gxx_owned = gxx_path.to_path_buf();
+            let ar_owned = archiver.to_path_buf();
+            let c_flags_owned = c_flags.to_vec();
+            let cpp_flags_owned = cpp_flags.to_vec();
+            let lib_build_owned = lib_build_dir.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                let cache_inputs = super::lib_archive_cache::LibArchiveInputs {
+                    project_dir: &project_dir_owned,
+                    src_dir: &src_dir_owned,
+                    lib_name: &lib_name,
+                    lib_dir: &lib_dir,
+                    source_files: &source_files,
+                    include_dirs: &include_dirs_owned,
+                    gcc_path: &gcc_owned,
+                    gxx_path: &gxx_owned,
+                    ar_path: &ar_owned,
+                    c_flags: &c_flags_owned,
+                    cpp_flags: &cpp_flags_owned,
+                };
+                super::lib_archive_cache::store_library(&cache_inputs, &lib_build_owned, &a_path);
+            })
+            .await;
+        }
+    }
+    Ok(inputs)
+}
+
 /// Compile each selected `lib/` library as an archive. `libraries` comes from
 /// [`crate::framework_libs::select_local_libraries`], so a library nothing
 /// includes is never compiled (FastLED/fbuild#1410).
@@ -19,10 +134,15 @@ use crate::flag_overlay::LanguageExtraFlags;
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn compile_local_libraries(
     libraries: &[fbuild_packages::library::FrameworkLibrary],
+    project_dir: &Path,
+    src_dir: &Path,
     build_dir: &Path,
     compiler: &Esp32Compiler,
     toolchain: &fbuild_packages::toolchain::Esp32Toolchain,
-    include_dirs: &[PathBuf],
+    core_compile_includes: &[PathBuf],
+    all_framework_libs: &[fbuild_packages::library::FrameworkLibrary],
+    extra_include_dirs: &[PathBuf],
+    macro_roots: &[&Path],
     src_overlay: &LanguageExtraFlags,
     gate: &JobGate,
     verbose: bool,
@@ -32,56 +152,69 @@ pub(super) async fn compile_local_libraries(
     use fbuild_packages::Toolchain;
 
     let unflags = crate::compiler::Compiler::build_unflags(compiler);
-    let (c_flags, cpp_flags) =
-        super::library_flags::library_compile_flags(compiler, src_overlay, unflags);
-    // Use gcc-ar for LTO archives so the linker-plugin index is written.
     let ar_path = toolchain.get_ar_path();
     let gcc_ar_path = toolchain.get_gcc_ar_path();
-    let archiver = crate::pipeline::pick_archiver(&ar_path, &gcc_ar_path, &c_flags, &cpp_flags);
     let gcc_path = toolchain.get_gcc_path();
     let gxx_path = toolchain.get_gxx_path();
 
-    let compiles =
-        libraries
-            .iter()
-            .filter(|library| !library.source_files.is_empty())
-            .map(|library| {
-                let lib_build_dir = build_dir.join("lib").join(&library.name);
-                tracing::info!(
-                    "compiling local library '{}': {} source files",
-                    library.name,
-                    library.source_files.len()
-                );
-                let (c_flags, cpp_flags) = (&c_flags, &cpp_flags);
-                let (gcc_path, gxx_path) = (&gcc_path, &gxx_path);
-                async move {
-                    let result = async {
-                let archive = fbuild_packages::library::library_info::InstalledLibrary::new(
-                    &library.dir, &library.name,
-                ).archive_enabled(archive_override)?;
-                fbuild_packages::library::library_compiler::compile_library_link_inputs_gated(
-                    &library.name,
-                    &library.source_files,
-                    include_dirs,
+    let compiles = libraries
+        .iter()
+        .filter(|library| !library.source_files.is_empty())
+        .map(|library| {
+            // FastLED/fbuild#2734: filter sketch-only defines (e.g. -DPIR_PIN=7
+            // from build_flags or build_src_flags) out of local `lib/` libraries
+            // like `lib/FastLED` unless referenced by the library, core, variant,
+            // framework libs, sibling `lib/`, `lib_deps`, or `include/`.
+            let mut lib_roots: Vec<&Path> = macro_roots.to_vec();
+            if !lib_roots.contains(&library.dir.as_path()) {
+                lib_roots.push(library.dir.as_path());
+            }
+            let (lib_overlay, _) =
+                crate::macro_scope::filter_overlay_for_roots(src_overlay, &lib_roots);
+            let (c_flags, cpp_flags) =
+                super::library_flags::library_compile_flags(compiler, &lib_overlay, unflags);
+            let archiver =
+                crate::pipeline::pick_archiver(&ar_path, &gcc_ar_path, &c_flags, &cpp_flags)
+                    .to_path_buf();
+            let lib_build_dir = build_dir.join("lib").join(&library.name);
+            let scoped_includes: Vec<PathBuf> = super::include_scope::scoped_local_lib_includes(
+                library,
+                core_compile_includes,
+                all_framework_libs,
+                libraries,
+                extra_include_dirs,
+                src_dir,
+            )
+            .into_iter()
+            .map(fbuild_core::path::NormalizedPath::into_path_buf)
+            .collect();
+            tracing::info!(
+                "compiling local library '{}': {} source files",
+                library.name,
+                library.source_files.len()
+            );
+            let (gcc_path, gxx_path) = (&gcc_path, &gxx_path);
+            async move {
+                let result = compile_one_local_library(
+                    library,
+                    project_dir,
+                    src_dir,
+                    &lib_build_dir,
+                    &scoped_includes,
                     gcc_path,
                     gxx_path,
-                    archiver,
-                    c_flags,
-                    cpp_flags,
-                    &lib_build_dir,
+                    &archiver,
+                    &c_flags,
+                    &cpp_flags,
                     verbose,
                     gate,
                     compiler_cache,
-                    None,
-                    None,
-                    None,
-                    archive,
+                    archive_override,
                 )
-                .await
-                }.await;
-                    (library.name.as_str(), result)
-                }
-            });
+                .await;
+                (library.name.as_str(), result)
+            }
+        });
     // join_all runs every compile to completion even if one fails.
     let outcomes = futures::future::join_all(compiles).await;
 
