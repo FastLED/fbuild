@@ -140,3 +140,20 @@ fn lookup_requires_a_symbol_argument() {
         "{stderr}"
     );
 }
+
+/// The text block closes with the report's own reference evidence, so an empty
+/// neighbourhood reads as missing evidence rather than a finding
+/// (FastLED/fbuild#2675).
+#[test]
+fn text_block_names_the_missing_reference_evidence() {
+    let (_tmp, elf) = firmware(&[("lonely", 4)]);
+    let output = run(&["lookup", "-s", "lonely"], elf.as_str());
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("No direct reference edges resolved for this symbol"),
+        "{text}"
+    );
+    assert!(text.contains("Reference evidence:"), "{text}");
+    assert!(text.contains("unexplained symbols"), "{text}");
+}

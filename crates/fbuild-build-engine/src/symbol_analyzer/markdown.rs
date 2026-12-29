@@ -11,7 +11,8 @@ use std::path::Path;
 
 use fbuild_core::symbol_analysis::graph::{Direction, rank_callees_dual, rank_callers_dual};
 use fbuild_core::symbol_analysis::{
-    BackrefGraph, FineGrainedSymbolMap, GraphConfig, Rollups, TuIndex, rollup, sanitize_filename,
+    BackrefGraph, FineGrainedSymbolMap, GraphConfig, ReferenceEvidence, Rollups, TuIndex, rollup,
+    sanitize_filename,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -156,6 +157,12 @@ pub fn format_markdown_report_with_graphs(
         }
         let _ = writeln!(out);
     }
+
+    // What the reference passes could and could not explain, in the report a
+    // person reads: an empty caller list must not read as dead code
+    // (FastLED/fbuild#2675).
+    out.push_str(&ReferenceEvidence::measure(map).markdown());
+    let _ = writeln!(out);
 
     emit_md_table(&mut out, map, |s| s.in_image, top_n, "FLASH");
     emit_md_table(&mut out, map, |s| s.in_ram, top_n, "RAM");
