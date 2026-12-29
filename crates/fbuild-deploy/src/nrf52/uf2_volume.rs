@@ -3,11 +3,12 @@
 //! Explicitly filters `INFO_UF2.TXT` to Nordic nRF52 bootloaders (and rejects
 //! Raspberry Pi RP2040/RP2350 volumes) so an attached Pico is never touched.
 
+use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Result};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Return true if `path/INFO_UF2.TXT` identifies an nRF52 UF2 bootloader.
 pub fn has_nrf52_uf2_marker(path: &Path) -> bool {
@@ -23,29 +24,25 @@ pub fn has_nrf52_uf2_marker(path: &Path) -> bool {
 }
 
 /// Candidate removable volume roots for the current host OS.
-pub fn volume_roots() -> Vec<PathBuf> {
+pub fn volume_roots() -> Vec<NormalizedPath> {
     if fbuild_core::platform::host::is_windows() {
-        return fbuild_core::platform::fs::removable_volume_roots()
-            .unwrap_or_default()
-            .into_iter()
-            .map(fbuild_core::path::NormalizedPath::into_path_buf)
-            .collect();
+        return fbuild_core::platform::fs::removable_volume_roots().unwrap_or_default();
     }
     let mut roots = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = std::env::var_os("HOME").map(NormalizedPath::new) {
         if let Some(user) = home.file_name() {
-            roots.push(PathBuf::from("/media").join(user));
-            roots.push(PathBuf::from("/run/media").join(user));
+            roots.push(NormalizedPath::new("/media").join(user));
+            roots.push(NormalizedPath::new("/run/media").join(user));
         }
     }
-    roots.push(PathBuf::from("/Volumes"));
-    roots.push(PathBuf::from("/media"));
-    roots.push(PathBuf::from("/run/media"));
+    roots.push(NormalizedPath::new("/Volumes"));
+    roots.push(NormalizedPath::new("/media"));
+    roots.push(NormalizedPath::new("/run/media"));
     roots
 }
 
 /// Scan `roots` for mounted nRF52 UF2 volumes.
-pub fn find_nrf52_uf2_volumes(roots: &[PathBuf]) -> Vec<PathBuf> {
+pub fn find_nrf52_uf2_volumes(roots: &[NormalizedPath]) -> Vec<NormalizedPath> {
     let mut matches = BTreeSet::new();
     for root in roots {
         if has_nrf52_uf2_marker(root) {
@@ -55,7 +52,7 @@ pub fn find_nrf52_uf2_volumes(roots: &[PathBuf]) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
+            let path = NormalizedPath::new(entry.path());
             if path.is_dir() && has_nrf52_uf2_marker(&path) {
                 matches.insert(path);
             }
@@ -65,17 +62,17 @@ pub fn find_nrf52_uf2_volumes(roots: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// Parse an explicit `UF2=<path>` selector targeting an nRF52 UF2 volume.
-pub fn parse_explicit_uf2_selector(selector: &str) -> Option<PathBuf> {
+pub fn parse_explicit_uf2_selector(selector: &str) -> Option<NormalizedPath> {
     let candidate = selector
         .strip_prefix("UF2=")
         .or_else(|| selector.strip_prefix("uf2="))?;
-    Some(PathBuf::from(candidate))
+    Some(NormalizedPath::new(candidate))
 }
 
 /// Discover candidate Linux USB mass-storage block devices matching Adafruit /
 /// Seeed nRF52 UF2 bootloaders (supporting superfloppy whole-disk FAT volumes
 /// without `-part1` as well as partitioned ones).
-fn nrf52_block_devices(by_id: &Path, by_label: &Path) -> Vec<PathBuf> {
+fn nrf52_block_devices(by_id: &Path, by_label: &Path) -> Vec<NormalizedPath> {
     let mut out = BTreeSet::new();
     if let Ok(entries) = fs::read_dir(by_label) {
         for entry in entries.flatten() {
@@ -86,7 +83,7 @@ fn nrf52_block_devices(by_id: &Path, by_label: &Path) -> Vec<PathBuf> {
                 || upper.contains("BOOT")
                 || upper.contains("NICENANO")
             {
-                out.insert(entry.path());
+                out.insert(NormalizedPath::new(entry.path()));
             }
         }
     }
@@ -101,7 +98,7 @@ fn nrf52_block_devices(by_id: &Path, by_label: &Path) -> Vec<PathBuf> {
                 || name.contains("ADAFRUIT")
                 || name.contains("UF2")
             {
-                out.insert(entry.path());
+                out.insert(NormalizedPath::new(entry.path()));
             }
         }
     }
@@ -128,14 +125,14 @@ pub fn try_mount_nrf52_uf2_devices() -> bool {
 /// The nRF52 UF2 bootloader immediately resets and ejects the volume once the
 /// final block is accepted, so an I/O disconnect right at flush/close after all
 /// bytes have been written is treated as success.
-pub fn write_uf2_to_volume(uf2: &[u8], volume: &Path) -> Result<PathBuf> {
+pub fn write_uf2_to_volume(uf2: &[u8], volume: &Path) -> Result<NormalizedPath> {
     if !has_nrf52_uf2_marker(volume) {
         return Err(FbuildError::DeployFailed(format!(
             "{} does not contain an nRF52 INFO_UF2.TXT",
             volume.display()
         )));
     }
-    let destination = volume.join("NEW.UF2");
+    let destination = NormalizedPath::new(volume).join("NEW.UF2");
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -198,8 +195,8 @@ mod tests {
         assert!(has_nrf52_uf2_marker(&xiao));
         assert!(!has_nrf52_uf2_marker(&pico));
         assert_eq!(
-            find_nrf52_uf2_volumes(&[tmp.path().to_path_buf()]),
-            vec![xiao]
+            find_nrf52_uf2_volumes(&[NormalizedPath::new(tmp.path())]),
+            vec![NormalizedPath::new(&xiao)]
         );
     }
 

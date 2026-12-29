@@ -13,11 +13,12 @@ pub mod serial_dfu;
 pub mod uf2_volume;
 
 use crate::{DeployOutcome, Deployer, DeploymentResult};
+use fbuild_core::path::NormalizedPath;
 use fbuild_core::platform::device::{SerialPortFacts, SerialPortTypeFacts};
 use fbuild_core::usb::profiles::{self, UsbDeviceRole};
 use fbuild_core::{FbuildError, Result};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const DEFAULT_BOOTLOADER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -97,7 +98,7 @@ fn touch_1200bps_nrf52(port: &str) -> Result<()> {
 #[derive(Debug, Clone)]
 enum BootloaderEndpoint {
     SerialDfu(String),
-    Uf2Volume(PathBuf),
+    Uf2Volume(NormalizedPath),
 }
 
 fn wait_for_bootloader_endpoint(
@@ -105,7 +106,7 @@ fn wait_for_bootloader_endpoint(
     target_serial: Option<&str>,
     pre_touch_ports: &BTreeSet<String>,
     pre_touch_port: Option<&str>,
-    pre_touch_volumes: &BTreeSet<PathBuf>,
+    pre_touch_volumes: &BTreeSet<NormalizedPath>,
 ) -> Option<BootloaderEndpoint> {
     let deadline = Instant::now() + timeout;
     let mut saw_disconnect = pre_touch_port.is_none();
@@ -342,7 +343,7 @@ fn deploy_blocking(
         );
     }
 
-    let pre_volumes: BTreeSet<PathBuf> =
+    let pre_volumes: BTreeSet<NormalizedPath> =
         uf2_volume::find_nrf52_uf2_volumes(&uf2_volume::volume_roots())
             .into_iter()
             .collect();

@@ -46,6 +46,9 @@ crates/fbuild-deploy/src/rp2040.rs
 # ESP32-S2/S3 TinyUSB 1200-bps bootloader touch is a one-shot raw open during
 # the deploy state transition (same shape as the RP2040 touch above).
 crates/fbuild-deploy/src/esp32/native_usb.rs
+# nRF52 TinyUSB 1200-bps bootloader touch + Nordic Legacy Serial DFU protocol
+# open raw serial handles during deploy state transitions (FastLED/fbuild#2740).
+crates/fbuild-deploy/src/nrf52/mod.rs
 
 # LPC SWD path: read-only VID/PID enumeration to decide whether probe-rs can run; no serial handle is opened.
 crates/fbuild-deploy/src/probe_rs.rs
