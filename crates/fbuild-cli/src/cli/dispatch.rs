@@ -7,6 +7,7 @@ use crate::{daemon_client, lib_select, mcp, output, update_check};
 
 use super::args::{BloatCmd, Commands, IdeAction, resolve_project_dir, rewrite_args};
 use super::bloat_lookup::run_bloat_lookup;
+use super::bloat_retained::run_bloat_retained;
 use super::boards::run_boards;
 use super::bringup::run_bringup;
 use super::build::{GlobalBuildPolicies, run_build};
@@ -229,6 +230,15 @@ pub async fn async_main() {
                 )
                 .await
             }
+            Some(BloatCmd::Retained {
+                input,
+                top,
+                json,
+                map,
+                nm,
+                cppfilt,
+                build_info,
+            }) => run_bloat_retained(input, top, json, map, nm, cppfilt, build_info).await,
             Some(BloatCmd::Lookup {
                 input,
                 symbol,

@@ -838,6 +838,32 @@ fn bloat_nested_subcommands_keep_their_own_input_positional() {
 }
 
 #[test]
+fn bloat_retained_parses_its_own_flags() {
+    // FastLED/fbuild#2676: `fbuild bloat retained` takes its own input
+    // positional so `fbuild bloat <dir>` stays the report shorthand.
+    let cli = Cli::try_parse_from([
+        "fbuild", "bloat", "retained", "fw.elf", "--top", "5", "--json",
+    ])
+    .expect("parse");
+    match cli.command {
+        Some(Commands::Bloat { input, cmd, .. }) => {
+            assert!(input.is_none(), "the nested subcommand owns its positional");
+            match cmd {
+                Some(BloatCmd::Retained {
+                    input, top, json, ..
+                }) => {
+                    assert_eq!(input, "fw.elf");
+                    assert_eq!(top, 5);
+                    assert!(json);
+                }
+                _ => panic!("expected BloatCmd::Retained"),
+            }
+        }
+        _ => panic!("expected Commands::Bloat"),
+    }
+}
+
+#[test]
 fn symbols_parses_the_image_budget_flags() {
     // FastLED/fbuild#2661: the CI size gate is two optional budgets on the
     // report command, and the shorthand `fbuild bloat <input>` carries none.

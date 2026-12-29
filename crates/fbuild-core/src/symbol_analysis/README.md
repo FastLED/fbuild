@@ -38,6 +38,13 @@ Intentionally has no ELF-parsing dep; ELF I/O lives in `fbuild_build::symbol_ana
   of being credited to the function whose section name the linker kept
   ([#2651](https://github.com/FastLED/fbuild/issues/2651)).
 - `graph.rs` — back-reference graph walker + `.dot` renderer.
+- `retained.rs` — immediate-dominator retained-size analysis
+  ([#2676](https://github.com/FastLED/fbuild/issues/2676)): exclusive retained
+  bytes per symbol ("removing X frees N"), top roots, per-archive and per-object
+  roll-ups, strongly connected components as cycles, the unreachable-from-any-root
+  bucket, and the reachable share of sized bytes as a confidence figure. Nodes are
+  addresses, so two names for one symbol never invent retained bytes.
+
 - `tests.rs` — unit tests.
 
 `references.rs` defines the versioned, address-qualified evidence contract:

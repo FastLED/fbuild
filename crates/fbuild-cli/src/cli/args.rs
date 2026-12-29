@@ -1367,6 +1367,35 @@ pub enum BloatCmd {
         #[arg(long = "exclude-archive", default_value = "")]
         exclude_archive: String,
     },
+    /// Attribute bytes by removal: an immediate-dominator tree over the typed
+    /// reference graph answers "what do I get back if I remove this?".
+    ///
+    /// Prints exclusive retained bytes per symbol (removing it frees all of
+    /// them), the roots that keep the image alive, per-archive and per-object
+    /// roll-ups, strongly connected components (bytes that cannot be removed
+    /// piecewise), the unreachable-from-any-root bucket, and the reachable
+    /// share of sized bytes as a confidence figure (#2676).
+    Retained {
+        /// ELF file OR project directory (same resolution as `fbuild symbols`).
+        input: String,
+        /// Rows in each ranked table (0 keeps every row).
+        #[arg(long, default_value = "20")]
+        top: usize,
+        /// Emit the whole report as JSON instead of the text block.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        map: super::map_source::MapSource,
+        /// Cross-toolchain `nm` (auto-resolved when omitted).
+        #[arg(long)]
+        nm: Option<String>,
+        /// Cross-toolchain `c++filt` (derived from `nm` stem when omitted).
+        #[arg(long = "cppfilt")]
+        cppfilt: Option<String>,
+        /// Path to a `build_info.json` that carries toolchain paths.
+        #[arg(long = "build-info")]
+        build_info: Option<String>,
+    },
     /// Print the bloat metric for a single demangled (or mangled)
     /// symbol — size, archive, object, region, per-symbol callers,
     /// callees, TU-level referencers. Designed for AI optimisation

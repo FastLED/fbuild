@@ -34,11 +34,15 @@ pub mod markers;
 pub mod merged_pools;
 mod owner;
 pub mod references;
+pub mod retained;
 pub mod rollup;
 mod totals;
 pub use evidence::{PassEvidence, ReferenceEvidence};
 pub use owner::{extract_owner_from_section, pool_name};
 pub use references::*;
+pub use retained::{
+    RetainedCycle, RetainedGroup, RetainedReport, RetainedSymbol, analyze as retained_analysis,
+};
 
 use std::collections::BTreeMap;
 
@@ -733,6 +737,8 @@ pub fn collect_map_derived_owners(
 }
 #[cfg(test)]
 mod merged_pool_tests;
+#[cfg(test)]
+mod retained_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
