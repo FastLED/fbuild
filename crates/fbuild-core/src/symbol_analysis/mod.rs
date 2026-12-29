@@ -20,7 +20,6 @@
 //! cross toolchain. Subprocess drivers live in `fbuild_build`.
 
 mod allocated;
-pub mod callgraph;
 pub mod check;
 mod coverage;
 mod cref;
@@ -138,13 +137,14 @@ pub struct FineGrainedSymbol {
     /// symbol contains no recognised call instructions (data, weak
     /// references, indirect-only call sites, etc.). Per-symbol
     /// granularity, complementing `referenced_by` which is TU-level.
-    /// See `symbol_analysis::callgraph`.
+    /// See `fbuild_build::symbol_analyzer::reference_analysis`.
     #[serde(default)]
     pub references_to: Vec<String>,
     /// Symbols that **call into** this symbol — the per-symbol inverse
     /// of `references_to`. Populated by inverting the objdump-derived
-    /// forward map (`callgraph::invert`) so a single objdump pass
-    /// produces both directions. Strings match another row's `mangled`
+    /// forward map with the same objdump pass that fills
+    /// `references_to`, so one pass produces both directions. Strings match
+    /// another row's `mangled`
     /// in the same report. Empty for the same reasons `references_to`
     /// would be empty (no objdump in the chain, indirect-only call
     /// sites, etc.). Complementary to `referenced_by`, which is
