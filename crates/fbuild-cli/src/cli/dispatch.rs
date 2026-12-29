@@ -168,6 +168,8 @@ pub async fn async_main() {
             graph_fan_out,
             graph_collapse_archive,
             graph_exclude_archive,
+            max_image_flash,
+            max_image_ram,
         }) => {
             run_symbols(
                 input,
@@ -187,6 +189,8 @@ pub async fn async_main() {
                 graph_fan_out,
                 graph_collapse_archive,
                 graph_exclude_archive,
+                max_image_flash,
+                max_image_ram,
             )
             .await
         }
