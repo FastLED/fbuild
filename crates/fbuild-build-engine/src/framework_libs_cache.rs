@@ -11,8 +11,9 @@
 //! stat participates — because a stale key silently links the wrong archive.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use fbuild_core::path::NormalizedPath;
 use fbuild_packages::library::FrameworkLibrary;
 use sha2::{Digest, Sha256};
 use walkdir::{DirEntry, WalkDir};
@@ -22,12 +23,12 @@ use walkdir::{DirEntry, WalkDir};
 /// Any change to `#include`, `#define`, `#if*`, `#undef`, defines, declared
 /// deps, include paths, or library layout invalidates immediately
 /// (FastLED/fbuild#2726).
-pub(crate) fn ldf_selection_cache_key(
+pub(crate) fn ldf_selection_cache_key<P: AsRef<Path>>(
     libraries: &[FrameworkLibrary],
-    roots: &[PathBuf],
-    seeds: &[PathBuf],
-    extra_source_files: &[PathBuf],
-    search_paths: &[PathBuf],
+    roots: &[P],
+    seeds: &[P],
+    extra_source_files: &[P],
+    search_paths: &[P],
     defines: &HashMap<String, String>,
     declared: &[String],
 ) -> String {
@@ -85,43 +86,21 @@ pub(crate) fn ldf_selection_cache_key(
     }
 
     for sp in search_paths {
+        let sp = sp.as_ref();
         hasher.update(sp.to_string_lossy().as_bytes());
         hasher.update([0]);
     }
 
     // Hash preprocessor directives of every project source/header under roots
     // plus any seed files, so body-only edits hit the cache in < 1 ms.
-    let mut scan_files: Vec<PathBuf> = seeds.to_vec();
-    for root in roots {
-        if !root.is_dir() {
-            continue;
-        }
-        for entry in WalkDir::new(root)
-            .into_iter()
-            .filter_entry(|e| !should_skip_scan_dir(e))
-            .flatten()
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let p = entry.path();
-            if matches!(
-                p.extension().and_then(|e| e.to_str()),
-                Some("h" | "hpp" | "hh" | "hxx" | "ino" | "pde" | "c" | "cc" | "cpp" | "cxx")
-            ) {
-                scan_files.push(p.to_path_buf());
-            }
-        }
-    }
-    let extra_set: HashSet<&Path> = extra_source_files.iter().map(PathBuf::as_path).collect();
-    scan_files.sort();
-    scan_files.dedup();
-    for file in scan_files {
+    let extra_set: HashSet<&Path> = extra_source_files.iter().map(AsRef::as_ref).collect();
+    for file in scan_candidate_files(roots, seeds) {
+        let file = file.as_path();
         hasher.update(file.to_string_lossy().as_bytes());
         hasher.update([0]);
-        if extra_set.contains(file.as_path()) {
+        if extra_set.contains(file) {
             // External lib sources don't change during sketch edits; stat them fast.
-            if let Ok(meta) = std::fs::metadata(&file) {
+            if let Ok(meta) = std::fs::metadata(file) {
                 hasher.update(meta.len().to_le_bytes());
                 if let Ok(mtime) = meta.modified() {
                     if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
@@ -132,7 +111,7 @@ pub(crate) fn ldf_selection_cache_key(
             hasher.update([0xff]);
             continue;
         }
-        if let Ok(bytes) = std::fs::read(&file) {
+        if let Ok(bytes) = std::fs::read(file) {
             hash_preprocessor_directives(&mut hasher, &bytes);
         }
         hasher.update([0xff]);
@@ -260,7 +239,44 @@ pub(crate) fn should_skip_scan_dir(entry: &DirEntry) -> bool {
     )
 }
 
-pub(crate) fn local_lib_selection_cache_key(roots: &[PathBuf], declared: &[String]) -> String {
+/// Project source and header files under `roots`, plus every seed file.
+///
+/// These are the only files whose *preprocessor* content the key fingerprints,
+/// so a body-only edit (`setup()`/`loop()`) must leave them unchanged
+/// (FastLED/fbuild#2726).
+fn scan_candidate_files<P: AsRef<Path>>(roots: &[P], seeds: &[P]) -> Vec<NormalizedPath> {
+    let mut scan_files: Vec<NormalizedPath> = seeds.iter().map(NormalizedPath::new).collect();
+    for root in roots {
+        let root = root.as_ref();
+        if !root.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|e| !should_skip_scan_dir(e))
+            .flatten()
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("h" | "hpp" | "hh" | "hxx" | "ino" | "pde" | "c" | "cc" | "cpp" | "cxx")
+            ) {
+                scan_files.push(NormalizedPath::new(path));
+            }
+        }
+    }
+    scan_files.sort();
+    scan_files.dedup();
+    scan_files
+}
+
+pub(crate) fn local_lib_selection_cache_key<P: AsRef<Path>>(
+    roots: &[P],
+    declared: &[String],
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     hasher.update([0]);
@@ -273,6 +289,7 @@ pub(crate) fn local_lib_selection_cache_key(roots: &[PathBuf], declared: &[Strin
     }
 
     for root in roots {
+        let root = root.as_ref();
         hasher.update(root.to_string_lossy().as_bytes());
         hasher.update([0]);
         if crate::framework_libs::is_library_root(root) {
