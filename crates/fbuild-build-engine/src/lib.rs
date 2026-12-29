@@ -39,6 +39,7 @@ pub mod fqbn_toolchain;
 pub mod fqbn_upload;
 pub mod framework_core_cache;
 pub mod framework_libs;
+mod framework_libs_cache;
 pub mod include_farm;
 mod link_digest;
 mod link_output_cache;
