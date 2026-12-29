@@ -93,6 +93,12 @@ pub struct FineGrainedSymbol {
     /// map-derived literal rows it's `'r'` as well; for `.text` and
     /// `.data` it follows the natural nm convention.
     pub sym_type: char,
+    /// The size was inferred from the gap to the next address rather than
+    /// read from the symbol table, because this symbol has none: assembly
+    /// labels, vector tables and ISR stubs carry `st_size == 0`
+    /// (FastLED/fbuild#2682).
+    #[serde(default)]
+    pub size_inferred: bool,
     /// The one region this row counts in for `total_flash` / `total_ram`,
     /// mostly from `sym_type`. Code that runs from RAM is `flash` and
     /// initialised data is `ram`; `in_image` and `in_ram` give both facts.
@@ -524,6 +530,10 @@ pub struct PlacementInput<'a> {
 /// `cref` maps mangled-symbol-name → referencer list (see
 /// [`parse_cref_table`]). Empty when the map file has no cref block;
 /// in that case every row's `referenced_by` field is `[]`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row literal per source; the field list is the struct (FastLED/fbuild#2682)"
+)]
 pub fn build_fine_grained_map_with_synth(
     elf_path: String,
     map_path: Option<String>,
@@ -567,6 +577,7 @@ pub fn build_fine_grained_map_with_synth(
             demangled,
             address: addr,
             size,
+            size_inferred: false,
             sym_type,
             region: place.region,
             in_image: place.in_image,
@@ -599,6 +610,7 @@ pub fn build_fine_grained_map_with_synth(
             demangled: demangled.clone(),
             address: r.addr,
             size: *owner_size,
+            size_inferred: false,
             sym_type: place.sym_type,
             region: place.region,
             in_image: place.in_image,

@@ -407,6 +407,7 @@ fn sample_symbol(addr: u64, size: u64, region: MemoryRegion, name: &str) -> Fine
             MemoryRegion::Flash => 'T',
             MemoryRegion::Ram | MemoryRegion::Nvm => 'B',
         },
+        size_inferred: false,
         region,
         in_image: region == MemoryRegion::Flash,
         in_ram: region == MemoryRegion::Ram,
@@ -720,6 +721,9 @@ fn called_by_roundtrips_via_serde_with_default() {
     let parsed: FineGrainedSymbol = serde_json::from_value(without).unwrap();
     assert!(parsed.called_by.is_empty());
     assert!(parsed.references_to.is_empty());
+    // A size read from the symbol table is the rule, not an inference
+    // (FastLED/fbuild#2682).
+    assert!(!parsed.size_inferred);
 }
 
 // ---- FastLED/fbuild#1456: linker-script markers must not own bytes ----
