@@ -228,6 +228,19 @@ pub enum Commands {
         /// number is wrong. For CI.
         #[arg(long, hide = true)]
         check: bool,
+        /// Fail with a non-zero exit when the image needs more than this
+        /// many bytes of flash. Measured from the ELF section headers
+        /// (`image_flash`), so it does not depend on symbol attribution or
+        /// the linker map — the size gate CI can call without a wrapper
+        /// (FastLED/fbuild#2661). Equal to the budget passes.
+        #[arg(long = "max-image-flash")]
+        max_image_flash: Option<u64>,
+        /// Fail with a non-zero exit when static RAM needs more than this
+        /// many bytes. Measured from the ELF section headers
+        /// (`static_ram`), without heap and stack. Equal to the budget
+        /// passes.
+        #[arg(long = "max-image-ram")]
+        max_image_ram: Option<u64>,
         /// Write structured report to PATH as JSON instead of the text
         /// table. Mutually compatible with `--output-dir`.
         #[arg(long)]

@@ -63,6 +63,26 @@ tables. In `report.json`:
 
 `region` is `nvm` for AVR EEPROM, fuses and lock bits; they are in no total.
 
+### Size budgets for CI
+
+`fbuild symbols` doubles as a size gate (FastLED/fbuild#2661): compare
+`image_flash` and `static_ram` against a budget, and exit non-zero when the image
+is over it, so CI needs no wrapper around the tool.
+
+```bash
+fbuild symbols . --max-image-flash 32256 --max-image-ram 2048
+```
+
+- Equal to the budget passes; only a byte more fails.
+- A budget whose measurement is missing (the ELF section headers could not be
+  read) is an error, never a pass.
+- The report is printed or written first, so a red run still carries
+  `report.json` / `report.md`.
+- Exit codes: `0` within budget, `1` over budget (or no measurement to check).
+
+The budgets read the section headers, not the symbol rows, so they mean the same
+thing with or without a linker map, `nm` or a demangler.
+
 ## Bytes by archive
 
 The last table, and `rollups.by_archive` and `rollups.by_object` in

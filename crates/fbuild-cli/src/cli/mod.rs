@@ -10,6 +10,7 @@
 //! byte-for-byte. Items remain reachable at `crate::cli::<submod>::<Item>`.
 
 pub mod args;
+mod bloat_budget;
 pub mod bloat_lookup;
 mod bloat_symbol;
 pub mod boards;

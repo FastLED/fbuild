@@ -838,6 +838,39 @@ fn bloat_nested_subcommands_keep_their_own_input_positional() {
 }
 
 #[test]
+fn symbols_parses_the_image_budget_flags() {
+    // FastLED/fbuild#2661: the CI size gate is two optional budgets on the
+    // report command, and the shorthand `fbuild bloat <input>` carries none.
+    let cli = Cli::try_parse_from([
+        "fbuild",
+        "symbols",
+        "proj",
+        "--max-image-flash",
+        "1048576",
+        "--max-image-ram",
+        "262144",
+    ])
+    .expect("parse");
+    match cli.command {
+        Some(Commands::Symbols {
+            max_image_flash,
+            max_image_ram,
+            ..
+        }) => {
+            assert_eq!(max_image_flash, Some(1_048_576));
+            assert_eq!(max_image_ram, Some(262_144));
+        }
+        _ => panic!("expected Commands::Symbols"),
+    }
+
+    let shorthand = Cli::try_parse_from(["fbuild", "bloat", "."]).expect("parse");
+    match shorthand.command {
+        Some(Commands::Bloat { input, .. }) => assert_eq!(input.as_deref(), Some(".")),
+        _ => panic!("expected Commands::Bloat"),
+    }
+}
+
+#[test]
 fn symbols_with_an_input_still_parses() {
     let cli =
         Cli::try_parse_from(["fbuild", "symbols", "proj", "--json", "out.json"]).expect("parse");

@@ -13,6 +13,11 @@
 //!      `build_info.json` or `build_info_<env>.json`.
 //!   4. PATH-based lookup of `nm`, with `c++filt` derived by stem.
 //!   5. Hard error.
+//!
+//! `--max-image-flash` / `--max-image-ram` turn the report into a size gate:
+//! the two section-header measurements are compared against the budgets and a
+//! violation exits non-zero (FastLED/fbuild#2661). The report itself is still
+//! printed/written first, so a red run carries its artifact.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +34,7 @@ use super::args::{
     SYMBOLS_GRAPH_EXCLUDE_DEFAULT, SYMBOLS_GRAPH_FAN_OUT_DEFAULT, SYMBOLS_GRAPH_MIN_BYTES_DEFAULT,
     SYMBOLS_GRAPH_TOP_DEFAULT, SYMBOLS_TOP_DEFAULT,
 };
+use super::bloat_budget::check_budgets;
 use super::graph_cmd::parse_graph_config;
 use super::map_source::MapSource;
 
@@ -70,6 +76,8 @@ pub async fn run_bloat_report(input: Option<String>, environment: Option<String>
         SYMBOLS_GRAPH_FAN_OUT_DEFAULT,
         SYMBOLS_GRAPH_COLLAPSE_DEFAULT.to_string(),
         SYMBOLS_GRAPH_EXCLUDE_DEFAULT.to_string(),
+        None,
+        None,
     )
     .await
 }
@@ -94,6 +102,8 @@ pub async fn run_symbols(
     graph_fan_out: usize,
     graph_collapse_archive: String,
     graph_exclude_archive: String,
+    max_image_flash: Option<u64>,
+    max_image_ram: Option<u64>,
 ) -> Result<()> {
     let input_path = PathBuf::from(&input);
     if !input_path.exists() {
@@ -134,6 +144,15 @@ pub async fn run_symbols(
     for warning in &report.warnings {
         output::visible_warning(warning);
     }
+
+    // A budget that has nothing to measure is an error here, before any work
+    // is spent printing a report nobody can trust (#2661).
+    let budget_violations = check_budgets(
+        report.image_flash,
+        report.static_ram,
+        max_image_flash,
+        max_image_ram,
+    )?;
 
     if check {
         let broken = fbuild_core::symbol_analysis::check_report(&report);
@@ -233,6 +252,15 @@ pub async fn run_symbols(
 
     if !wrote_anything {
         output::result(format_text_report(&report, top));
+    }
+
+    if !budget_violations.is_empty() {
+        let lines: Vec<String> = budget_violations.iter().map(|v| v.describe()).collect();
+        return Err(FbuildError::BuildFailed(format!(
+            "over the image size budget ({} violation(s)):\n{}",
+            lines.len(),
+            lines.join("\n")
+        )));
     }
 
     Ok(())
