@@ -1,6 +1,8 @@
 //! `nm` prints one name per address, so a C1/C2 constructor pair or a newlib
-//! alias pair is one function under two rows, and an instruction can only ever
-//! name one of them (FastLED/fbuild#2672).
+//! alias pair is one function under two names. The report keeps one canonical
+//! row and lists the other name as an alias (FastLED/fbuild#2683); an
+//! instruction can only ever name one of them, and that evidence must land on
+//! the canonical row (FastLED/fbuild#2672).
 
 use fbuild_core::symbol_analysis::build_fine_grained_map;
 
@@ -26,6 +28,15 @@ fn constructor_pair() -> fbuild_core::symbol_analysis::FineGrainedSymbolMap {
     )
 }
 
+fn canonical_row(
+    map: &fbuild_core::symbol_analysis::FineGrainedSymbolMap,
+) -> &fbuild_core::symbol_analysis::FineGrainedSymbol {
+    map.symbols
+        .iter()
+        .find(|s| s.aliases.iter().any(|a| a.mangled == "_ZN3FooC2Ev"))
+        .expect("the C2 alias is listed on the C1 row")
+}
+
 #[test]
 fn an_alias_of_a_called_function_shows_the_caller_and_is_not_unexplained() {
     let mut map = constructor_pair();
@@ -38,9 +49,9 @@ fn an_alias_of_a_called_function_shows_the_caller_and_is_not_unexplained() {
         ),
         1
     );
-    let twin = |name: &str| map.symbols.iter().find(|s| s.mangled == name).unwrap();
-    assert_eq!(twin("_ZN3FooC1Ev").called_by, vec!["caller"]);
-    assert_eq!(twin("_ZN3FooC2Ev").called_by, vec!["caller"]);
+    // The instruction names C2; the bytes are the canonical C1 row.
+    assert_eq!(canonical_row(&map).mangled, "_ZN3FooC1Ev");
+    assert_eq!(canonical_row(&map).called_by, vec!["caller"]);
     finalize(&mut map);
     let unexplained = map
         .reference_analysis
@@ -49,14 +60,13 @@ fn an_alias_of_a_called_function_shows_the_caller_and_is_not_unexplained() {
         .map(|symbol| symbol.name.as_str())
         .collect::<Vec<_>>();
     assert!(!unexplained.contains(&"_ZN3FooC1Ev"), "{unexplained:?}");
-    assert!(!unexplained.contains(&"_ZN3FooC2Ev"), "{unexplained:?}");
 }
 
 #[test]
 fn an_alias_shares_the_references_of_the_body_it_was_printed_at() {
     let mut map = constructor_pair();
-    // The header names one twin; its body is still the address the other name
-    // covers, so both report the callee.
+    // The header names one twin; its body is still the address the canonical
+    // row covers, so the row reports the callee.
     assert_eq!(
         attribute_disassembly(
             &mut map,
@@ -66,7 +76,5 @@ fn an_alias_shares_the_references_of_the_body_it_was_printed_at() {
         ),
         1
     );
-    let twin = |name: &str| map.symbols.iter().find(|s| s.mangled == name).unwrap();
-    assert_eq!(twin("_ZN3FooC1Ev").references_to, vec!["leaf"]);
-    assert_eq!(twin("_ZN3FooC2Ev").references_to, vec!["leaf"]);
+    assert_eq!(canonical_row(&map).references_to, vec!["leaf"]);
 }

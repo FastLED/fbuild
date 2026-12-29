@@ -37,6 +37,8 @@ mod fixture_tests;
 #[cfg(test)]
 mod inferred_tests;
 #[cfg(test)]
+mod markdown_report_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_discovery;
@@ -631,7 +633,13 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
             let object = s.object.as_deref().unwrap_or("-");
             let sect = s.output_section.as_deref().unwrap_or("-");
             // Truncate long demangled names so the table stays scannable.
-            let name = truncate(&s.demangled, 100);
+            let mut name = truncate(&s.demangled, 100);
+            if !s.aliases.is_empty() {
+                // The row is canonical for these bytes; say the other names
+                // exist so a reader does not take the list as complete
+                // (FastLED/fbuild#2683).
+                name.push_str(&format!(" (+{} aliases)", s.aliases.len()));
+            }
             lines.push(format!(
                 "{:>8}  {:<24}  {:<28}  {:<14}  {}",
                 s.size,

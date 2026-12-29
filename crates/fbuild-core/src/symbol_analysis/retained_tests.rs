@@ -15,6 +15,7 @@ fn sym(
     object: &str,
 ) -> FineGrainedSymbol {
     FineGrainedSymbol {
+        aliases: Vec::new(),
         mangled: mangled.to_string(),
         demangled: demangled.to_string(),
         address,

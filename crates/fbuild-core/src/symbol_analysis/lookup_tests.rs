@@ -8,6 +8,7 @@ use crate::symbol_analysis::{
 
 fn sample_symbol(addr: u64, size: u64, region: MemoryRegion, name: &str) -> FineGrainedSymbol {
     FineGrainedSymbol {
+        aliases: Vec::new(),
         mangled: name.to_string(),
         demangled: name.to_string(),
         address: addr,

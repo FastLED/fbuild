@@ -94,16 +94,26 @@ impl FineGrainedSymbolMap {
             .collect::<Vec<_>>()
         };
         let mut hits = match *query {
-            SymbolQuery::Exact(text) => {
-                find(text, &|s, name| s.demangled == name || s.mangled == name)
-            }
-            SymbolQuery::ExactMangled(text) => find(text, &|s, name| s.mangled == name),
+            SymbolQuery::Exact(text) => find(text, &|s, name| {
+                s.demangled == name
+                    || s.mangled == name
+                    || s.aliases.iter().any(|alias| alias.demangled == name)
+                    || s.aliases.iter().any(|alias| alias.mangled == name)
+            }),
+            SymbolQuery::ExactMangled(text) => find(text, &|s, name| {
+                s.mangled == name || s.aliases.iter().any(|alias| alias.mangled == name)
+            }),
             SymbolQuery::ExactDemangled(text) | SymbolQuery::SubstringDemangled(text) => {
-                find(text, &|s, name| s.demangled == name)
+                find(text, &|s, name| {
+                    s.demangled == name || s.aliases.iter().any(|alias| alias.demangled == name)
+                })
             }
         };
         if let (SymbolQuery::SubstringDemangled(text), true) = (query, hits.is_empty()) {
-            hits = find(text, &|s, name| s.demangled.contains(name));
+            hits = find(text, &|s, name| {
+                s.demangled.contains(name)
+                    || s.aliases.iter().any(|alias| alias.demangled.contains(name))
+            });
         } else if hits.iter().any(|s| s.source == "nm") {
             // A row made from the map is a piece of data named after its
             // owner; the owner itself is meant.

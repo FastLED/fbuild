@@ -31,7 +31,7 @@ gate:
   `SidecarOptions`, `write_sidecar_dot_files`, plus the internal
   graph-section helpers.
 - `literal_pool_tests.rs` — literal-pool and data-pointer edges.
-- `alias_tests.rs` — rows `nm` printed at one address share their edges (#2672).
+- `alias_tests.rs` — one canonical row per address (#2683); an instruction that names an alias lands its edges on that row (#2672).
 - `reference_analysis_tests.rs` — the attribution rules: annotations, mnemonic
   classes, boundary labels and a row's extent (#2673).
 - `tests.rs` — the unit tests for everything in the module.

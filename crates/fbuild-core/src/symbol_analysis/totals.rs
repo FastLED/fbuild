@@ -127,7 +127,9 @@ mod tests {
             ],
             "",
         );
-        assert_eq!(map.symbols.len(), 2);
+        // One row for the bytes, the second name in `aliases` (#2683).
+        assert_eq!(map.symbols.len(), 1);
+        assert_eq!(map.symbols[0].aliases.len(), 1);
         assert_eq!(map.total_flash, 698);
     }
 
@@ -198,7 +200,9 @@ Linker script and memory map
             start: 0x1000,
             end: 0x2000,
         }]);
-        assert_eq!(map.symbols.len(), 2);
+        // `kept_alias` was the same bytes as `kept` (#2683).
+        assert_eq!(map.symbols.len(), 1);
+        assert_eq!(map.symbols[0].aliases.len(), 1);
         assert_eq!(map.total_flash, 0x40);
     }
 
