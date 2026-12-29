@@ -136,6 +136,15 @@ where
 
 static GLOBAL: OnceLock<CompileBackend> = OnceLock::new();
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BackendInitState {
+    Pending,
+    Ready,
+    Failed(String),
+}
+
+static BACKEND_STATE: OnceLock<tokio::sync::watch::Receiver<BackendInitState>> = OnceLock::new();
+
 #[cfg(test)]
 #[path = "compile_backend_tests.rs"]
 mod tests;
@@ -161,15 +170,98 @@ pub fn install_global(backend: CompileBackend) {
     GLOBAL.get_or_init(|| backend);
 }
 
-/// Read the process-wide compile backend, if installed.
+/// Start the embedded zccache compile backend asynchronously on the daemon's
+/// tokio runtime so daemon HTTP startup completes in < 0.2 s while `metadata.bin`
+/// loads in the background (FastLED/fbuild#2727).
 ///
-/// `None` means "no daemon has wired the global yet" — happens in
-/// `fbuild-build` unit tests and other in-process callers that
-/// don't go through `fbuild-daemon`'s startup path. Such callers
-/// must avoid calling into `compile_source` (or otherwise tolerate
-/// the resulting hard error from the unwrapped `get`).
+/// Non-compile RPCs (`health`, `port scan`, `link`, cached deploys, LDF/PCH
+/// preparation) proceed immediately; the first actual compilation awaits
+/// readiness via [`wait_global`]. If initialization fails, `shutdown_tx` (when
+/// provided) is signaled so the daemon exits cleanly instead of serving
+/// `/health` forever with a broken compile backend.
+pub fn start_global_background(
+    budget: Duration,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+) {
+    if GLOBAL.get().is_some() || BACKEND_STATE.get().is_some() {
+        return;
+    }
+    let (tx, rx) = tokio::sync::watch::channel(BackendInitState::Pending);
+    let mut won = false;
+    BACKEND_STATE.get_or_init(|| {
+        won = true;
+        rx
+    });
+    if !won {
+        return;
+    }
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        match CompileBackend::start_with_writer_retry(budget).await {
+            Ok(backend) => {
+                install_global(backend);
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "zccache background startup finished"
+                );
+                let _ = tx.send(BackendInitState::Ready);
+            }
+            Err(err) => {
+                tracing::error!("zccache background startup failed: {err}");
+                let _ = tx.send(BackendInitState::Failed(err.to_string()));
+                if let Some(shutdown) = shutdown_tx {
+                    let _ = shutdown.send(true);
+                }
+            }
+        }
+    });
+}
+
+/// Read the process-wide compile backend, if already initialized.
 pub fn get_global() -> Option<&'static CompileBackend> {
     GLOBAL.get()
+}
+
+/// Await the process-wide compile backend (instant atomic read once ready, or
+/// waits for [`start_global_background`] to finish loading `metadata.bin`).
+pub async fn wait_global() -> fbuild_core::Result<&'static CompileBackend> {
+    if let Some(backend) = GLOBAL.get() {
+        return Ok(backend);
+    }
+    if let Some(rx) = BACKEND_STATE.get() {
+        let mut rx = rx.clone();
+        loop {
+            let state = rx.borrow().clone();
+            match state {
+                BackendInitState::Ready => {
+                    if let Some(backend) = GLOBAL.get() {
+                        return Ok(backend);
+                    }
+                    return Err(fbuild_core::FbuildError::BuildFailed(
+                        "compile_backend reported Ready without installing global".to_string(),
+                    ));
+                }
+                BackendInitState::Failed(msg) => {
+                    return Err(fbuild_core::FbuildError::BuildFailed(format!(
+                        "zccache compile backend failed to start: {msg}"
+                    )));
+                }
+                BackendInitState::Pending => {
+                    if rx.changed().await.is_err() {
+                        return Err(fbuild_core::FbuildError::BuildFailed(
+                            "zccache background startup task terminated unexpectedly".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Err(fbuild_core::FbuildError::BuildFailed(
+        "compile_backend not installed — fbuild-daemon must call \
+         compile_backend::install_global at startup before any compile \
+         fires (FastLED/fbuild#800)"
+            .to_string(),
+    ))
 }
 
 /// Routes library-TU compiles through the in-process embedded zccache service
@@ -187,13 +279,7 @@ impl fbuild_packages::library::library_compiler::LibCompileBackend for EmbeddedL
         cwd: fbuild_core::path::NormalizedPath,
         env: Vec<(String, String)>,
     ) -> fbuild_core::Result<fbuild_packages::library::library_compiler::LibCompileOutcome> {
-        let global = get_global().ok_or_else(|| {
-            fbuild_core::FbuildError::BuildFailed(
-                "compile_backend not installed — fbuild-daemon must call \
-                 compile_backend::install_global at startup (FastLED/fbuild#800)"
-                    .to_string(),
-            )
-        })?;
+        let global = wait_global().await?;
         let svc = global.service();
         let compile_fut = svc.compile(compiler, args, cwd.into_path_buf(), env);
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(300), compile_fut)

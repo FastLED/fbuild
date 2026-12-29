@@ -61,7 +61,13 @@ pub(crate) fn content_key(
     let mut hasher = Sha256::new();
     field(&mut hasher, env!("CARGO_PKG_VERSION").as_bytes());
     field(&mut hasher, platform_fingerprint.as_bytes());
-    field(&mut hasher, &[u8::from(extra.bloat_analysis)]);
+    field(
+        &mut hasher,
+        &[
+            u8::from(extra.bloat_analysis),
+            u8::from(extra.should_emit_map()),
+        ],
+    );
     field(&mut hasher, b"--command");
     for arg in normalized_command(command, inputs, output_dir) {
         field(&mut hasher, arg.as_bytes());

@@ -39,7 +39,10 @@ pub(crate) fn link_digest(
     };
     field(env!("CARGO_PKG_VERSION").as_bytes());
     field(platform_fingerprint.as_bytes());
-    field(&[u8::from(extra.bloat_analysis)]);
+    field(&[
+        u8::from(extra.bloat_analysis),
+        u8::from(extra.should_emit_map()),
+    ]);
     field(b"--command");
     for arg in command {
         field(arg.as_bytes());

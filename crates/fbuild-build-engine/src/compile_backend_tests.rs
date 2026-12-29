@@ -117,3 +117,13 @@ fn get_global_returns_none_without_install() {
     // state in a single-test process.
     let _ = get_global();
 }
+
+#[test]
+fn writer_lock_contention_probe_returns_false_for_empty_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    // Pointing at a fresh empty directory has no .writer.lock file, so
+    // non-blocking contention detection must return false immediately.
+    assert!(!crate::zccache_embedded::is_writer_lock_contended_in(
+        dir.path()
+    ));
+}

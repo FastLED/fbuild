@@ -439,6 +439,7 @@ pub async fn run_sequential_build_with_optional_framework_libs(
             flags: ctx.overlay_link_flags.clone(),
             libs: ctx.overlay_link_libs.clone(),
             bloat_analysis: params.bloat_analysis,
+            emit_map: params.bloat_analysis || params.symbol_analysis,
             project_dir: params.project_dir.clone(),
         },
         params.symbol_analysis,

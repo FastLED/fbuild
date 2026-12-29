@@ -135,3 +135,135 @@ fn unselected_local_library_source_cannot_select_framework_library() {
             .unwrap();
     assert!(sources.is_empty(), "{sources:?}");
 }
+
+mod local_manifest_selection_tests {
+    #[test]
+    fn reached_local_library_selection_honors_manifest_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("src");
+        let library = temp.path().join("lib/Actual/src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(
+            source.join("main.cpp"),
+            "#include <Actual.h>\nint main(){return permitted();}\n",
+        )
+        .unwrap();
+        std::fs::write(library.join("Actual.h"), "int permitted();\n").unwrap();
+        std::fs::write(
+            library.join("permitted.cpp"),
+            "int permitted(){return 1;}\n",
+        )
+        .unwrap();
+        std::fs::write(library.join("poison.cpp"), "#error excluded\n").unwrap();
+        std::fs::write(
+            temp.path().join("lib/Actual/library.json"),
+            r#"{"name":"Actual","build":{"srcFilter":"+<*> -<poison.cpp>"}}"#,
+        )
+        .unwrap();
+        let libraries = super::select_local_libraries(temp.path(), &source, &[]).unwrap();
+        assert_eq!(libraries.len(), 1);
+        assert_eq!(
+            libraries[0].source_files,
+            vec![library.join("permitted.cpp")]
+        );
+    }
+}
+
+mod local_manifest_error_tests {
+    #[test]
+    fn local_selection_propagates_invalid_metadata_and_resolves_custom_include_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        let library = temp.path().join("lib/Actual/code");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.cpp"), "#include <Actual.h>\n").unwrap();
+        std::fs::write(library.join("Actual.h"), "int actual();\n").unwrap();
+        std::fs::write(library.join("actual.cpp"), "int actual(){return 1;}\n").unwrap();
+        let manifest = temp.path().join("lib/Actual/library.json");
+        std::fs::write(&manifest, r#"{"build":{"srcDir":"code"}}"#).unwrap();
+        let selected = super::select_local_libraries(temp.path(), &src, &[]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert!(selected[0].include_dirs.contains(&library));
+        assert_eq!(selected[0].source_files, vec![library.join("actual.cpp")]);
+        std::fs::write(&manifest, r#"{"build":{"srcFilter":false}}"#).unwrap();
+        assert!(super::select_local_libraries(temp.path(), &src, &[]).is_err());
+    }
+}
+
+mod manifest_example_search_tests {
+    #[test]
+    fn project_library_custom_source_root_reaches_dependency_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let code = temp.path().join("code");
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(code.join("Actual.h"), "int actual();\n").unwrap();
+        std::fs::write(
+            temp.path().join("library.json"),
+            r#"{"name":"Actual","build":{"srcDir":"code"}}"#,
+        )
+        .unwrap();
+        let search = super::project_search_paths(&[temp.path().to_path_buf()]).unwrap();
+        assert!(
+            search.contains(&code),
+            "example dependency scan must see project library headers: {search:?}"
+        );
+    }
+
+    #[test]
+    fn ldf_selection_cache_key_ignores_body_edits_and_invalidates_on_include_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let sketch = src.join("Blink.ino");
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\nvoid setup() {}\nvoid loop() { delay(10); }\n",
+        )
+        .unwrap();
+        let roots = vec![temp.path().to_path_buf(), src.clone()];
+        let seeds = vec![sketch.clone()];
+        let defines = std::collections::HashMap::new();
+
+        let key1 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+
+        // Editing function bodies only must keep the exact same LDF cache key.
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\nvoid setup() { Serial.begin(115200); }\nvoid loop() { delay(42); }\n",
+        )
+        .unwrap();
+        let key2 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_eq!(key1, key2);
+
+        // Adding a preprocessor directive must immediately invalidate the cache key.
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\n#include <WiFi.h>\nvoid setup() {}\nvoid loop() {}\n",
+        )
+        .unwrap();
+        let key3 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_ne!(key1, key3);
+
+        // Commenting out an #include inside a block comment must invalidate the cache key.
+        std::fs::write(
+            &sketch,
+            "#include <FastLED.h>\n/*\n#include <WiFi.h>\n*/\nvoid setup() {}\nvoid loop() {}\n",
+        )
+        .unwrap();
+        let key4 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_ne!(key3, key4);
+        assert_eq!(key1, key4);
+
+        // Multiline backslash-continued #define and non-UTF-8 comments must invalidate cleanly.
+        let mut raw =
+            b"#include <FastLED.h>\n#define FOO \\\n  1\n// caf\xe9\nvoid setup() {}\n".to_vec();
+        std::fs::write(&sketch, &raw).unwrap();
+        let key5 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        raw = b"#include <FastLED.h>\n#define FOO \\\n  2\n// caf\xe9\nvoid setup() {}\n".to_vec();
+        std::fs::write(&sketch, &raw).unwrap();
+        let key6 = super::ldf_selection_cache_key(&[], &roots, &seeds, &[], &[], &defines, &[]);
+        assert_ne!(key5, key6);
+    }
+}

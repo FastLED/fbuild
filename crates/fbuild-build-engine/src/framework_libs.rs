@@ -14,13 +14,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use fbuild_core::path::NormalizedPath;
 use fbuild_library_select::cache::{CacheKeyInputs, FileKvStore, resolve_cached};
 use fbuild_library_select::{declared_dep_name, resolve as resolve_library_selection};
 use fbuild_packages::library::FrameworkLibrary;
 use walkdir::{DirEntry, WalkDir};
+
+use crate::framework_libs_cache::{ldf_selection_cache_key, local_lib_selection_cache_key};
 
 /// Resolve framework library source files needed by a project.
 pub fn resolve_framework_library_sources(
@@ -129,15 +131,44 @@ pub fn resolve_framework_library_selection_active_declared_with_extra(
     for project_path in project_search_paths(&roots)? {
         push_existing_unique(&mut search_paths, project_path);
     }
-    Ok(fbuild_library_select::resolve_with_stats_active_declared(
+    let cache_key = ldf_selection_cache_key(
+        &filtered,
+        &roots,
+        &seeds,
+        extra_source_files,
+        &search_paths,
+        defines,
+        declared,
+    );
+    let cache = LDF_SELECTION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            tracing::debug!(
+                libraries = hit.required_libraries.len(),
+                "LDF selection cache hit"
+            );
+            return Ok(hit.clone());
+        }
+    }
+    let selection = fbuild_library_select::resolve_with_stats_active_declared(
         &seeds,
         &search_paths,
         &filtered,
         defines,
         declared,
     )
-    .0)
+    .0;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, selection.clone());
+    }
+    Ok(selection)
 }
+
+static LDF_SELECTION_CACHE: OnceLock<Mutex<HashMap<String, fbuild_library_select::Selection>>> =
+    OnceLock::new();
 
 /// Warn when a project sets `lib_ldf_mode`, which fbuild does not implement.
 ///
@@ -538,10 +569,20 @@ pub fn select_local_libraries(
     )
 }
 
+static LOCAL_LIB_SELECTION_CACHE: OnceLock<Mutex<HashMap<String, Vec<FrameworkLibrary>>>> =
+    OnceLock::new();
+
 fn select_local_libraries_in(
     roots: &[PathBuf],
     declared: &[String],
 ) -> fbuild_core::Result<Vec<FrameworkLibrary>> {
+    let cache_key = local_lib_selection_cache_key(roots, declared);
+    let cache = LOCAL_LIB_SELECTION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&cache_key) {
+            return Ok(hit.clone());
+        }
+    }
     let libraries: Vec<FrameworkLibrary> = roots
         .iter()
         .filter(|root| is_library_root(root))
@@ -563,7 +604,7 @@ fn select_local_libraries_in(
         &libraries,
         declared,
     );
-    Ok(libraries
+    let result: Vec<FrameworkLibrary> = libraries
         .into_iter()
         .filter(|library| {
             let used = selection.required_libraries.contains(&library.name);
@@ -575,7 +616,14 @@ fn select_local_libraries_in(
             }
             used
         })
-        .collect())
+        .collect();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(cache_key, result.clone());
+    }
+    Ok(result)
 }
 
 /// Every library directory under a `lib/` root, described by what the build
@@ -672,7 +720,7 @@ fn collect_sketch_seeds(roots: &[PathBuf]) -> Vec<PathBuf> {
     seeds
 }
 
-fn is_library_root(path: &Path) -> bool {
+pub(crate) fn is_library_root(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .map(|name| name.eq_ignore_ascii_case("lib"))
@@ -855,82 +903,3 @@ mod local_tests;
 #[cfg(test)]
 #[path = "framework_libs_bundled_tests.rs"]
 mod bundled_tests;
-
-#[cfg(test)]
-mod local_manifest_selection_tests {
-    #[test]
-    fn reached_local_library_selection_honors_manifest_filter() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("src");
-        let library = temp.path().join("lib/Actual/src");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::create_dir_all(&library).unwrap();
-        std::fs::write(
-            source.join("main.cpp"),
-            "#include <Actual.h>\nint main(){return permitted();}\n",
-        )
-        .unwrap();
-        std::fs::write(library.join("Actual.h"), "int permitted();\n").unwrap();
-        std::fs::write(
-            library.join("permitted.cpp"),
-            "int permitted(){return 1;}\n",
-        )
-        .unwrap();
-        std::fs::write(library.join("poison.cpp"), "#error excluded\n").unwrap();
-        std::fs::write(
-            temp.path().join("lib/Actual/library.json"),
-            r#"{"name":"Actual","build":{"srcFilter":"+<*> -<poison.cpp>"}}"#,
-        )
-        .unwrap();
-        let libraries = super::select_local_libraries(temp.path(), &source, &[]).unwrap();
-        assert_eq!(libraries.len(), 1);
-        assert_eq!(
-            libraries[0].source_files,
-            vec![library.join("permitted.cpp")]
-        );
-    }
-}
-
-#[cfg(test)]
-mod local_manifest_error_tests {
-    #[test]
-    fn local_selection_propagates_invalid_metadata_and_resolves_custom_include_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let src = temp.path().join("src");
-        let library = temp.path().join("lib/Actual/code");
-        std::fs::create_dir_all(&library).unwrap();
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("main.cpp"), "#include <Actual.h>\n").unwrap();
-        std::fs::write(library.join("Actual.h"), "int actual();\n").unwrap();
-        std::fs::write(library.join("actual.cpp"), "int actual(){return 1;}\n").unwrap();
-        let manifest = temp.path().join("lib/Actual/library.json");
-        std::fs::write(&manifest, r#"{"build":{"srcDir":"code"}}"#).unwrap();
-        let selected = super::select_local_libraries(temp.path(), &src, &[]).unwrap();
-        assert_eq!(selected.len(), 1);
-        assert!(selected[0].include_dirs.contains(&library));
-        assert_eq!(selected[0].source_files, vec![library.join("actual.cpp")]);
-        std::fs::write(&manifest, r#"{"build":{"srcFilter":false}}"#).unwrap();
-        assert!(super::select_local_libraries(temp.path(), &src, &[]).is_err());
-    }
-}
-
-#[cfg(test)]
-mod manifest_example_search_tests {
-    #[test]
-    fn project_library_custom_source_root_reaches_dependency_search() {
-        let temp = tempfile::tempdir().unwrap();
-        let code = temp.path().join("code");
-        std::fs::create_dir_all(&code).unwrap();
-        std::fs::write(code.join("Actual.h"), "int actual();\n").unwrap();
-        std::fs::write(
-            temp.path().join("library.json"),
-            r#"{"name":"Actual","build":{"srcDir":"code"}}"#,
-        )
-        .unwrap();
-        let search = super::project_search_paths(&[temp.path().to_path_buf()]).unwrap();
-        assert!(
-            search.contains(&code),
-            "example dependency scan must see project library headers: {search:?}"
-        );
-    }
-}

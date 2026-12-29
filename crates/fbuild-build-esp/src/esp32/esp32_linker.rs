@@ -330,6 +330,16 @@ impl Esp32Linker {
             flags.push("-Wl,--gc-sections".to_string());
         }
 
+        // Quick-profile RISC-V speed-up: skip linker relaxation in `--quick`
+        // (NEVER in `release`, where `--no-relax` adds ~83 KB `.text` on C6;
+        // FastLED/fbuild#2726).
+        if self.profile == BuildProfile::Quick
+            && !self.mcu_config.is_xtensa()
+            && !flags.iter().any(|flag| flag == "-Wl,--no-relax")
+        {
+            flags.push("-Wl,--no-relax".to_string());
+        }
+
         // GCC picks the multilib from the link line, so a `-march` this
         // toolchain no longer ships silently links the default F/D libraries
         // and every `sinf` traps on a soft-float chip (FastLED/fbuild#2264).
@@ -428,6 +438,7 @@ impl Esp32Linker {
     fn firmware_bin_identity(&self, flash_size: &str) -> Vec<String> {
         let mut identity = vec![
             format!("fingerprint={BUILD_FINGERPRINT_VERSION}"),
+            "native_elf2image=v2".to_string(),
             format!("chip={}", self.mcu_config.mcu),
             format!("mode={}", self.flash_mode),
             format!("freq={}", self.flash_freq),
@@ -566,11 +577,13 @@ impl Esp32Linker {
         // Output
         link_args.extend(["-o".to_string(), elf_path.to_string_lossy().to_string()]);
 
-        // Always emit a linker map next to firmware.elf — required by
-        // `fbuild bloat` / `fbuild symbols` for archive / object / section
-        // attribution (#491, #508).
-        let map_path = elf_path.with_extension("map");
-        link_args.extend(crate::linker::map_attribution_flags(&map_path));
+        // Emit a linker map + `--cref` only when bloat/symbol analysis asked
+        // for it, skipping ~23 MB of map formatting on routine deploys
+        // (FastLED/fbuild#2725).
+        if extra.should_emit_map() {
+            let map_path = elf_path.with_extension("map");
+            link_args.extend(crate::linker::map_attribution_flags(&map_path));
+        }
 
         // Sketch objects
         for obj in objects {
@@ -762,6 +775,29 @@ impl Linker for Esp32Linker {
         // A fresh project directory has no local bin cache, but its ELF is
         // byte-identical to one already converted (FastLED/fbuild#1894).
         if self.restore_converted(&elf_out, &bin_out, &flash_size) {
+            return Ok(bin_out);
+        }
+        // Native in-process Rust elf2image (< 15 ms, byte-identical to esptool)
+        // skips the ~230 ms Python esptool subprocess (FastLED/fbuild#2725).
+        let native_started = std::time::Instant::now();
+        if super::elf2image::convert_elf_to_bin(
+            &elf_out,
+            &bin_out,
+            chip,
+            &self.flash_mode,
+            &self.flash_freq,
+            &flash_size,
+        )? {
+            let cache = self.current_bin_cache(&elf_out, &flash_size)?;
+            if let Err(e) = save_json(&self.bin_cache_path(output_dir), &cache) {
+                tracing::warn!("failed to write firmware bin cache: {}", e);
+            }
+            self.store_converted(&elf_out, &bin_out, &flash_size);
+            tracing::info!(
+                chip,
+                elapsed_ms = native_started.elapsed().as_millis(),
+                "converted firmware.elf → firmware.bin natively"
+            );
             return Ok(bin_out);
         }
         // Determine flash size from max_flash config (bytes → human-readable).

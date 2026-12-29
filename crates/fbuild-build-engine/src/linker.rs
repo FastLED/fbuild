@@ -138,11 +138,20 @@ pub struct LinkExtraArgs {
     ///
     /// See FastLED/fbuild#594.
     pub bloat_analysis: bool,
+    /// When true (or when `bloat_analysis` is true), emit `-Wl,-Map=firmware.map`
+    /// and `-Wl,--cref` for `fbuild bloat` / `fbuild symbols`. Routine builds
+    /// leave this false to skip formatting tens of megabytes of linker maps
+    /// (FastLED/fbuild#2725).
+    pub emit_map: bool,
     /// The project a relative path in `flags` or `libs` belongs to.
     pub project_dir: PathBuf,
 }
 
 impl LinkExtraArgs {
+    /// Whether this link should emit `-Wl,-Map=` and `-Wl,--cref`.
+    pub fn should_emit_map(&self) -> bool {
+        self.bloat_analysis || self.emit_map
+    }
     /// Working directory for a linker that resolves the project's own relative
     /// paths (`-Llib`, `-Tcustom.ld`), as PlatformIO does. `None` when the
     /// project directory is unknown or relative itself.
@@ -340,8 +349,10 @@ pub trait Linker: Send + Sync {
         let command = self.link_command(sketch_objects, core_objects, output_dir, extra);
         let fingerprint = self.link_fingerprint();
         let digest = crate::link_digest::link_digest(&all_objects, &command, extra, &fingerprint);
+        let map_ready = !extra.should_emit_map() || output_dir.join("firmware.map").exists();
         if candidate_elf.exists() {
-            let can_skip = crate::link_digest::digest_matches(&candidate_elf, &digest)
+            let can_skip = map_ready
+                && crate::link_digest::digest_matches(&candidate_elf, &digest)
                 && elf_is_up_to_date(&candidate_elf, all_objects.iter().copied());
             if can_skip {
                 tracing::info!("link: firmware.elf is up-to-date, skipping relink");
@@ -359,10 +370,11 @@ pub trait Linker: Send + Sync {
 
         // A fresh directory has no ELF, but its inputs are byte-identical to a
         // previous project's (FastLED/fbuild#1894). Reuse the cached ELF and
-        // let the normal convert/size legs below run from it.
+        // let the normal convert/size legs below run from it — unless a linker
+        // map was requested (the ELF-only cache does not carry `firmware.map`).
         let cache_root = self.link_output_cache_dir();
         let content_key = cache_root
-            .filter(|_| !candidate_elf.exists())
+            .filter(|_| !candidate_elf.exists() && map_ready)
             .and_then(|_| {
                 let inputs: Vec<&Path> =
                     all_objects.iter().map(|object| object.as_path()).collect();

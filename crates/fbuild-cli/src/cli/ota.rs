@@ -9,6 +9,24 @@ fn daemon_error(err: reqwest::Error) -> FbuildError {
     FbuildError::DaemonError(err.to_string())
 }
 
+/// Best-effort size hint from the previous build's `firmware.bin` so the
+/// target ESP32 pre-erases the right partition span while we recompile.
+fn previous_firmware_size_hint(project_dir: &str, environment: Option<&str>) -> Option<u64> {
+    let build_root = fbuild_paths::get_project_build_root(std::path::Path::new(project_dir));
+    let env_dir = match environment {
+        Some(env) => build_root.join(env),
+        None => build_root,
+    };
+    for profile in ["release", "quick"] {
+        if let Ok(meta) = std::fs::metadata(env_dir.join(profile).join("firmware.bin")) {
+            if meta.len() > 0 {
+                return Some(meta.len());
+            }
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn deploy(
     url: String,
@@ -47,6 +65,16 @@ pub async fn deploy(
         daemon_client::ensure_daemon_running().await?;
         None
     } else {
+        // Overlap ESP32 flash partition pre-erase with host compilation by
+        // nudging the LAN target right before build starts (FastLED/fbuild#2724).
+        if let Some(lan_ip) = link
+            .as_ref()
+            .and_then(|s| s.lan)
+            .filter(|ip| ip.is_private())
+        {
+            let size_hint = previous_firmware_size_hint(&project_dir, environment.as_deref());
+            fbuild_daemon::link::send_lan_prepare(lan_ip, &url, size_hint).await;
+        }
         Some(
             super::build::run_build(
                 project_dir.clone(),
