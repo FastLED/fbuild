@@ -421,3 +421,145 @@ fn an_instruction_past_the_end_of_a_row_names_no_reference() {
     let main = map.symbols.iter().find(|s| s.mangled == "main").unwrap();
     assert_eq!(main.called_by, ["__do_global_ctors"]);
 }
+/// The live parser reads the architecture-neutral `objdump` annotation, so the
+/// per-family formats the retired `callgraph.rs` parser covered are proven
+/// here instead of by tests for code that never ships (FastLED/fbuild#2677).
+#[test]
+fn a_thumb_bl_annotation_names_its_callee() {
+    let mut map = build_fine_grained_map(
+        "x".into(),
+        None,
+        vec![
+            (0x500, 0x10, 'T', "main".into()),
+            (0x510, 0x4, 'T', "delay".into()),
+        ],
+        vec!["main".into(), "delay".into()],
+        vec![],
+    );
+    let text = "00000500 <main>:\n\
+            500:\tb500 \tpush\t{lr}\n\
+            502:\tf000 f800 \tbl\t510 <delay>\n\
+            506:\tbd00 \tpop\t{pc}\n";
+    assert_eq!(attribute_disassembly(&mut map, text, false, None), 1);
+    let main = map.symbols.iter().find(|s| s.mangled == "main").unwrap();
+    assert_eq!(main.references_to, ["delay"]);
+}
+
+/// Xtensa ESP32 `call4` / `call8` and RISC-V `jal` / `tail` all print the
+/// callee's address before the angle-bracket annotation.
+#[test]
+fn xtensa_call_and_riscv_jal_annotations_name_their_callees() {
+    let mut map = build_fine_grained_map(
+        "x".into(),
+        None,
+        vec![
+            (0x40080000, 0x40, 'T', "app_main".into()),
+            (0x40080020, 0x10, 'T', "esp_log_write".into()),
+            (0x40080040, 0x40, 'T', "FastLED::lerp8by8".into()),
+            (0x20000100, 0x20, 'T', "my_task".into()),
+            (0x200001e8, 0x10, 'T', "log".into()),
+            (0x200001f0, 0x40, 'T', "sort".into()),
+        ],
+        vec![
+            "app_main".into(),
+            "esp_log_write".into(),
+            "FastLED::lerp8by8".into(),
+            "my_task".into(),
+            "log".into(),
+            "sort".into(),
+        ],
+        vec![],
+    );
+    let xtensa = "40080000 <app_main>:\n\
+        40080000:\t004136 \tentry\ta1, 32\n\
+        40080003:\t0c0006 \tcall4\t40080020 <esp_log_write>\n\
+        40080006:\t0c0006 \tcall8\t40080040 <FastLED::lerp8by8>\n\
+        40080009:\tf00c \tretw.n\n";
+    assert_eq!(attribute_disassembly(&mut map, xtensa, false, None), 2);
+    let app_main = map
+        .symbols
+        .iter()
+        .find(|s| s.mangled == "app_main")
+        .unwrap();
+    assert_eq!(
+        app_main.references_to,
+        ["FastLED::lerp8by8", "esp_log_write"]
+    );
+    let riscv = "20000100 <my_task>:\n\
+        20000100:\t1101 \tadd\tsp,sp,-32\n\
+        20000104:\t2eb000ef \tjal\tra, 200001e8 <log>\n\
+        20000108:\t2eb000ef \ttail\t200001f0 <sort>\n\
+        2000010c:\t8082 \tret\n";
+    assert_eq!(attribute_disassembly(&mut map, riscv, false, None), 2);
+    let task = map.symbols.iter().find(|s| s.mangled == "my_task").unwrap();
+    assert_eq!(task.references_to, ["log", "sort"]);
+}
+
+/// AVR prints the call target in the trailing comment of a relative branch.
+#[test]
+fn an_avr_rcall_comment_names_its_callee() {
+    let mut map = build_fine_grained_map(
+        "x".into(),
+        None,
+        vec![
+            (0x80, 0x10, 'T', "setup".into()),
+            (0x180, 0x20, 'T', "FastLED_init".into()),
+            (0x46, 0x10, 'T', "delay_ms".into()),
+        ],
+        vec!["setup".into(), "FastLED_init".into(), "delay_ms".into()],
+        vec![],
+    );
+    let text = "00000080 <setup>:\n\
+          80:\t0f 93 \tpush\tr16\n\
+          82:\t0e 94 c0 00 \tcall\t0x180 <FastLED_init>\n\
+          86:\tdf cf \trcall\t.-66 \t; 0x46 <delay_ms>\n\
+          88:\t08 95 \tret\n";
+    assert_eq!(attribute_disassembly(&mut map, text, false, None), 2);
+    let setup = map.symbols.iter().find(|s| s.mangled == "setup").unwrap();
+    assert_eq!(setup.references_to, ["FastLED_init", "delay_ms"]);
+}
+
+/// ARM `$a`/`$t`/`$d` mapping markers and PLT trampolines name no row.
+#[test]
+fn mapping_symbols_and_plt_trampolines_name_no_callee() {
+    let mut map = build_fine_grained_map(
+        "x".into(),
+        None,
+        vec![
+            (0x500, 0x10, 'T', "foo".into()),
+            (0x520, 0x10, 'T', "real_callee".into()),
+        ],
+        vec!["foo".into(), "real_callee".into()],
+        vec![],
+    );
+    let text = "00000500 <foo>:\n\
+            500:\tf7ff fffe \tbl\t520 <$a>\n\
+            504:\tf7ff fffe \tbl\t520 <$d>\n\
+            508:\tf7ff fffe \tbl\t520 <printf@plt>\n\
+            50c:\tf7ff fffe \tbl\t520 <real_callee>\n";
+    assert_eq!(attribute_disassembly(&mut map, text, false, None), 1);
+    let foo = map.symbols.iter().find(|s| s.mangled == "foo").unwrap();
+    assert_eq!(foo.references_to, ["real_callee"]);
+}
+
+/// `<0x40123456>` is `objdump` printing an address it has no symbol for, so it
+/// stays dropped rather than becoming a callee named after its hex digits.
+#[test]
+fn an_absolute_address_annotation_names_no_callee() {
+    let mut map = build_fine_grained_map(
+        "x".into(),
+        None,
+        vec![
+            (0x500, 0x10, 'T', "foo".into()),
+            (0x520, 0x10, 'T', "real_callee".into()),
+        ],
+        vec!["foo".into(), "real_callee".into()],
+        vec![],
+    );
+    let text = "00000500 <foo>:\n\
+            500:\tf7ff fffe \tbl\t520 <0x40123456>\n\
+            504:\tf7ff fffe \tbl\t520 <real_callee>\n";
+    assert_eq!(attribute_disassembly(&mut map, text, false, None), 1);
+    let foo = map.symbols.iter().find(|s| s.mangled == "foo").unwrap();
+    assert_eq!(foo.references_to, ["real_callee"]);
+}

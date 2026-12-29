@@ -159,7 +159,10 @@ fn parse_annotation(instruction: &str) -> Option<Annotation<'_>> {
     let close = instruction.rfind('>')?;
     let open = instruction[..close].rfind('<')?;
     let annotation = &instruction[open + 1..close];
-    if annotation.ends_with("@plt") || annotation.starts_with('$') {
+    // `@plt` is a trampoline, `$a`/`$t`/`$d` are ARM mapping markers, and
+    // `0x...` is `objdump` printing an address it has no symbol for: none of
+    // them names a row (FastLED/fbuild#2677).
+    if annotation.ends_with("@plt") || annotation.starts_with('$') || annotation.starts_with("0x") {
         return None;
     }
     // `<name+0x8>` names a symbol at an interior offset: a vtable's ABI address
