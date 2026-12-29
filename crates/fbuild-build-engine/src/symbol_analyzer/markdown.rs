@@ -151,11 +151,7 @@ pub fn format_markdown_report_with_graphs(
             let refs = format_referenced_by(&s.referenced_by, 3);
             // `nm` may print more than one name for these bytes; the row is
             // the canonical one (FastLED/fbuild#2683).
-            let suffix = if s.aliases.is_empty() {
-                String::new()
-            } else {
-                format!(" (+{} aliases)", s.aliases.len())
-            };
+            let suffix = alias_suffix(s);
             let _ = writeln!(
                 out,
                 "| {} | {} | {} | {} | {} | {} | `{}`{} |",
@@ -504,6 +500,15 @@ pub fn write_sidecar_dot_files(
 /// signal-to-width ratio readable while still surfacing the most
 /// common "libc internal wrapper escapes to an ESP-IDF/mbedTLS TU"
 /// pattern documented in #459.
+/// The ` (+N aliases)` suffix a canonical row carries when `nm` printed more
+/// than one name for the same bytes (FastLED/fbuild#2683).
+fn alias_suffix(s: &fbuild_core::symbol_analysis::FineGrainedSymbol) -> String {
+    if s.aliases.is_empty() {
+        return String::new();
+    }
+    format!(" (+{} aliases)", s.aliases.len())
+}
+
 fn format_referenced_by(
     refs: &[fbuild_core::symbol_analysis::SymbolReference],
     top_k: usize,

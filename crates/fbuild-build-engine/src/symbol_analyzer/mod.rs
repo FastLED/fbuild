@@ -37,6 +37,8 @@ mod fixture_tests;
 #[cfg(test)]
 mod inferred_tests;
 #[cfg(test)]
+mod markdown_report_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_discovery;
