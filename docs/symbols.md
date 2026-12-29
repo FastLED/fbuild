@@ -404,3 +404,25 @@ document on stdout and nothing else — diagnostics go to stderr:
 `.dot`. An unknown symbol is an error (exit `1`) and several matches are an
 error (exit `2`) naming the qualified selectors — it never emits a one-node
 graph for a symbol that does not exist.
+
+## Removal attribution (`fbuild bloat retained`)
+
+A size table cannot answer "what do I get back if I remove this?" — a shared
+helper keeps its bytes alive through every remaining caller. `fbuild bloat
+retained <input> [--top N] [--json]` builds an immediate-dominator tree over the
+typed, address-qualified reference graph and reports **retained** bytes: the
+bytes that disappear together with a symbol
+([#2676](https://github.com/FastLED/fbuild/issues/2676)).
+
+- `retained` per symbol (removing it frees all of them), with the roots that
+  keep the image alive, per-archive and per-object roll-ups, strongly connected
+  components as cycles (bytes that cannot be removed piecewise), and the
+  unreachable-from-any-root bucket.
+- Reachability is measured from the confirmed retention roots. The reachable
+  share of sized bytes is printed as a confidence figure, so a partial graph is
+  never mistaken for a precise answer; runtime-only dispatch, unresolved targets
+  and literal-pool edges stay explicitly partial.
+- Nodes are addresses, not names: two names for one symbol are one node, and an
+  alias never invents retained bytes.
+- The retained bytes of the root set plus the bytes shared between two or more
+  roots equal the reachable bytes.
