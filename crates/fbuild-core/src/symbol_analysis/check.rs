@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{FineGrainedSymbolMap, ImageSection, InputSectionRange};
+use super::{FillSpan, FineGrainedSymbolMap, ImageSection, InputSectionRange};
 use crate::MemoryRegion;
 
 /// Preserve the map evidence while the checked linker input is available.
@@ -15,6 +15,7 @@ use crate::MemoryRegion;
 pub(super) fn section_evidence(
     mut sections: Vec<ImageSection>,
     ranges: &[InputSectionRange],
+    fills: &[FillSpan],
 ) -> Vec<ImageSection> {
     for section in &mut sections {
         section.contributions = Some(BTreeMap::new());
@@ -40,7 +41,28 @@ pub(super) fn section_evidence(
             }
         }
     }
+    fill_evidence(&mut sections, fills);
     sections
+}
+
+/// Record the linker's `*fill*` padding on the section it sits in, so
+/// `attributed + fill_bytes + unattributed` adds up to its size
+/// (FastLED/fbuild#2666). A fill that is not inside one of the section's own
+/// extents is a `--gc-sections` tombstone and is dropped, like the rows.
+pub(super) fn fill_evidence(sections: &mut [ImageSection], fills: &[FillSpan]) {
+    for span in fills {
+        let Some(section) = sections.iter_mut().find(|s| {
+            s.name == span.output_section
+                && span
+                    .addr
+                    .checked_sub(s.addr)
+                    .and_then(|offset| offset.checked_add(span.size))
+                    .is_some_and(|end| end <= s.size)
+        }) else {
+            continue;
+        };
+        section.fill_bytes = section.fill_bytes.saturating_add(span.size);
+    }
 }
 
 fn check_contributions(map: &FineGrainedSymbolMap, broken: &mut Vec<String>) {
@@ -100,10 +122,18 @@ pub fn check_report(map: &FineGrainedSymbolMap) -> Vec<String> {
         ));
     }
     for section in &map.output_sections {
-        if section.attributed.checked_add(section.unattributed) != Some(section.size) {
+        let parts = section
+            .attributed
+            .checked_add(section.fill_bytes)
+            .and_then(|attributed| attributed.checked_add(section.unattributed));
+        if parts != Some(section.size) {
             broken.push(format!(
-                "{}: {} B attributed + {} B unattributed is not its size, {} B",
-                section.name, section.attributed, section.unattributed, section.size
+                "{}: {} B attributed + {} B padding + {} B unattributed is not its size, {} B",
+                section.name,
+                section.attributed,
+                section.fill_bytes,
+                section.unattributed,
+                section.size
             ));
         }
     }

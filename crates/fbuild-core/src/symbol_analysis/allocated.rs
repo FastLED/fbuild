@@ -19,6 +19,17 @@ pub fn retain_allocated_ranges(
     ranges
 }
 
+/// Drop fills whose output section is not in `allocated`, for the same reason
+/// as [`retain_allocated_ranges`]: a `.debug_*` section's padding is not part
+/// of the image whatever its addresses look like (FastLED/fbuild#2666).
+pub fn retain_allocated_fills(
+    mut fills: Vec<super::FillSpan>,
+    allocated: &BTreeSet<String>,
+) -> Vec<super::FillSpan> {
+    fills.retain(|fill| allocated.contains(&fill.output_section));
+    fills
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

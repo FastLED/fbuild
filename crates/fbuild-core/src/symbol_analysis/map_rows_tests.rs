@@ -55,6 +55,47 @@ OUTPUT(firmware.elf elf32-littleriscv)
     );
 }
 
+/// Padding is emitted like a row but owns no object (FastLED/fbuild#2666).
+#[test]
+fn linker_padding_is_reported_with_its_output_section() {
+    let map = "\
+.text           0xa0     0x40
+ .text          0xa0      0x2a a.o
+ *fill*         0xca        0x2
+ .text          0xcc      0x14 b.o
+";
+    let layout = parse_linker_layout(&format!("Linker script and memory map\n\n{map}"));
+    assert_eq!(
+        layout.fills,
+        [FillSpan {
+            output_section: ".text".to_string(),
+            addr: 0xca,
+            size: 2,
+        }]
+    );
+    // The ranges still cut the row before the padding.
+    assert_eq!(layout.ranges.len(), 2);
+    assert_eq!((layout.ranges[0].addr, layout.ranges[0].size), (0xa0, 0x2a));
+}
+
+/// A fill outside its own section is a `--gc-sections` tombstone.
+#[test]
+fn padding_outside_the_section_is_dropped() {
+    let map = "\
+.text           0x4000     0x40
+ *fill*         0x0          0x8
+ .text          0x4000     0x40 a.o
+.bss            0x800000   0x10
+ *fill*         0x900000   0x4
+ .bss           0x800000   0x10 a.o
+";
+    assert!(
+        parse_linker_layout(&format!("Linker script and memory map\n\n{map}"))
+            .fills
+            .is_empty()
+    );
+}
+
 #[test]
 fn discarded_input_sections_belong_to_no_output_section() {
     let map = "\

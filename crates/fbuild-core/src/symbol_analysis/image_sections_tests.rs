@@ -144,6 +144,7 @@ fn elf_section_identity_beats_overlay_size_and_address() {
             table: &table,
             synth_demangled: &[],
             cref: &BTreeMap::new(),
+            fills: Vec::new(),
         },
     );
     assert!(
@@ -224,6 +225,7 @@ fn overlapping_tls_map_range_does_not_claim_bss() {
             table: &table,
             synth_demangled: &[],
             cref: &BTreeMap::new(),
+            fills: Vec::new(),
         },
     );
     assert_eq!(report.symbols[0].object.as_deref(), Some("a.o"));

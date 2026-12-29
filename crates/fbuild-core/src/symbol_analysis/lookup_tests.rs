@@ -46,6 +46,7 @@ fn from_nm(
         table: &SectionTable::default(),
         synth_demangled: &[],
         cref,
+        fills: Vec::new(),
     };
     build_fine_grained_map_with_synth("x.elf".into(), None, rows, names, placement)
 }

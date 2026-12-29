@@ -5,7 +5,7 @@ use fbuild_core::MemoryRegion;
 use fbuild_core::path::NormalizedPath;
 use fbuild_core::symbol_analysis::{FineGrainedSymbolMap, check_report};
 
-use super::{AnalyzeConfig, analyze_elf, format_text_report};
+use super::{AnalyzeConfig, analyze_elf, format_markdown_report, format_text_report};
 
 fn unpack(dir: &tempfile::TempDir, name: &str) -> NormalizedPath {
     let packed = NormalizedPath::new(env!("CARGO_MANIFEST_DIR"))
@@ -254,11 +254,88 @@ async fn thread_local_symbols_are_placed_in_their_sections() {
     assert_eq!(report.static_ram, Some(9_984));
 }
 
+/// The image is larger than the bytes its symbols explain, and the linker's
+/// own padding is the biggest part of the gap on Teensy (FastLED/fbuild#2666):
+/// `.text.headers` is the flash config block, aligned to 0x1400.
+#[tokio::test]
+async fn linker_padding_is_reported_on_the_section_it_sits_in() {
+    let report = report("teensy41", true).await;
+    assert_eq!(check_report(&report), Vec::<String>::new());
+    let section = |name: &str| {
+        report
+            .output_sections
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+    };
+    // 0xe00 before the IVT plus 0x3d4 before `.text.code`.
+    assert_eq!(section(".text.headers").fill_bytes, 4_564);
+    assert_eq!(section(".text.itcm").fill_bytes, 76);
+    let padded: u64 = report
+        .output_sections
+        .iter()
+        .filter(|s| s.in_image)
+        .map(|s| s.fill_bytes)
+        .sum();
+    assert_eq!(padded, 5_545);
+    // Padding is emitted bytes, so it is part of the image and explains part
+    // of the gap to `total_flash` without being attributed to a symbol.
+    let image: u64 = report
+        .output_sections
+        .iter()
+        .filter(|s| s.in_image)
+        .map(|s| s.size)
+        .sum();
+    assert_eq!(report.image_flash, Some(image));
+    for s in &report.output_sections {
+        assert_eq!(
+            s.attributed + s.fill_bytes + s.unattributed,
+            s.size,
+            "{} does not add up",
+            s.name
+        );
+    }
+}
+
+/// A reader must be able to tell a complete report from one that lost a
+/// quarter of the image, so the per-section verdict is printed, not only
+/// serialized (FastLED/fbuild#2666).
+#[tokio::test]
+async fn both_human_reports_list_every_section_with_its_unexplained_bytes() {
+    let report = report("teensy41", true).await;
+    let text = format_text_report(&report, 3);
+    assert!(text.contains("--- Image sections ---"), "{text}");
+    assert!(
+        text.contains("PADDING") && text.contains("UNATTRIBUTED"),
+        "{text}"
+    );
+    let row = text
+        .lines()
+        .find(|line| line.ends_with(".text.headers"))
+        .unwrap_or_default();
+    assert!(
+        row.split_whitespace()
+            .take(4)
+            .eq(["5120", "556", "4564", "0"]),
+        "{row}"
+    );
+    let markdown = format_markdown_report(&report, 3);
+    assert!(markdown.contains("## Image sections"), "{markdown}");
+    assert!(
+        markdown.contains("| Section | Layout | Bytes | Attributed | Padding | Unattributed |"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("| .text.headers | flash | 5120 | 556 | 4564 | 0 |"),
+        "{markdown}"
+    );
+}
+
 /// Each rule notices the fault it is there for.
 #[tokio::test]
 async fn the_checker_names_what_is_wrong() {
     type Damage = fn(&mut FineGrainedSymbolMap);
-    let cases: [(Damage, &str); 14] = [
+    let cases: [(Damage, &str); 15] = [
         (|m| m.sections.clear(), "section contributions"),
         (|m| m.sections[0].bytes *= 2, "section contributions"),
         (
@@ -299,6 +376,13 @@ async fn the_checker_names_what_is_wrong() {
         (|m| m.total_flash = u64::MAX, "is more than the image"),
         (
             |m| m.output_sections[0].unattributed += 1,
+            "is not its size",
+        ),
+        (
+            |m| {
+                // Padding counted twice: the section is now larger than its size.
+                m.output_sections[0].fill_bytes += 1;
+            },
             "is not its size",
         ),
         (|m| m.symbols[0].size = 1 << 30, "is not inside"),

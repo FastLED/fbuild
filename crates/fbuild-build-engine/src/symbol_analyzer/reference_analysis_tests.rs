@@ -1,10 +1,9 @@
 //! Attribution rules for the final image's disassembly (see
 //! [`super::reference_analysis`]).
 
-use fbuild_core::symbol_analysis::{ReferenceKind, build_fine_grained_map};
+use fbuild_core::symbol_analysis::{ReferenceKind, build_fine_grained_map, parse_linker_map};
 
 use super::reference_analysis::*;
-use super::*;
 
 #[test]
 fn a_vtable_at_its_abi_address_point_is_a_reference() {

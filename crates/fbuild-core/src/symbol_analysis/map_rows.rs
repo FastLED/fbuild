@@ -5,6 +5,26 @@ use super::merged_pools::{Row, settle};
 use super::owner::pool_suffix;
 use super::{InputSectionRange, extract_archive_and_object};
 
+/// One `*fill*` line of the map: linker padding inside an output section.
+///
+/// Alignment and `. = <expr>` assignments are not input sections and no
+/// symbol owns them, so they used to fall into the unattributed rest without
+/// a name (FastLED/fbuild#2666).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FillSpan {
+    /// The output section the padding sits in.
+    pub output_section: String,
+    pub addr: u64,
+    pub size: u64,
+}
+
+/// A linker map's input-section ranges and its `*fill*` padding.
+#[derive(Debug, Clone, Default)]
+pub struct LinkerLayout {
+    pub ranges: Vec<InputSectionRange>,
+    pub fills: Vec<FillSpan>,
+}
+
 /// Parse the `0x<addr> 0x<size>` pair that follows an input section name.
 /// `None` when either token is missing or lacks the `0x` prefix.
 pub(super) fn parse_addr_size<'a>(it: &mut impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
@@ -24,6 +44,8 @@ struct OutputSection {
     has_rows: bool,
     /// Rows with their address; `None` for `*fill*`.
     rows: Vec<(u64, Option<Row>)>,
+    /// The `*fill*` extents inside this section, padding no row owns.
+    fills: Vec<(u64, u64)>,
 }
 
 impl OutputSection {
@@ -34,11 +56,27 @@ impl OutputSection {
             size,
             has_rows: false,
             rows: Vec::new(),
+            fills: Vec::new(),
         }
     }
 
-    fn finish(self) -> Vec<InputSectionRange> {
-        settle(self.rows, self.addr.saturating_add(self.size))
+    /// The section's live input-section ranges and its padding. A fill that
+    /// is not inside the section's own extent is a `--gc-section`
+    /// tombstone, like the rows `push` drops (FastLED/fbuild#2666).
+    fn finish(self) -> (Vec<InputSectionRange>, Vec<FillSpan>) {
+        let start = self.addr;
+        let end = start.saturating_add(self.size);
+        let fills: Vec<FillSpan> = self
+            .fills
+            .into_iter()
+            .filter(|(addr, size)| *addr >= start && addr.saturating_add(*size) <= end)
+            .map(|(addr, size)| FillSpan {
+                output_section: self.name.clone(),
+                addr,
+                size,
+            })
+            .collect();
+        (settle(self.rows, end), fills)
     }
 
     /// Record one input-section row. Returns false for a row that is not in
@@ -119,7 +157,13 @@ fn split_name(text: &str) -> (&str, &str) {
 /// Sections that never load (`.debug_*`, `.comment`) are included; see
 /// [`super::retain_allocated_ranges`].
 pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
+    parse_linker_layout(map_text).ranges
+}
+
+/// [`parse_linker_map`], plus the `*fill*` padding it skips (FastLED/fbuild#2666).
+pub fn parse_linker_layout(map_text: &str) -> LinkerLayout {
     let mut out = Vec::new();
+    let mut fills = Vec::new();
     let mut output: Option<OutputSection> = None;
     // A name whose address and size are on the next line.
     let mut wrapped: Option<(bool, &str)> = None;
@@ -141,7 +185,7 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
             _ => (is_header, name, rest),
         };
         if is_header && name == "/DISCARD/" {
-            out.extend(output.take().into_iter().flat_map(OutputSection::finish));
+            collect(output.take(), &mut out, &mut fills);
             continue;
         }
         if follows_row && rest.ends_with("(size before relaxing)") {
@@ -158,12 +202,18 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
         }
         match extent(rest) {
             Some((addr, size, _)) if is_header => {
-                let done = output.replace(OutputSection::new(name, addr, size));
-                out.extend(done.into_iter().flat_map(OutputSection::finish));
+                collect(
+                    output.replace(OutputSection::new(name, addr, size)),
+                    &mut out,
+                    &mut fills,
+                );
             }
             Some((addr, size, source)) => {
                 if let Some(section) = output.as_mut() {
                     if name == "*fill*" {
+                        if size > 0 {
+                            section.fills.push((addr, size));
+                        }
                         section.rows.push((addr, None));
                     } else {
                         after_row = section.push(name, addr, size, &source);
@@ -174,8 +224,21 @@ pub fn parse_linker_map(map_text: &str) -> Vec<InputSectionRange> {
             None => {}
         }
     }
-    out.extend(output.into_iter().flat_map(OutputSection::finish));
-    out
+    collect(output, &mut out, &mut fills);
+    LinkerLayout { ranges: out, fills }
+}
+
+/// Drain one finished output section into the two accumulators.
+fn collect(
+    done: Option<OutputSection>,
+    ranges: &mut Vec<InputSectionRange>,
+    fills: &mut Vec<FillSpan>,
+) {
+    if let Some(done) = done {
+        let (section_ranges, section_fills) = done.finish();
+        ranges.extend(section_ranges);
+        fills.extend(section_fills);
+    }
 }
 
 #[cfg(test)]

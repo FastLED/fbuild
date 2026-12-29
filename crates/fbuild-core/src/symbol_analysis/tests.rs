@@ -543,6 +543,7 @@ fn build_fine_grained_map_populates_referenced_by_from_cref() {
             table: &table,
             synth_demangled: &[],
             cref: &cref,
+            fills: Vec::new(),
         },
     );
     assert_eq!(map.symbols.len(), 1);
@@ -631,6 +632,7 @@ fn build_fine_grained_map_populates_referenced_by_on_synth_rows() {
             table: &table,
             synth_demangled: &[],
             cref: &cref,
+            fills: Vec::new(),
         },
     );
     // Both the nm row and the synthetic rodata row carry the same

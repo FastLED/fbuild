@@ -42,7 +42,13 @@ pub struct ImageSection {
     pub in_nvm: bool,
     /// Bytes covered by at least one symbol row.
     pub attributed: u64,
-    /// `size - attributed`: bytes no row explains.
+    /// `*fill*` padding the linker inserted for alignment: emitted bytes that
+    /// no input section and no symbol owns (FastLED/fbuild#2666). Zero until
+    /// the linker map's fills are applied.
+    #[serde(default)]
+    pub fill_bytes: u64,
+    /// `size - attributed - fill_bytes`: bytes neither a row nor padding
+    /// explains, e.g. an unnamed literal pool.
     pub unattributed: u64,
     /// Independent evidence for --check, from input ranges inside this ELF
     /// extent. Not part of the serialized report.
@@ -370,6 +376,7 @@ impl SectionTable {
                 in_ram: e.in_ram,
                 in_nvm: e.nvm,
                 attributed: 0,
+                fill_bytes: 0,
                 unattributed: e.section.size,
                 contributions: None,
             })

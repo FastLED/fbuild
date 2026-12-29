@@ -93,6 +93,30 @@ pub fn format_markdown_report_with_graphs(
         let _ = writeln!(out, "- {note}");
     }
     let _ = writeln!(out);
+    if !map.output_sections.is_empty() {
+        let _ = writeln!(out, "## Image sections");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Section | Layout | Bytes | Attributed | Padding | Unattributed |"
+        );
+        let _ = writeln!(out, "|---|---|---:|---:|---:|---:|");
+        let mut sections: Vec<_> = map.output_sections.iter().collect();
+        sections.sort_by(|a, b| (b.size, &a.name).cmp(&(a.size, &b.name)));
+        for section in sections {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} |",
+                section.name,
+                super::layout_label(section),
+                section.size,
+                section.attributed,
+                section.fill_bytes,
+                section.unattributed
+            );
+        }
+        let _ = writeln!(out);
+    }
 
     fn emit_md_table(
         out: &mut String,

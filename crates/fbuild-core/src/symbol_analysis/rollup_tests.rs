@@ -49,6 +49,7 @@ fn report() -> FineGrainedSymbolMap {
             table: &table,
             synth_demangled: &[],
             cref: &BTreeMap::new(),
+            fills: Vec::new(),
         },
     )
 }
