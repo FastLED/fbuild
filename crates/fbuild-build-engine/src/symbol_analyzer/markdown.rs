@@ -149,10 +149,17 @@ pub fn format_markdown_report_with_graphs(
             // table parsing (rare but possible with operator overloads).
             let name = s.demangled.replace('|', "\\|");
             let refs = format_referenced_by(&s.referenced_by, 3);
+            // `nm` may print more than one name for these bytes; the row is
+            // the canonical one (FastLED/fbuild#2683).
+            let suffix = if s.aliases.is_empty() {
+                String::new()
+            } else {
+                format!(" (+{} aliases)", s.aliases.len())
+            };
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | `{}` |",
-                s.size, archive, object, sect, s.source, refs, name
+                "| {} | {} | {} | {} | {} | {} | `{}`{} |",
+                s.size, archive, object, sect, s.source, refs, name, suffix
             );
         }
         let _ = writeln!(out);

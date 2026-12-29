@@ -87,7 +87,10 @@ thing with or without a linker map, `nm` or a demangler.
 
 The last table, and `rollups.by_archive` and `rollups.by_object` in
 `report.json`, count each address once per column across symbols marked
-`in_image` (flash) or `in_ram` (RAM). Two names of one function count once.
+`in_image` (flash) or `in_ram` (RAM). Two names of one function count once, and
+the row list says which names those were: the canonical row carries them as
+`aliases`
+([#2683](https://github.com/FastLED/fbuild/issues/2683)).
 Initialized data counts in both columns, unlike `total_flash` and `total_ram`.
 Unlike `image_flash` and `static_ram`, these sums omit bytes not covered by symbols.
 
@@ -311,11 +314,14 @@ complete runtime call graph.
 Edges identify each endpoint by `(name, address, source)` so a function and its
 map-derived literal/string pools cannot be confused. Edge kinds are:
 
-`nm` prints one name per address, so a C1/C2 constructor pair or a newlib alias
-pair is one function under two rows, and an instruction can only ever name one
-of them. The row it did not name inherits its siblings' evidence: both show the
-callers and callees in `called_by` / `references_to`, and neither is listed as
-unexplained ([#2672](https://github.com/FastLED/fbuild/issues/2672)).
+`nm` prints every name that lands on one address, so a C1/C2 constructor pair or
+a newlib alias pair is one function under several names. The report keeps one
+canonical row for those bytes (strongest linkage, then the shortest name) and
+lists the remaining names in `symbols[].aliases`
+([#2683](https://github.com/FastLED/fbuild/issues/2683)). An instruction can only
+ever name one of them, and that evidence lands on the canonical row: aliases are
+searchable with `symbols find` and none of them is listed as unexplained
+([#2672](https://github.com/FastLED/fbuild/issues/2672)).
 
 - `disassembly`: an address-qualified symbol annotation in the final ELF's
   disassembly, which may be a code or data reference, not necessarily a call.

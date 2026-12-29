@@ -19,6 +19,7 @@
 //! no fs I/O for tool invocation) so it can be unit-tested without a
 //! cross toolchain. Subprocess drivers live in `fbuild_build`.
 
+mod aliases;
 mod allocated;
 pub mod check;
 mod coverage;
@@ -74,6 +75,15 @@ pub use rollup::{RollupRow, Rollups};
 
 use crate::MemoryRegion;
 
+/// Another name for the same bytes as a canonical row (FastLED/fbuild#2683).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SymbolAlias {
+    /// Mangled name `nm` printed for this address.
+    pub mangled: String,
+    /// Demangled name (== mangled for C symbols).
+    pub demangled: String,
+}
+
 /// A single live symbol with full attribution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FineGrainedSymbol {
@@ -99,6 +109,12 @@ pub struct FineGrainedSymbol {
     /// (FastLED/fbuild#2682).
     #[serde(default)]
     pub size_inferred: bool,
+    /// Other names `nm` printed at this same address and size: one
+    /// constructor under `C1`/`C2`, a newlib reentrant alias, a handler
+    /// table entry many names point at (FastLED/fbuild#2683). The row
+    /// itself is the canonical name; lookup searches the aliases too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<SymbolAlias>,
     /// The one region this row counts in for `total_flash` / `total_ram`,
     /// mostly from `sym_type`. Code that runs from RAM is `flash` and
     /// initialised data is `ram`; `in_image` and `in_ram` give both facts.
@@ -573,6 +589,7 @@ pub fn build_fine_grained_map_with_synth(
         let referenced_by = cross_referencing_tu(cref, &mangled, sym_type);
         let attribution = attributed_range(&index, &place, addr);
         symbols.push(FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled,
             demangled,
             address: addr,
@@ -606,6 +623,7 @@ pub fn build_fine_grained_map_with_synth(
         };
         let referenced_by = cref.get(mangled).cloned().unwrap_or_default();
         symbols.push(FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: mangled.clone(),
             demangled: demangled.clone(),
             address: r.addr,
@@ -626,6 +644,7 @@ pub fn build_fine_grained_map_with_synth(
             called_by: Vec::new(),
         });
     }
+    aliases::merge_alias_rows(&mut symbols);
     symbols.sort_by(report_order);
     let mut map = FineGrainedSymbolMap {
         reference_analysis: ReferenceAnalysis::default(),

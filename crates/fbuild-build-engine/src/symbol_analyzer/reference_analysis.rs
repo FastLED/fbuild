@@ -60,12 +60,25 @@ impl NmRows {
             let start = normalized(symbol.address, arm);
             let row = SymbolIdentity::from(symbol);
             exact.insert((symbol.mangled.clone(), start), row.clone());
+            // An alias is the same bytes under another name, so a disassembly
+            // or literal-pool annotation naming it resolves to the canonical
+            // row instead of vanishing (FastLED/fbuild#2683).
+            for alias in &symbol.aliases {
+                exact.insert((alias.mangled.clone(), start), row.clone());
+            }
             if symbol.size > 0 {
                 ranges.entry(symbol.mangled.clone()).or_default().push((
                     start,
                     start + symbol.size,
                     row.clone(),
                 ));
+                for alias in &symbol.aliases {
+                    ranges.entry(alias.mangled.clone()).or_default().push((
+                        start,
+                        start + symbol.size,
+                        row.clone(),
+                    ));
+                }
             }
             let rank = if matches!(symbol.sym_type, 'T' | 't' | 'W' | 'w') {
                 0

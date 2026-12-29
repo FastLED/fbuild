@@ -213,6 +213,7 @@ fn format_markdown_report_emits_tables() {
         attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
+                aliases: Vec::new(),
                 mangled: "_Z3fooi".into(),
                 demangled: "foo(int)".into(),
                 address: 0x1000,
@@ -232,6 +233,7 @@ fn format_markdown_report_emits_tables() {
                 called_by: Vec::new(),
             },
             FineGrainedSymbol {
+                aliases: Vec::new(),
                 mangled: "_Z3barv".into(),
                 demangled: "bar()".into(),
                 address: 0x2000,
@@ -284,6 +286,7 @@ fn format_markdown_report_escapes_pipes_in_symbol_names() {
         rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "_ZorRKiS_".into(),
             demangled: "operator|(int const&, int const&)".into(),
             address: 0x1000,
@@ -330,6 +333,7 @@ fn format_markdown_report_renders_referenced_by_column() {
         rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "_vfprintf_r".into(),
             demangled: "_vfprintf_r".into(),
             address: 0x4000,
@@ -407,6 +411,7 @@ fn markdown_report_with_graphs_embeds_dot_blocks_for_top_symbols() {
         rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "_vfprintf_r".into(),
             demangled: "_vfprintf_r".into(),
             address: 0x4000,
@@ -472,6 +477,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
         FineGrainedSymbol, FineGrainedSymbolMap, GraphConfig, SectionBytes, SymbolReference,
     };
     let root = FineGrainedSymbol {
+        aliases: Vec::new(),
         mangled: "_Z13ClocklessIdf5v".into(),
         demangled: "ClocklessIdf5".into(),
         address: 0x1000,
@@ -498,6 +504,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
     };
     let callees = vec![
         FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "esp_log_write".into(),
             demangled: "esp_log_write".into(),
             address: 0x2000,
@@ -522,6 +529,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             called_by: Vec::new(),
         },
         FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "rmt_tx_start".into(),
             demangled: "rmt_tx_start".into(),
             address: 0x3000,
@@ -544,6 +552,7 @@ fn markdown_report_emits_dual_ranked_callees_subtable() {
             called_by: Vec::new(),
         },
         FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "fl_lerp8".into(),
             demangled: "fl_lerp8".into(),
             address: 0x4000,
@@ -629,6 +638,7 @@ fn markdown_report_legacy_path_skips_graph_blocks() {
         rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "main".into(),
             demangled: "main".into(),
             address: 0x4000,
@@ -675,6 +685,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
         attribution: Default::default(),
         symbols: vec![
             FineGrainedSymbol {
+                aliases: Vec::new(),
                 mangled: "big".into(),
                 demangled: "big".into(),
                 address: 0x1000,
@@ -694,6 +705,7 @@ fn sidecar_dot_files_written_for_symbols_above_min_bytes() {
                 called_by: Vec::new(),
             },
             FineGrainedSymbol {
+                aliases: Vec::new(),
                 mangled: "tiny".into(),
                 demangled: "tiny".into(),
                 address: 0x2000,
@@ -761,6 +773,7 @@ fn sidecar_disabled_writes_nothing() {
         rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "x".into(),
             demangled: "x".into(),
             address: 0x1000,
@@ -813,6 +826,7 @@ fn format_markdown_report_referenced_by_empty_renders_dash() {
         rollups: Default::default(),
         attribution: Default::default(),
         symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
             mangled: "main".into(),
             demangled: "main".into(),
             address: 0x4000,
@@ -887,6 +901,26 @@ fn reports_state_once_when_the_map_has_no_cross_reference_table() {
     no_map.map_path = None;
     assert!(!lacks_cross_reference_table(&no_map));
     assert!(!format_text_report(&no_map, 5).contains(NO_CREF_TABLE_NOTICE));
+}
+
+/// A canonical row that collapsed `nm`'s other names says so in both
+/// reports, so a reader does not take the list as complete (#2683).
+#[test]
+fn alias_rows_are_announced_in_the_text_and_markdown_tables() {
+    let map = fbuild_core::symbol_analysis::build_fine_grained_map(
+        "x.elf".into(),
+        None,
+        vec![
+            (0x100, 64, 'T', "kept_name".into()),
+            (0x100, 64, 'T', "other_name".into()),
+        ],
+        vec!["kept_name".into(), "other_name".into()],
+        vec![],
+    );
+    let text = format_text_report(&map, 5);
+    assert!(text.contains("kept_name (+1 aliases)"), "{text}");
+    let markdown = format_markdown_report(&map, 5);
+    assert!(markdown.contains("`kept_name` (+1 aliases)"), "{markdown}");
 }
 
 // ---- FastLED/fbuild#1456: image_flash from section headers ----
