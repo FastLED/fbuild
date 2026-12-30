@@ -170,6 +170,7 @@
       color: var(--muted);
       margin: 10px 0 6px;
     }
+    #tail > span { display: block; }
     #tail {
       margin: 0;
       max-height: 140px;
@@ -232,6 +233,26 @@
   </div>
 
   <script id="jsonl-stream">
+  // Animation frames stop in background tabs. Bound the queue even then.
+  class PendingLines {
+    constructor(limit) {
+      this.limit = limit;
+      this.lines = [];
+    }
+
+    push(line) {
+      if (this.lines.length === this.limit) this.lines.shift();
+      this.lines.push(line.slice(0, 8192));
+    }
+
+    take() {
+      if (!this.lines.length) return null;
+      const batch = this.lines;
+      this.lines = [];
+      return batch;
+    }
+  }
+
   // Browser-side display state only. The serial monitor keeps its original lines.
   class PlotStream {
     constructor(limit) {
@@ -408,13 +429,23 @@
       dirty = true;
     }
 
-    function appendTail(line) {
+    const pending = new PendingLines(MAX_TAIL_LINES);
+
+    function flushTail() {
+      const lines = pending.take();
+      if (!lines) return;
+      // Measure once before changing the DOM. Keep surviving lines intact so
+      // the browser can anchor the scroll position when reading older logs.
       const atBottom = tailEl.scrollTop + tailEl.clientHeight >= tailEl.scrollHeight - 4;
-      tailEl.textContent += line.slice(0, 8192) + "\n";
-      const lines = tailEl.textContent.split("\n");
-      if (lines.length > MAX_TAIL_LINES) {
-        tailEl.textContent = lines.slice(lines.length - MAX_TAIL_LINES).join("\n");
+      const batch = document.createDocumentFragment();
+      for (const line of lines) {
+        const entry = document.createElement("span");
+        entry.textContent = line + "\n";
+        batch.appendChild(entry);
       }
+      const excess = tailEl.childElementCount + lines.length - MAX_TAIL_LINES;
+      for (let i = 0; i < excess; i++) tailEl.firstElementChild.remove();
+      tailEl.appendChild(batch);
       if (atBottom) tailEl.scrollTop = tailEl.scrollHeight;
     }
 
@@ -422,6 +453,7 @@
       stream.clear();
       series = new Map();
       seriesOrder = [];
+      pending.take();
       tailEl.textContent = "";
       dirty = true;
       if (paused) drawChart();
@@ -525,7 +557,10 @@
         c.lineWidth = 1.8;
         c.beginPath();
         values.forEach((v, j) => {
-          if (digital[i] && j) c.lineTo(x(j), y(values[j - 1]));
+          if (digital[i] && j) {
+            if (v === values[j - 1] && j < values.length - 1) return;
+            if (v !== values[j - 1]) c.lineTo(x(j), y(values[j - 1]));
+          }
           c.lineTo(x(j), y(v));
         });
         c.stroke();
@@ -651,6 +686,7 @@
     }
 
     function animationLoop() {
+      flushTail();
       if (dirty && !paused) {
         drawChart();
         dirty = false;
@@ -720,7 +756,7 @@
             break;
           case "data":
             for (const line of msg.lines || []) {
-              appendTail(line);
+              pending.push(line);
               if (format.value === "jsonl") {
                 stream.read(line);
                 dirty = true;
