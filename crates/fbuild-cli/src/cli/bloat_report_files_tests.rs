@@ -46,7 +46,12 @@ fn a_project_input_lands_under_its_own_build_tree() {
         .join("bloat-report");
     assert_eq!(dir, expected);
     // The layout, spelled out: `<project>/.fbuild/build/uno/bloat-report`.
-    assert!(dir.as_path().starts_with(project.path()));
+    // Containment judged through the normalized comparison, not a raw
+    // component-string prefix (#952).
+    assert!(
+        dir.relative_to(&NormalizedPath::new(project.path()))
+            .is_some()
+    );
     assert!(
         dir.as_path().ends_with(
             Path::new(FBUILD_DIR_NAME)
