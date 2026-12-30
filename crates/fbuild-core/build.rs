@@ -21,6 +21,12 @@ fn main() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let manifest_dir = Path::new(&manifest_dir);
     stamp_embedded_assets(manifest_dir);
+    // The Linux profiler matches mapped and on-disk ELF build IDs. Linkers
+    // vary in whether they emit one by default. Give the integration tests
+    // their own identity independent of the host's shared libraries (#2762).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-arg-tests=-Wl,--build-id");
+    }
     println!("cargo:rerun-if-changed=build.rs");
 }
 
