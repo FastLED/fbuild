@@ -160,7 +160,7 @@ pub const SYMBOLS_GRAPH_EXCLUDE_DEFAULT: &str = "";
 /// The nested subcommands under `fbuild bloat`, in the order the shorthand
 /// error message lists them. Also drives the argv rewrite for
 /// `fbuild <dir> bloat <action> ...`.
-pub const BLOAT_SUBCOMMANDS: &[&str] = &["graph", "lookup"];
+pub const BLOAT_SUBCOMMANDS: &[&str] = &["graph", "lookup", "retained", "diff"];
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -1310,10 +1310,12 @@ pub enum DaemonAction {
 }
 
 /// Subcommands under `fbuild bloat`. The parent enum lives so
-/// `bloat`-themed actions cohabit cleanly: `graph` (fbuild #463) and
-/// `lookup` ship today, and the report itself is the parent command's
-/// shorthand (`fbuild bloat <input>`). `diff` and a CI budget gate are
-/// still outstanding — FastLED/fbuild#2654.
+/// `bloat`-themed actions cohabit cleanly: `graph` (fbuild #463),
+/// `lookup`, `retained` (#2676) and `diff` ship today, and the report
+/// itself is the parent command's shorthand (`fbuild bloat <input>`).
+/// The CI budget gate lives on `fbuild symbols --max-image-flash`
+/// (#2661); what is still outstanding on #2654 is the `build --bloat`
+/// alias, the default output directory and the #442 end-to-end test.
 #[derive(Subcommand)]
 pub enum BloatCmd {
     /// Render a Graphviz `.dot` back-reference graph rooted at one
@@ -1412,6 +1414,37 @@ pub enum BloatCmd {
     /// and nothing else; diagnostics go to stderr. Exit codes: 0 hit,
     /// 1 miss, 2 ambiguous (several rows matched; re-run with a
     /// qualified `name@0xADDRESS`).
+    /// Per-symbol delta between two bloat reports: `added` / `removed` /
+    /// `grew` / `shrunk` rows plus the net flash and RAM change.
+    ///
+    /// Each input may be a `report.json` written by `fbuild symbols --json`,
+    /// an ELF, or a project directory — the same resolution as `fbuild
+    /// bloat` itself, so two reports can be diffed without re-running the
+    /// analyzer (FastLED/fbuild#2654, phase 4 of #434, #440).
+    Diff {
+        /// Report A: `report.json`, an ELF, or a project directory.
+        a: String,
+        /// Report B, same forms as A.
+        b: String,
+        /// Pick this environment when an input is a project directory.
+        #[arg(short = 'e', long)]
+        environment: Option<String>,
+        /// Rows to show in the text table (0 keeps every row).
+        #[arg(long, default_value_t = SYMBOLS_TOP_DEFAULT)]
+        top: usize,
+        /// Write the structured delta report to PATH as JSON.
+        #[arg(long)]
+        json: Option<String>,
+        /// Cross-toolchain `nm` (auto-resolved when omitted).
+        #[arg(long)]
+        nm: Option<String>,
+        /// Cross-toolchain `c++filt` (derived from `nm` stem when omitted).
+        #[arg(long = "cppfilt")]
+        cppfilt: Option<String>,
+        /// Path to a `build_info.json` that carries toolchain paths.
+        #[arg(long = "build-info")]
+        build_info: Option<String>,
+    },
     #[command(group = clap::ArgGroup::new("lookup_key").required(true))]
     Lookup {
         /// ELF file OR project directory (same resolution as

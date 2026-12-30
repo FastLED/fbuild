@@ -1,6 +1,8 @@
 //! Unit tests for CLI argument normalization and `fbuild ci` parsing.
 
-use super::args::{BloatCmd, Cli, Commands, DaemonAction, IdeAction, rewrite_argv};
+use super::args::{
+    BLOAT_SUBCOMMANDS, BloatCmd, Cli, Commands, DaemonAction, IdeAction, rewrite_argv,
+};
 use super::compile_many::{build_ci_pio_env, normalize_ci_sketch_entry, normalize_ci_sketches};
 use clap::{CommandFactory, Parser};
 
@@ -937,4 +939,52 @@ fn rewrite_argv_puts_the_dir_after_a_nested_action() {
 fn rewrite_argv_leaves_a_plain_command_alone() {
     let args = vec!["fbuild".into(), "build".into(), "proj".into()];
     assert_eq!(rewrite_argv(args.clone()), args);
+}
+
+// ---------- `fbuild bloat diff` (FastLED/fbuild#2654, #440) ----------
+
+#[test]
+fn bloat_diff_takes_two_report_positionals() {
+    let cli = Cli::try_parse_from([
+        "fbuild",
+        "bloat",
+        "diff",
+        "before.json",
+        "after.json",
+        "--json",
+        "delta.json",
+        "--top",
+        "5",
+    ])
+    .expect("parse");
+    match cli.command {
+        Some(Commands::Bloat {
+            cmd:
+                Some(BloatCmd::Diff {
+                    a,
+                    b,
+                    top,
+                    json,
+                    environment,
+                    nm,
+                    cppfilt,
+                    build_info,
+                }),
+            ..
+        }) => {
+            assert_eq!(a, "before.json");
+            assert_eq!(b, "after.json");
+            assert_eq!(top, 5);
+            assert_eq!(json.as_deref(), Some("delta.json"));
+            assert!(environment.is_none() && nm.is_none() && cppfilt.is_none());
+            assert!(build_info.is_none());
+        }
+        _ => panic!("expected Commands::Bloat with BloatCmd::Diff"),
+    }
+}
+
+#[test]
+fn the_bloat_shorthand_error_names_diff_and_retained() {
+    assert!(BLOAT_SUBCOMMANDS.contains(&"diff"));
+    assert!(BLOAT_SUBCOMMANDS.contains(&"retained"));
 }

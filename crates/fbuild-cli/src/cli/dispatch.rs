@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::{daemon_client, lib_select, mcp, output, update_check};
 
 use super::args::{BloatCmd, Commands, IdeAction, resolve_project_dir, rewrite_args};
+use super::bloat_diff::run_bloat_diff;
 use super::bloat_lookup::run_bloat_lookup;
 use super::bloat_retained::run_bloat_retained;
 use super::boards::run_boards;
@@ -239,6 +240,16 @@ pub async fn async_main() {
                 cppfilt,
                 build_info,
             }) => run_bloat_retained(input, top, json, map, nm, cppfilt, build_info).await,
+            Some(BloatCmd::Diff {
+                a,
+                b,
+                environment,
+                top,
+                json,
+                nm,
+                cppfilt,
+                build_info,
+            }) => run_bloat_diff(a, b, environment, nm, cppfilt, build_info, top, json).await,
             Some(BloatCmd::Lookup {
                 input,
                 symbol,
