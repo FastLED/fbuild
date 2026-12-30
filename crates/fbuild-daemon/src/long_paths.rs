@@ -76,7 +76,7 @@ async fn apply_operation_policy(
 fn is_package_operation(path: &str) -> bool {
     matches!(
         path,
-        "/api/build" | "/api/deploy" | "/api/test-emu" | "/api/install-deps"
+        "/api/build" | "/api/compile-many" | "/api/deploy" | "/api/test-emu" | "/api/install-deps"
     )
 }
 

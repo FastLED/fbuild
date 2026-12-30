@@ -23,7 +23,8 @@
 //! about what the flags meant.
 
 /// What this build may use from fbuild's prebuilt artifact store.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PrebuiltPolicy {
     /// `--no-prebuilt-libs` / `FBUILD_NO_PREBUILT_LIBS`: nothing prebuilt.
     Disabled,

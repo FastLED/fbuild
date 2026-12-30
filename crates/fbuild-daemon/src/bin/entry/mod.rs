@@ -408,6 +408,7 @@ async fn run_async(
     // exiting daemon never begins a build it would abandon.
     let operation_routes = Router::new()
         .route("/api/build", post(operations::build))
+        .route("/api/compile-many", post(operations::compile_many))
         .route("/api/deploy", post(operations::deploy))
         .route("/api/deploy/ota", post(operations::deploy_ota))
         .route("/api/monitor", post(operations::monitor))

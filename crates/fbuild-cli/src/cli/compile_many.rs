@@ -89,12 +89,7 @@ pub(super) fn report_ci_build_dir(build_dir: Option<&str>) {
 
 /// Handler for `fbuild compile-many` (FastLED/fbuild#238).
 ///
-/// Runs the two-stage compile-many primitive in-process via the existing
-/// `fbuild-build` orchestrator. We bypass the daemon here on purpose: the
-/// design goal of #238 is "one process, one toolchain load, one LDF run,
-/// one framework build" — so all stage-1 + stage-2 work happens in this
-/// process, parallelism is driven by the `compile_many` thread pool, and
-/// no per-sketch daemon round-trip is incurred.
+/// Keep both stages together in the daemon that owns the compiler cache.
 pub struct CompileManyArgs {
     pub board: String,
     pub framework_jobs: Option<usize>,
@@ -109,9 +104,8 @@ pub struct CompileManyArgs {
     pub pio_env: std::collections::HashMap<String, String>,
 }
 
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub async fn run_compile_many(args: CompileManyArgs) -> fbuild_core::Result<()> {
-    use fbuild_build::compile_many::{CompileManyRequest, Stage, compile_many};
+    use fbuild_build::compile_many::CompileManyRequest;
 
     let CompileManyArgs {
         board,
@@ -134,12 +128,17 @@ pub async fn run_compile_many(args: CompileManyArgs) -> fbuild_core::Result<()> 
         fbuild_core::BuildProfile::Release
     };
 
-    let sketches: Vec<std::path::PathBuf> =
-        sketches.into_iter().map(std::path::PathBuf::from).collect();
+    // The daemon's working directory need not match the CLI's.
+    let mut projects = Vec::with_capacity(sketches.len());
+    for sketch in &sketches {
+        projects.push(std::path::PathBuf::from(
+            super::build::normalize_path(sketch).await?,
+        ));
+    }
 
     let req = CompileManyRequest {
         board: board.clone(),
-        sketches: sketches.clone(),
+        sketches: projects,
         framework_jobs,
         sketch_jobs,
         profile,
@@ -164,10 +163,43 @@ pub async fn run_compile_many(args: CompileManyArgs) -> fbuild_core::Result<()> 
         effective_sketch,
     ));
 
-    // `compile_many` is async (driving per-stage tokio fanout). Await it
-    // directly — the runtime is already multi-threaded.
-    let result = compile_many(req).await?;
+    let result = send_batch(&req).await?;
+    report_results(&result, diag_stage2)
+}
 
+async fn send_batch(
+    req: &fbuild_build::compile_many::CompileManyRequest,
+) -> fbuild_core::Result<fbuild_build::compile_many::CompileManyResult> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Reply {
+        Batch {
+            #[serde(flatten)]
+            result: fbuild_build::compile_many::CompileManyResult,
+            stderr: Option<String>,
+        },
+        Rejected {
+            message: String,
+        },
+    }
+    crate::daemon_client::ensure_daemon_running().await?;
+    let client = crate::daemon_client::DaemonClient::new();
+    match client.post_operation("/api/compile-many", req).await? {
+        Reply::Batch { result, stderr } => {
+            if let Some(warning) = stderr {
+                crate::output::visible_warning(warning);
+            }
+            Ok(result)
+        }
+        Reply::Rejected { message } => Err(fbuild_core::FbuildError::BuildFailed(message)),
+    }
+}
+
+fn report_results(
+    result: &fbuild_build::compile_many::CompileManyResult,
+    diag_stage2: bool,
+) -> fbuild_core::Result<()> {
+    use fbuild_build::compile_many::Stage;
     // Per-sketch result map suitable for the bench summary.
     output::result("");
     output::result("compile-many results:");

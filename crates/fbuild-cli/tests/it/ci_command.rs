@@ -105,3 +105,59 @@ fn ci_without_sketches_is_a_usage_error() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+/// Exercise the production CLI, without the test harness installing its own
+/// compile backend (#2760). Both stages start with a fresh project directory.
+#[test]
+#[ignore = "requires the AVR toolchain and a matching sibling fbuild-daemon binary"]
+fn batch_commands_compile_both_stages() {
+    let root = tempfile::tempdir().expect("temporary project root");
+    for name in ["first", "second"] {
+        let project = root.path().join(name);
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(
+            project.join("platformio.ini"),
+            "[env:uno]\nplatform = atmelavr\nboard = uno\nframework = arduino\n",
+        )
+        .unwrap();
+    }
+    for (command, first, second) in [
+        ("ci", "first", "second"),
+        ("compile-many", "second", "first"),
+    ] {
+        for name in [first, second] {
+            std::fs::write(
+                root.path().join(name).join("src/main.cpp"),
+                format!("#include <Arduino.h>\nvoid setup() {{ Serial.begin(9600); Serial.print(\"{command}-{name}\"); }}\nvoid loop() {{}}\n"),
+            )
+            .unwrap();
+        }
+        // allow-direct-spawn: real production CLI with a developer daemon.
+        let output = Command::new(env!("CARGO_BIN_EXE_fbuild"))
+            .env("FBUILD_DEV_MODE", "1")
+            .current_dir(root.path())
+            .args([command, "--board", "uno", first, second])
+            .output()
+            .expect("spawn fbuild");
+        let log = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{command} failed: {log}");
+        for (stage, name) in [("stage1", first), ("stage2", second)] {
+            assert!(
+                log.lines()
+                    .any(|line| line.contains(&format!("[{stage}] OK")) && line.contains(name)),
+                "{log}"
+            );
+            let dir = fbuild_paths::BuildLayout::new(
+                root.path().join(name),
+                "uno".into(),
+                fbuild_core::BuildProfile::Release,
+            )
+            .resolve();
+            assert!(dir.join("firmware.elf").is_file(), "{dir:?}: {log}");
+        }
+    }
+}
