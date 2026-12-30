@@ -3,6 +3,7 @@
 //! graph separately, so these modules share one link instead.
 
 mod bloat_budget;
+mod bloat_esp32s3_end_to_end;
 mod bloat_lookup;
 mod build_stamp;
 mod ci_command;
