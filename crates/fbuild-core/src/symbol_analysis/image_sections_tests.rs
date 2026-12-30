@@ -442,3 +442,85 @@ fn tbss_takes_no_ram_and_hides_no_bss_variable() {
     let first = table.place_symbol(0x2000_1300, 'B').unwrap();
     assert_eq!(first.section.as_deref(), Some(".bss"));
 }
+
+/// Equal byte counts must not reorder between runs (FastLED/fbuild#2674):
+/// the same rows fed in a different order roll up identically, and ties land
+/// in `(archive, object, output_section)` order, so two `report.json` files
+/// of the same build diff cleanly instead of shuffling tied entries.
+#[test]
+fn equal_byte_counts_roll_up_in_one_order_whatever_the_input_order() {
+    let table = SectionTable::new(
+        vec![
+            section(".text", 0x1000, 0x1000, 0x400, X),
+            section(".rodata", 0x2000, 0x2000, 0x100, X),
+        ],
+        false,
+    );
+    let row =
+        |archive: Option<&str>, object: &str, addr: u64, bytes: u64, out: &str| InputSectionRange {
+            addr,
+            size: bytes,
+            output_section: out.to_string(),
+            input_section: format!("{out}.{object}"),
+            merged: Vec::new(),
+            archive: archive.map(|a| a.to_string()),
+            object: object.to_string(),
+        };
+    // Five buckets tie at 0x40 and one does not, so a size-only sort is free
+    // to shuffle the five however it likes.
+    let rows = vec![
+        row(Some("libb.a"), "b.o", 0x1000, 0x40, ".text"),
+        row(None, "sketch.cpp.o", 0x1040, 0x40, ".text"),
+        row(Some("liba.a"), "z.o", 0x1080, 0x40, ".text"),
+        row(Some("liba.a"), "a.o", 0x10c0, 0x40, ".text"),
+        row(Some("liba.a"), "a.o", 0x2000, 0x40, ".rodata"),
+        row(Some("libc.a"), "c.o", 0x2040, 0x80, ".rodata"),
+    ];
+    let rolled = |rows: &[InputSectionRange]| {
+        crate::symbol_analysis::rollup_sections(rows, &table)
+            .into_iter()
+            .map(|s| (s.archive, s.object, s.output_section, s.bytes))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        (
+            Some("libc.a".to_string()),
+            "c.o".to_string(),
+            ".rodata".to_string(),
+            0x80,
+        ),
+        (None, "sketch.cpp.o".to_string(), ".text".to_string(), 0x40),
+        (
+            Some("liba.a".to_string()),
+            "a.o".to_string(),
+            ".rodata".to_string(),
+            0x40,
+        ),
+        (
+            Some("liba.a".to_string()),
+            "a.o".to_string(),
+            ".text".to_string(),
+            0x40,
+        ),
+        (
+            Some("liba.a".to_string()),
+            "z.o".to_string(),
+            ".text".to_string(),
+            0x40,
+        ),
+        (
+            Some("libb.a".to_string()),
+            "b.o".to_string(),
+            ".text".to_string(),
+            0x40,
+        ),
+    ];
+    assert_eq!(rolled(&rows), expected);
+    let reversed: Vec<_> = rows.iter().cloned().rev().collect();
+    assert_eq!(rolled(&reversed), expected);
+    let interleaved: Vec<_> = [5, 2, 0, 4, 1, 3]
+        .into_iter()
+        .map(|i| rows[i].clone())
+        .collect();
+    assert_eq!(rolled(&interleaved), expected);
+}
