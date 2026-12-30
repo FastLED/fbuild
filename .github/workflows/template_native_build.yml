@@ -91,7 +91,35 @@ permissions:
   id-token: write
 
 jobs:
+  # Keep the portable CLI and daemon on musl. Only the desktop companion
+  # needs the host's glibc WebKitGTK, built on its own architecture.
+  linux-plotter:
+    if: inputs.cargo_profile == 'dist' && contains(inputs.target, 'linux-musl')
+    runs-on: ${{ startsWith(inputs.target, 'aarch64-') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: ./.github/actions/setup-soldr
+        with:
+          cache-key-suffix: plotter-${{ inputs.target }}
+          prebuild-deps: none
+          job-status: ${{ job.status }}
+      - name: Build native Linux plotter
+        run: |
+          sudo python3 -P ci/apt_install.py libwebkit2gtk-4.1-dev libudev-dev pkg-config
+          soldr cargo build --locked --release -p fbuild-cli --features plotter-window --bin fbuild-plotter
+          strip target/release/fbuild-plotter
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plotter-${{ inputs.target }}
+          path: target/release/fbuild-plotter
+          if-no-files-found: error
+
   build:
+    needs: linux-plotter
+    if: ${{ !cancelled() && (needs.linux-plotter.result == 'success' || needs.linux-plotter.result == 'skipped') }}
     name: Build (${{ inputs.target }})
     runs-on: ${{ inputs.runner }}
     # The `dist` profile (fat LTO + codegen-units=1, release-auto only) spends
@@ -364,6 +392,21 @@ jobs:
             --target "$PYO3_TARGET" -p fbuild-python \
             --features extension-module
 
+      - name: Fetch native Linux plotter
+        if: inputs.cargo_profile == 'dist' && contains(inputs.target, 'linux-musl')
+        uses: actions/download-artifact@v8
+        with:
+          name: plotter-${{ inputs.target }}
+          path: staging
+      - name: Build native macOS or Windows plotter
+        if: inputs.cargo_profile == 'dist' && !contains(inputs.target, 'linux-musl')
+        shell: bash
+        run: |
+          soldr build --profile "$CARGO_PROFILE_NAME" --target ${{ inputs.target }} \
+            -p fbuild-cli --features plotter-window --bin fbuild-plotter
+          mkdir -p staging
+          cp target/${{ inputs.target }}/${CARGO_PROFILE_NAME}/fbuild-plotter${{ inputs.binary_ext }} staging/
+
       - name: Stage artifacts
         shell: bash
         run: |
@@ -437,7 +480,12 @@ jobs:
             [ "${{ runner.os }}" = "macOS" ] && STRIP_FLAG="-S"
           fi
           echo "Using strip: $STRIP $STRIP_FLAG"
-          for bin in staging/fbuild staging/fbuild-daemon staging/_native.abi3.so; do
+          binaries=(staging/fbuild staging/fbuild-daemon staging/_native.abi3.so)
+          if [ "$CARGO_PROFILE_NAME" = dist ]; then
+            chmod +x staging/fbuild-plotter
+            binaries+=(staging/fbuild-plotter)
+          fi
+          for bin in "${binaries[@]}"; do
             "$STRIP" "$STRIP_FLAG" "$bin" || {
               echo "::error::$STRIP $STRIP_FLAG failed on $bin"
               exit 1

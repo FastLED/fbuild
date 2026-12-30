@@ -17,6 +17,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, broadcast};
 
 mod line_buffer;
+mod plotter;
 
 const OUTPUT_BUFFER_CAP: usize = 10_000;
 const BROADCAST_CHANNEL_SIZE: usize = 1024;
@@ -107,9 +108,21 @@ fn millis_to_unix_secs(ms: u64) -> Option<f64> {
 /// Per-port output buffer shared with the background reader. Separate from
 /// `SerialSession` so we don't need `SerialSession: Clone`.
 struct PortOutputBuffer {
+    plot_header: tokio::sync::watch::Sender<Option<String>>,
     buffer: std::sync::Mutex<VecDeque<String>>,
     total_bytes_read: std::sync::atomic::AtomicU64,
     last_read_at_ms: std::sync::atomic::AtomicU64,
+}
+
+impl PortOutputBuffer {
+    fn new() -> Self {
+        Self {
+            buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
+            plot_header: tokio::sync::watch::Sender::new(None),
+            total_bytes_read: Default::default(),
+            last_read_at_ms: Default::default(),
+        }
+    }
 }
 
 /// Central serial port manager. One instance per daemon.
@@ -390,11 +403,7 @@ impl SharedSerialManager {
                     let broadcaster_tx = tx.clone();
 
                     // Create shared output buffer for the background reader
-                    let port_buf = Arc::new(PortOutputBuffer {
-                        buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
-                        total_bytes_read: std::sync::atomic::AtomicU64::new(0),
-                        last_read_at_ms: std::sync::atomic::AtomicU64::new(0),
-                    });
+                    let port_buf = Arc::new(PortOutputBuffer::new());
                     // Spawn background reader
                     let reader_handle = Self::spawn_reader(
                         port_name.clone(),
@@ -878,13 +887,7 @@ impl SharedSerialManager {
         let port_buf = self
             .output_buffers
             .entry(session_key.to_string())
-            .or_insert_with(|| {
-                Arc::new(PortOutputBuffer {
-                    buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
-                    total_bytes_read: std::sync::atomic::AtomicU64::new(0),
-                    last_read_at_ms: std::sync::atomic::AtomicU64::new(0),
-                })
-            })
+            .or_insert_with(|| Arc::new(PortOutputBuffer::new()))
             .clone();
 
         let old_reader = if let Some(mut session) = self.sessions.get_mut(session_key) {
@@ -1371,6 +1374,7 @@ impl SharedSerialManager {
                             .store(now_unix_millis(), Ordering::Relaxed);
 
                         for line in line_buffer.push(&buf[..n]) {
+                            port_buf.remember_plot_header(&line);
                             let _ = tx.send(SerialStreamEvent::Data(line.clone()));
                             if let Ok(mut ob) = port_buf.buffer.lock() {
                                 if ob.len() >= OUTPUT_BUFFER_CAP {

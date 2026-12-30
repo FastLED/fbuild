@@ -96,12 +96,16 @@ import sysconfig
 import time
 import zipfile
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TARGET_BINARY_NAME = "fbuild.exe" if sys.platform == "win32" else "fbuild"
 TARGET_DAEMON_NAME = "fbuild-daemon.exe" if sys.platform == "win32" else "fbuild-daemon"
+TARGET_PLOTTER_NAME = (
+    "fbuild-plotter.exe" if sys.platform == "win32" else "fbuild-plotter"
+)
 STAGED_BIN_DIR = REPO_ROOT / "ci" / "bin"
 STAGED_BINARY_PATH = STAGED_BIN_DIR / TARGET_BINARY_NAME
 STAGED_DAEMON_PATH = STAGED_BIN_DIR / TARGET_DAEMON_NAME
@@ -492,9 +496,30 @@ def _staged_artifact_is_current(path: Path) -> bool:
     return True
 
 
+@cache
+def _build_plotter_window() -> bool:
+    """Keep source installs usable on headless Linux without WebKit headers."""
+    if sys.platform != "linux":
+        return sys.platform in {"win32", "darwin"}
+    pkg_config = shutil.which("pkg-config")
+    if not pkg_config:
+        return False
+    probe = subprocess.run(
+        [pkg_config, "--exists", "gtk+-3.0", "webkit2gtk-4.1"], check=False
+    )
+    return probe.returncode == 0
+
+
+def _staged_paths() -> list[Path]:
+    paths = [STAGED_BINARY_PATH, STAGED_DAEMON_PATH, STAGED_NATIVE_EXT_PATH]
+    if _build_plotter_window():
+        paths.append(STAGED_BIN_DIR / TARGET_PLOTTER_NAME)
+    return paths
+
+
 def _current_profile_stamp() -> str:
     """Stamp identifying which cargo profile produced the staged artifacts."""
-    return f"v1 {_profile_subdir()}"
+    return f"v1 {_profile_subdir()}" + (" plotter" if _build_plotter_window() else "")
 
 
 def _staged_profile_is_current() -> bool:
@@ -514,17 +539,10 @@ def _staged_profile_is_current() -> bool:
 
 
 def _staged_artifacts_are_current() -> bool:
-    """True only when all three staged artifacts match this build request."""
+    """True only when all requested artifacts match this build request."""
     if not _staged_profile_is_current():
         return False
-    return all(
-        _staged_artifact_is_current(path)
-        for path in (
-            STAGED_BINARY_PATH,
-            STAGED_DAEMON_PATH,
-            STAGED_NATIVE_EXT_PATH,
-        )
-    )
+    return all(_staged_artifact_is_current(path) for path in _staged_paths())
 
 
 def _atomic_copy(src: Path, dst: Path) -> None:
@@ -549,7 +567,7 @@ def _write_profile_stamp() -> None:
 
 def _assert_staged_payload() -> None:
     """Refuse to wrap a missing or empty artifact in a wheel."""
-    for path in (STAGED_BINARY_PATH, STAGED_DAEMON_PATH, STAGED_NATIVE_EXT_PATH):
+    for path in _staged_paths():
         try:
             size = path.stat().st_size
         except FileNotFoundError:
@@ -820,6 +838,8 @@ def _build_fbuild_binaries() -> tuple[Path, Path]:
         "fbuild-daemon",
         "--message-format=json-render-diagnostics",
     ]
+    if _build_plotter_window():
+        cmd.extend(["--features", "fbuild-cli/plotter-window"])
     if _use_release_profile():
         cmd.insert(3, "--release")
     sys.stderr.write(f"  $ {' '.join(cmd)}\n")
@@ -896,6 +916,11 @@ def _stage_artifacts() -> None:
     # the next run adopts as fresh.
     _atomic_copy(binary_path, STAGED_BINARY_PATH)
     _atomic_copy(daemon_path, STAGED_DAEMON_PATH)
+    if _build_plotter_window():
+        _atomic_copy(
+            binary_path.with_name(TARGET_PLOTTER_NAME),
+            STAGED_BIN_DIR / TARGET_PLOTTER_NAME,
+        )
     # FastLED/fbuild#829: the PyO3 extension is staged alongside so
     # `from fbuild import ...` works after a source/editable install.
     cdylib_path = _build_fbuild_python()
@@ -1033,6 +1058,10 @@ def _write_wheel(wheel_directory: str, add_payload) -> str:
     data = f"{_NAME}-{_version()}.data/scripts"
     writer.add_file(f"{data}/{TARGET_BINARY_NAME}", STAGED_BINARY_PATH, True)
     writer.add_file(f"{data}/{TARGET_DAEMON_NAME}", STAGED_DAEMON_PATH, True)
+    if _build_plotter_window():
+        writer.add_file(
+            f"{data}/{TARGET_PLOTTER_NAME}", STAGED_BIN_DIR / TARGET_PLOTTER_NAME, True
+        )
     add_payload(writer)
     dist_info = _dist_info()
     writer.add_bytes(f"{dist_info}/METADATA", _metadata())

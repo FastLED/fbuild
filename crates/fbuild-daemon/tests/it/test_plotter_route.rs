@@ -60,6 +60,8 @@ async fn plotter_route_serves_html_page() {
         "must use the existing serial monitor websocket"
     );
     assert!(body.contains("<title>fbuild Serial Plotter</title>"));
+    assert!(body.contains("color-scheme: dark;"));
+    assert!(!body.contains("prefers-color-scheme"));
 }
 
 /// Exercise the exact dependency-free parser embedded in the served page.

@@ -597,7 +597,11 @@ pub async fn async_main() {
             let project_dir = resolve_project_dir(project_dir, &top_level_project_dir);
             run_debug(project_dir, environment, no_flash, port).await
         }
-        Some(Commands::Plotter { port }) => run_plotter(port).await,
+        Some(Commands::Plotter {
+            port,
+            browser,
+            native,
+        }) => run_plotter(port, browser, native).await,
         Some(Commands::BuildProgress) => run_build_progress().await,
         Some(Commands::Boards) => run_boards().await,
         Some(Commands::Libraries {

@@ -192,6 +192,10 @@ DEFERRED: dict[tuple[str, str], str] = {
         "the shared Spaces cache and a stdlib walker, minutes not a build lease "
         "(FastLED/fbuild#2413); its windows twin is scheduled-only"
     ),
+    ("template_native_build.yml", "linux-plotter"): (
+        "Release-only desktop companion needs architecture-matched GTK/WebKit "
+        "packages on both x64 and ARM64 Ubuntu runners"
+    ),
     ("release-auto.yml", "prepare"): "release publishing; staged separately",
     ("release-auto.yml", "publish"): "release publishing; staged separately",
     ("release-auto.yml", "build-pypi"): "release publishing; staged separately",

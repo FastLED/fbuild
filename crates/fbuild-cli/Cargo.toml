@@ -1,5 +1,6 @@
 [package]
 name = "fbuild-cli"
+default-run = "fbuild"
 description = "Command-line interface for fbuild"
 version.workspace = true
 edition.workspace = true
@@ -13,7 +14,17 @@ publish = false
 name = "fbuild"
 path = "src/main.rs"
 
+# Build the viewer separately so headless CLI binaries never link GTK/WebKit.
+[[bin]]
+name = "fbuild-plotter"
+path = "src/plotter_window.rs"
+required-features = ["plotter-window"]
+
+[features]
+plotter-window = ["dep:kernal-api", "kernal-api/tauri-webview"]
+
 [dependencies]
+kernal-api = { workspace = true, optional = true }
 fbuild-core = { path = "../fbuild-core" }
 fbuild-build = { path = "../fbuild-build" }
 fbuild-config = { path = "../fbuild-config" }

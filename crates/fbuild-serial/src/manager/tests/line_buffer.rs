@@ -143,11 +143,7 @@ async fn run_spawn_reader_with_chunks(chunks: Vec<Vec<u8>>) -> (Vec<String>, Vec
     let serial_handle: Arc<Mutex<Box<dyn serialport::SerialPort>>> =
         Arc::new(Mutex::new(Box::new(port)));
     let (tx, mut rx) = broadcast::channel(BROADCAST_CHANNEL_SIZE);
-    let port_buf = Arc::new(PortOutputBuffer {
-        buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
-        total_bytes_read: std::sync::atomic::AtomicU64::new(0),
-        last_read_at_ms: std::sync::atomic::AtomicU64::new(0),
-    });
+    let port_buf = Arc::new(PortOutputBuffer::new());
 
     let handle = SharedSerialManager::spawn_reader(
         "COM_TEST_UTF8".to_string(),

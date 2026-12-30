@@ -1,23 +1,10 @@
-//! `fbuild plotter`: open the daemon-served Serial Plotter web page
-//! (FastLED/fbuild#1076 Phase 2) in the default browser.
-//!
-//! The plotter itself is a self-contained page served by fbuild-daemon at
-//! `GET /plotter` that connects to the existing `/ws/serial-monitor`
-//! WebSocket and populates its own port selector from `/api/devices/list`
-//! (`crates/fbuild-daemon/web/plotter/index.html`). So this command's only
-//! job is: make sure the daemon is running, build the URL (optionally
-//! pinning `?port=<port>` so the page auto-attaches instead of requiring a
-//! manual pick), and hand it to the OS's default browser via
-//! [`super::build::open_in_browser`] — the same helper the avr8js emulator
-//! path (`cli::deploy`) already uses.
-//!
-//! This is deliberately a standalone tiny command rather than encoding an
-//! OS-specific "open a URL" invocation inside `.zed/tasks.json`: the
-//! generated Zed task (`fbuild ide`'s `build_fbuild_tasks`) just runs
-//! `fbuild plotter`, and the same command works for anyone not using Zed.
+//! Launch the daemon's Serial Plotter in a native window or the system browser.
+//! Both use the same page, port selector, and serial-monitor WebSocket.
 
 use crate::daemon_client;
 use crate::output;
+use fbuild_core::FbuildError;
+use fbuild_core::platform::executable;
 
 use super::build::open_in_browser;
 
@@ -47,13 +34,50 @@ fn percent_encode_query(s: &str) -> String {
     out
 }
 
-/// `fbuild plotter [--port <port>]`
-pub async fn run_plotter(port: Option<String>) -> fbuild_core::Result<()> {
-    daemon_client::ensure_daemon_running().await?;
-    let base_url = fbuild_paths::get_daemon_url();
-    let url = plotter_url(&base_url, port.as_deref());
+/// Use only the viewer installed beside this CLI. Never search the project
+/// directory or PATH for an executable to open a daemon session.
+async fn open_native(url: &str) -> fbuild_core::Result<()> {
+    let viewer = executable::current_image_sibling(executable::native_name("fbuild-plotter"))?;
+    if !viewer.is_file() {
+        return Err(FbuildError::Other(format!(
+            "native viewer missing at {viewer}"
+        )));
+    }
+    let mut cmd = fbuild_core::platform::process::tokio_command(viewer.as_os_str());
+    cmd.arg(url);
+    let status = fbuild_core::platform::process::spawn_tokio_contained(&mut cmd)?
+        .wait()
+        .await?;
+    if !status.success() {
+        return Err(FbuildError::Other(format!(
+            "native viewer exited with {status}"
+        )));
+    }
+    Ok(())
+}
 
-    output::progress(format!("Opening Serial Plotter: {}", url));
+pub async fn run_plotter(
+    port: Option<String>,
+    browser: bool,
+    native: bool,
+) -> fbuild_core::Result<()> {
+    daemon_client::ensure_daemon_running().await?;
+    let url = plotter_url(&fbuild_paths::get_daemon_url(), port.as_deref());
+    output::progress(format!("Opening Serial Plotter: {url}"));
+    if !browser {
+        match open_native(&url).await {
+            Ok(()) => {
+                output::result(url);
+                return Ok(());
+            }
+            Err(e) if native => {
+                return Err(FbuildError::Other(format!(
+                    "{e}. Try fbuild plotter --browser or open {url}"
+                )));
+            }
+            Err(e) => output::warn(format!("{e}. Trying the system browser.")),
+        }
+    }
     if let Err(e) = open_in_browser(&url).await {
         output::warn(format!("failed to open browser: {}", e));
         output::warn(format!("open this URL manually: {}", url));
@@ -65,6 +89,54 @@ pub async fn run_plotter(port: Option<String>) -> fbuild_core::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::args::{Cli, Commands};
+    use clap::Parser;
+
+    #[test]
+    fn plotter_with_no_args_has_no_port() {
+        let cli = Cli::try_parse_from(["fbuild", "plotter"]).expect("parse");
+        match cli.command {
+            Some(Commands::Plotter {
+                port: None,
+                browser: false,
+                ..
+            }) => (),
+            _ => panic!("expected Commands::Plotter"),
+        }
+    }
+
+    #[test]
+    fn plotter_port_flag_parses() {
+        let cli = Cli::try_parse_from(["fbuild", "plotter", "--port", "COM3"]).expect("parse");
+        match cli.command {
+            Some(Commands::Plotter {
+                port,
+                browser: false,
+                ..
+            }) => assert_eq!(port.as_deref(), Some("COM3")),
+            _ => panic!("expected Commands::Plotter"),
+        }
+    }
+
+    #[test]
+    fn plotter_window_selection() {
+        for flag in ["--native", "--browser"] {
+            let cli =
+                Cli::try_parse_from(["fbuild", "plotter", flag, "-p", "/dev/pts/31"]).unwrap();
+            let Some(Commands::Plotter {
+                port,
+                browser,
+                native,
+            }) = cli.command
+            else {
+                panic!("expected plotter")
+            };
+            assert_eq!(browser, flag == "--browser");
+            assert_eq!(native, !browser);
+            assert_eq!(port.as_deref(), Some("/dev/pts/31"));
+        }
+        assert!(Cli::try_parse_from(["fbuild", "plotter", "--browser", "--native"]).is_err());
+    }
 
     #[test]
     fn plotter_url_without_port() {

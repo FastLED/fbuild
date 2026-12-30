@@ -445,7 +445,7 @@ not reset, closed or flashed.
 | `fbuild clangd-config [--editor vscode\|zed] [--refresh]` | Emit `.clangd` (editor-neutral) plus per-editor project config (`.vscode/*` or `.zed/*`). `--editor` selects the emitter (default `vscode`); `--refresh` forces `compile_commands.json` regeneration even if it already exists. |
 | `fbuild ide [project_dir] [-e <env>] [--no-launch]` | Open the project as an IDE workspace on stock Zed. See [`fbuild ide`](#fbuild-ide) below. |
 | `fbuild ide select [project_dir] [-e <env>]` | Interactively (or with `-e`) choose the environment used for the IDE config, persist it, and regenerate. |
-| `fbuild plotter [-p <port>]` | Open the daemon-served Serial Plotter web page in the default browser. See [`fbuild plotter`](#fbuild-plotter) below. |
+| `fbuild plotter [-p <port>]` | Open the Serial Plotter in a native desktop window. See [`fbuild plotter`](#fbuild-plotter) below. |
 | `fbuild build-progress` | Open the daemon-served Build Progress web page in the default browser. See [`fbuild build-progress`](#fbuild-build-progress) below. |
 | `fbuild boards` | Open the daemon-served, read-only Board Manager web page in the default browser. See [`fbuild boards`](#fbuild-boards) below. |
 | `fbuild fqbn <FQBN> [--version <v>] [--arduino-data-dir <dir>] [--json] [--recipe <key>] [--prop k=v] [--sources] [--sketch <file> [--library-root <dir>]] [--compile <file> --object <file> [--run] [--include <dir>]] [--archive <core.a> --object <obj>...] [--link <name>.elf --object <obj>... [--core-archive <core.a>]] [--objcopy <name>.elf] [--upload <image> --port <port> [--protocol <p>] [--upload-verbose]] [--sketch <dir>/<name>.ino --build <DIR>] [--run]` | Resolve an Arduino FQBN against installed packages and print the normalized board/platform properties, optionally expanding one `platform.txt` recipe into the command it names, listing the core library's sources, discovering the sketch's libraries, compiling one translation unit, building the core archive, linking an executable, converting the ELF into the package's firmware images — or running the whole build. See [`fbuild fqbn`](#fbuild-fqbn) below. |
@@ -671,8 +671,7 @@ reached.
 
 ### `fbuild plotter`
 
-Open the daemon-served Serial Plotter web page in the default browser
-(FastLED/fbuild#1076 Phase 2). The page (`GET /plotter` on the daemon,
+Open the dark Serial Plotter in a native desktop window. The page (`GET /plotter` on the daemon,
 `crates/fbuild-daemon/web/plotter/index.html`) is a single self-contained
 HTML file with no external dependencies: it connects to the existing
 `/ws/serial-monitor` WebSocket (the same one `fbuild monitor` uses),
@@ -683,13 +682,26 @@ renders a live scrolling line chart on a `<canvas>` — pause/resume, clear,
 and a raw-output tail are all built in.
 
 ```bash
-fbuild plotter                # opens the page; pick a port in the UI
+fbuild plotter                # native window; pick a port in the UI
+fbuild plotter --browser      # use the system browser
+fbuild plotter --native       # require the native window
 fbuild plotter --port COM3    # pins the page to a port and auto-connects
 ```
 
-`fbuild plotter` itself does no parsing or rendering — its only job is to
-make sure the daemon is running and open `http://127.0.0.1:<daemon
-port>/plotter[?port=<port>]` in the OS default browser. `fbuild ide`
+The command starts the daemon, opens the viewer beside the CLI and waits
+until you close the window. Both modes use the same local daemon URL and
+always use the dark theme. If the viewer is missing or fails to start,
+the default command warns and tries the browser. Use `--native` to fail
+instead. Linux desktop windows require GTK 3 and WebKitGTK 4.1.
+For WebKit rendering problems on NVIDIA hardware, try
+`WEBKIT_DISABLE_COMPOSITING_MODE=1 fbuild plotter` for that session.
+
+Release wheels include the viewer. For a checkout, build the viewer beside
+the CLI with `soldr cargo build -p fbuild-cli --features plotter-window --bin fbuild-plotter`.
+Linux source installs include it when pkg-config finds the development
+files for GTK 3 and WebKitGTK 4.1.
+
+`fbuild ide`
 generates a `"fbuild: Serial Plotter"` Zed task that just runs `fbuild
 plotter` (see [`fbuild ide`](#fbuild-ide) above), so the same command works
 whether or not you're using Zed.

@@ -545,14 +545,8 @@ async fn rebind_preserves_session_and_routes_writes_to_new_handle() {
     let reader = "reader-client";
     let (tx, mut rx) = broadcast::channel(BROADCAST_CHANNEL_SIZE);
     mgr.broadcasters.insert(old_port.to_string(), tx);
-    mgr.output_buffers.insert(
-        old_port.to_string(),
-        Arc::new(PortOutputBuffer {
-            buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
-            total_bytes_read: std::sync::atomic::AtomicU64::new(0),
-            last_read_at_ms: std::sync::atomic::AtomicU64::new(0),
-        }),
-    );
+    mgr.output_buffers
+        .insert(old_port.to_string(), Arc::new(PortOutputBuffer::new()));
     let (old_fake, _old_writes) = FakeSerialPort::new(old_port);
     let mut readers = std::collections::HashSet::new();
     readers.insert(reader.to_string());

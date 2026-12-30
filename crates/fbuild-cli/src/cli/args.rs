@@ -760,11 +760,14 @@ pub enum Commands {
         #[arg(short = 'p', long)]
         port: Option<String>,
     },
-    /// Open the daemon-served Serial Plotter web page in the default
-    /// browser (FastLED/fbuild#1076 Phase 2): a live scrolling chart of
-    /// numeric values parsed from serial output, over the existing
-    /// `/ws/serial-monitor` WebSocket
+    /// Open the live Serial Plotter in a native window.
     Plotter {
+        /// Require the native window (default, without browser fallback).
+        #[arg(long, conflicts_with = "browser")]
+        native: bool,
+        /// Open in the system browser instead.
+        #[arg(long)]
+        browser: bool,
         /// Pin the page to this serial port (e.g. "COM3", "/dev/ttyUSB0")
         /// instead of requiring a manual pick in the page's port selector.
         #[arg(short = 'p', long)]
