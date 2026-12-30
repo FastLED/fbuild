@@ -11,6 +11,7 @@ in CI run `fbuild symbols --check` on every other board.
 | `ch32v003` | CH32V003 | flash at address 0, sections `.init` and `.stack` |
 | `avr_nvm` | ATmega328P, handmade | EEPROM, fuses and lock bits |
 | `rp2040_tls` | RP2040 | thread-local variables: `.tdata`, and `.bss` laid over `.tbss` |
+| `lpc804` | LPC804 | a linker-script reservation (`.heap_stack`) that is pure `*fill*` padding, and the unsized `__HeapBase` label the linker places on it |
 
 Made with `objcopy --strip-debug` and `zstd -19`. The maps keep only the link
 view without debug sections and discarded rows; directories are replaced
