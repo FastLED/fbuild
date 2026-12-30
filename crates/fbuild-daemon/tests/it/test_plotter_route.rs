@@ -64,9 +64,9 @@ async fn plotter_route_serves_html_page() {
 
 /// Exercise the exact dependency-free parser embedded in the served page.
 /// Node is only a test runtime. The shipped plotter runs in the browser.
-#[test]
+#[tokio::test]
 #[ignore = "requires Node.js to exercise the embedded browser parser (#2752)"]
-fn jsonl_sensor_stream() {
+async fn jsonl_sensor_stream() {
     let html = include_str!("../../web/plotter/index.html");
     let (_, script) = html
         .split_once(r#"<script id="jsonl-stream">"#)
@@ -110,14 +110,14 @@ fn jsonl_sensor_stream() {
         row(8);
         assert.deepEqual(p.rows,[[8]]);
     "#;
-    let output = std::process::Command::new("node")
-        .arg("-e")
-        .arg(format!("{parser}\n{cases}"))
-        .output()
-        .expect("run Node.js");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let script = format!("{parser}\n{cases}");
+    let output = fbuild_core::subprocess::run_command(
+        &["node", "-e", &script],
+        None,
+        None,
+        Some(Duration::from_secs(10)),
+    )
+    .await
+    .expect("run Node.js");
+    assert!(output.success(), "{}", output.stderr);
 }
