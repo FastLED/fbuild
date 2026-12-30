@@ -74,6 +74,13 @@ async fn jsonl_sensor_stream() {
     let (parser, _) = script.split_once("</script>").expect("end of parser");
     let cases = r#"
         const assert = require('node:assert/strict');
+        const pending = new PendingLines(3);
+        for (let i = 0; i < 5000; i++) pending.push(String(i));
+        assert.deepEqual(pending.take(), ['4997', '4998', '4999']);
+        assert.equal(pending.take(), null);
+        pending.push('x'.repeat(9000));
+        pending.push('');
+        assert.deepEqual(pending.take(), ['x'.repeat(8192), '']);
         const p = new PlotStream(2);
         const header = {plot:'header', names:['A','B'], digital:[true,false], units:['','cm']};
         const feed = o => p.read(JSON.stringify(o));
