@@ -14,6 +14,7 @@ mod bloat_budget;
 pub mod bloat_diff;
 mod bloat_dispatch;
 pub mod bloat_lookup;
+mod bloat_report_files;
 pub mod bloat_retained;
 mod bloat_symbol;
 pub mod boards;

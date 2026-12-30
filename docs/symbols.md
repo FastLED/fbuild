@@ -144,11 +144,20 @@ $ fbuild build .
 $ fbuild symbols .
 # resolves ELF via discover_elf_in_project()
 # resolves nm/c++filt via build_info.json
-# emits text report to stdout
+# prints the text report AND writes it to .fbuild/build/<env>/bloat-report/
 ```
 
 Pass `--output-dir <dir>` to drop both `report.json` and `report.md`
 into the directory side-by-side. Pass `--json <path>` for JSON only.
+
+Pass neither and the report still lands on disk, in the default
+directory: `<project>/.fbuild/build/<env>/bloat-report/` (the `-e`
+environment, else the ELF's own `build/<env>/`), or
+`<elf-parent>/bloat-report/` when you point at a bare ELF. The run ends
+with a `Written to:` block naming the two absolute paths, one per line,
+so a later tool can pick them up by path — the report sits beside the
+artefacts it describes instead of only scrolling past in a log
+(FastLED/fbuild#2654, phase 3 of #434).
 
 ## Example: PlatformIO-built ESP32-S3
 
