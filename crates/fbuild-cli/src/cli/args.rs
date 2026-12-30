@@ -353,6 +353,17 @@ pub enum Commands {
         /// but the ELF survives. See FastLED/fbuild#594.
         #[arg(long)]
         bloat_analysis: bool,
+        /// Run the bloat analyzer after a successful link and write the
+        /// default report directory
+        /// (`<project>/.fbuild/build/<env>/bloat-report/`).
+        ///
+        /// Distinct from `--bloat-analysis`, which only keeps an
+        /// over-budget ELF at link time. This re-lands phase 5 of #434
+        /// (`build --bloat`, FastLED/fbuild#2654/#441): the report covers
+        /// the ELF the build just produced, and a failed analyzer warns
+        /// without failing the build.
+        #[arg(long)]
+        bloat: bool,
     },
     /// Remove project outputs and optionally reusable or compiler caches.
     Clean {
@@ -1314,8 +1325,10 @@ pub enum DaemonAction {
 /// `lookup`, `retained` (#2676) and `diff` ship today, and the report
 /// itself is the parent command's shorthand (`fbuild bloat <input>`).
 /// The CI budget gate lives on `fbuild symbols --max-image-flash`
-/// (#2661); what is still outstanding on #2654 is the `build --bloat`
-/// alias, the default output directory and the #442 end-to-end test.
+/// (#2661) and the default output directory shipped with the report
+/// shorthand (#2751); what is still outstanding on #2654 is the #442
+/// end-to-end test, plus the `bloat`-vs-`symbols` rename ruling.
+/// `fbuild build --bloat` is the post-link entry point (#441).
 #[derive(Subcommand)]
 pub enum BloatCmd {
     /// Render a Graphviz `.dot` back-reference graph rooted at one

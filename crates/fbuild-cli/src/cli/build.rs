@@ -206,6 +206,34 @@ pub async fn run_build(
     Ok(resp.output_file)
 }
 
+/// Post-link bloat report for `fbuild build --bloat`.
+///
+/// Re-lands phase 5 of #434 (`build --bloat`, FastLED/fbuild#2654 / #441):
+/// after a green link, run the public `fbuild bloat <input>` shorthand over
+/// the project, so the report lands in the default destination #2751
+/// introduced (`<project>/.fbuild/build/<env>/bloat-report/`).
+///
+/// Analyzer failures are a warning, never an error: the build already
+/// succeeded and a missing `nm` must not turn a green build red.
+pub async fn run_post_build_bloat(
+    project_dir: &str,
+    environment: Option<&str>,
+) -> fbuild_core::Result<()> {
+    let report = super::symbols_cmd::run_bloat_report(
+        Some(project_dir.to_string()),
+        environment.map(str::to_string),
+    );
+    match report.await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            output::warn(format!(
+                "warning: post-build bloat report failed: {e} (the build itself succeeded)"
+            ));
+            Ok(())
+        }
+    }
+}
+
 /// Convert MSYS/Git-Bash paths (/c/Users/...) to native Windows paths and canonicalize.
 pub async fn normalize_path(path: &str) -> fbuild_core::Result<String> {
     let converted = if fbuild_core::platform::host::is_windows() {
@@ -308,3 +336,7 @@ mod policy_tests {
         assert_eq!(shrink_mode, ShrinkMode::Off);
     }
 }
+
+#[cfg(test)]
+#[path = "build_bloat_tests.rs"]
+mod build_bloat_tests;
