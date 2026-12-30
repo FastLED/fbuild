@@ -130,6 +130,8 @@
       height: 320px;
       background: var(--plot-bg);
     }
+    .legend[hidden] { display: none; }
+    #summary { font-size: 12px; margin: 12px 18px; overflow-wrap: anywhere; }
     .legend {
       position: absolute;
       top: 8px;
@@ -205,12 +207,16 @@
         Baud
         <input type="number" id="baud" value="115200" min="300" step="1">
       </label>
+      <label class="field">Format
+        <select id="format"><option value="arduino">Arduino</option><option value="jsonl">JSONL</option></select>
+      </label>
       <button id="connect" class="primary">Connect</button>
       <button id="disconnect" disabled>Disconnect</button>
       <button id="pause" disabled>Pause</button>
       <button id="clear">Clear</button>
     </div>
     <div class="status" id="status"><span class="dot"></span><span id="status-text">Not connected</span></div>
+    <div id="summary" hidden></div>
     <div class="chart-wrap">
       <canvas id="chart"></canvas>
       <div class="legend" id="legend"></div>
@@ -220,11 +226,64 @@
       <pre id="tail"></pre>
     </div>
     <div class="footer">
-      <div>Numeric series parsed Arduino-Serial-Plotter style: whitespace/comma-separated numbers, optional <span class="accent">name:value</span> labels.</div>
+      <div>Arduino accepts numbers and name:value pairs. JSONL plots tagged header and row objects. Other lines stay in raw output.</div>
       <div>/ws/serial-monitor</div>
     </div>
   </div>
 
+  <script id="jsonl-stream">
+  // Browser-side display state only. The serial monitor keeps its original lines.
+  class PlotStream {
+    constructor(limit) {
+      this.limit = limit;
+      this.header = null;
+      this.clear();
+    }
+
+    clear() {
+      this.rows = [];
+      this.count = 0;
+      this.invalid = 0;
+    }
+
+    read(line) {
+      if (line.length > 8192 || !line.trimStart().startsWith("{")) return;
+      let record;
+      try { record = JSON.parse(line); } catch { return; }
+      if (record.plot === "header") {
+        const next = this.schema(record);
+        if (!next) { this.invalid++; return; }
+        if (JSON.stringify(next) !== JSON.stringify(this.header)) {
+          this.header = next;
+          this.clear();
+        }
+      } else if (record.plot === "row") {
+        const row = record.values;
+        if (!this.header || !Array.isArray(row) || row.length !== this.header.names.length ||
+            !row.every((v, i) => Number.isFinite(v) && (!this.header.digital[i] || v === 0 || v === 1))) {
+          this.invalid++;
+          return;
+        }
+        this.rows.push(row);
+        if (this.rows.length > this.limit) this.rows.shift();
+        this.count++;
+      }
+    }
+
+    schema({names, units, digital, title = "", interval_ms}) {
+      const label = s => typeof s === "string" && s.length <= 80 && !/[\x00-\x1f]/.test(s);
+      if (!Array.isArray(names) || !names.length || names.length > 32 ||
+          !names.every(n => label(n) && n.trim()) || new Set(names).size !== names.length ||
+          !label(title) || (interval_ms !== undefined && !(Number.isFinite(interval_ms) && interval_ms > 0))) return null;
+      if (units === undefined) units = names.map(() => "");
+      if (digital === undefined) digital = names.map(() => false);
+      if (!Array.isArray(units) || units.length !== names.length || !units.every(label) ||
+          !Array.isArray(digital) || digital.length !== names.length ||
+          !digital.every(flag => typeof flag === "boolean")) return null;
+      return {names, units, digital, title, interval_ms};
+    }
+  }
+  </script>
   <script>
   (function () {
     "use strict";
@@ -266,6 +325,10 @@
     let ws = null;
     let clientId = "plotter-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
     let dirty = false;
+    const format = document.getElementById("format");
+    const summary = document.getElementById("summary");
+    let stream = new PlotStream(MAX_SAMPLES);
+    format.addEventListener("change", resetStream);
 
     function setStatus(text, cls) {
       statusText.textContent = text;
@@ -347,7 +410,7 @@
 
     function appendTail(line) {
       const atBottom = tailEl.scrollTop + tailEl.clientHeight >= tailEl.scrollHeight - 4;
-      tailEl.textContent += line + "\n";
+      tailEl.textContent += line.slice(0, 8192) + "\n";
       const lines = tailEl.textContent.split("\n");
       if (lines.length > MAX_TAIL_LINES) {
         tailEl.textContent = lines.slice(lines.length - MAX_TAIL_LINES).join("\n");
@@ -356,10 +419,12 @@
     }
 
     function clearAll() {
+      stream.clear();
       series = new Map();
       seriesOrder = [];
       tailEl.textContent = "";
       dirty = true;
+      if (paused) drawChart();
     }
 
     // -----------------------------------------------------------------
@@ -381,7 +446,105 @@
       return SERIES_COLORS[index % SERIES_COLORS.length];
     }
 
+    function resetStream() {
+      stream = new PlotStream(MAX_SAMPLES);
+      paused = false;
+      pauseBtn.textContent = "Pause";
+      clearAll();
+    }
+
+    function drawLanes() {
+      const {header, rows, count, invalid} = stream;
+      const lanes = header ? header.names.length : 0;
+      const height = Math.max(240, lanes * 52 + 38);
+      if (canvas.style.height !== height + "px") {
+        canvas.style.height = height + "px";
+        resizeCanvas();
+      }
+      legendEl.hidden = true;
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.width / dpr;
+      const c = ctx2d;
+      c.save();
+      c.scale(dpr, dpr);
+      c.clearRect(0, 0, w, height);
+      c.font = "12px monospace";
+      c.textBaseline = "middle";
+      c.fillStyle = "#efebe4";
+      if (!header) {
+        summary.textContent = "Waiting for a JSONL header";
+        c.fillText('Send {"plot":"header","names":["PIR"]}', 15, 30);
+        c.restore();
+        return;
+      }
+      const {title, names, digital, units, interval_ms: dt} = header;
+      summary.textContent = [title, lanes + (lanes === 1 ? " channel" : " channels"),
+        count + (count === 1 ? " sample" : " samples"),
+        dt && dt + " ms / sample", invalid && invalid + " rejected"].filter(Boolean).join("   ·   ");
+      const left = Math.min(164, w * 0.31);
+      const right = w - Math.min(118, w * 0.23);
+      const lane = (height - 36) / lanes;
+      const span = Math.max(1, rows.length - 1);
+      const x = i => left + (right - left) * i / span;
+      c.font = "11px monospace";
+      for (let tick = 0; tick <= 4; tick++) {
+        const px = x(span * tick / 4);
+        c.fillStyle = "#ffffff18";
+        c.fillRect(px, 8, 1, height - 40);
+        c.textAlign = "center";
+        c.fillStyle = "#c8c3bc";
+        const ago = Math.round((rows.length - 1) * (4 - tick) / 4);
+        if (rows.length > 1 && (tick === 4 || ago > 0)) {
+          c.fillText(!ago ? "latest" : dt ? "-" + +(ago * dt / 1000).toFixed(3) + " s" : "-" + ago, px, height - 15);
+        }
+      }
+      names.forEach((name, i) => {
+        const mid = 5 + (i + 0.5) * lane;
+        const color = colorFor(i);
+        const values = rows.map(row => row[i]);
+        const last = values[values.length - 1];
+        const low = digital[i] ? 0 : Math.min(...values);
+        const high = digital[i] ? 1 : Math.max(...values);
+        const y = v => mid + (high === low ? 0 : (0.5 - (v - low) / (high - low)) * 26);
+        c.textAlign = "left";
+        c.fillStyle = color;
+        c.font = "bold 12px monospace";
+        c.fillText(name, 12, mid, left - 20);
+        c.fillStyle = "#ffffff12";
+        c.fillRect(0, mid + lane / 2, w, 1);
+        if (!values.length) return;
+        c.fillStyle = color;
+        const value = digital[i] ? (last ? "1  HIGH" : "0  LOW") : +last.toPrecision(5) + " " + units[i];
+        c.fillText(value, right + 14, mid - 7, w - right - 20);
+        c.font = "10px monospace";
+        c.fillStyle = "#c8c3bc";
+        const range = digital[i] ? values.filter(Boolean).length + " high" :
+          +low.toPrecision(4) + " … " + +high.toPrecision(4);
+        c.fillText(range, right + 14, mid + 9, w - right - 20);
+        c.strokeStyle = color;
+        c.lineWidth = 1.8;
+        c.beginPath();
+        values.forEach((v, j) => {
+          if (digital[i] && j) c.lineTo(x(j), y(values[j - 1]));
+          c.lineTo(x(j), y(v));
+        });
+        c.stroke();
+        c.fillStyle = color;
+        c.beginPath();
+        c.arc(x(values.length - 1), y(last), 3, 0, 2 * Math.PI);
+        c.fill();
+      });
+      c.restore();
+    }
+
     function drawChart() {
+      summary.hidden = format.value !== "jsonl";
+      if (!summary.hidden) return drawLanes();
+      if (canvas.style.height) {
+        canvas.style.height = "";
+        resizeCanvas();
+      }
+      legendEl.hidden = false;
       const w = canvas.width;
       const h = canvas.height;
       ctx2d.clearRect(0, 0, w, h);
@@ -488,7 +651,7 @@
     }
 
     function animationLoop() {
-      if (dirty) {
+      if (dirty && !paused) {
         drawChart();
         dirty = false;
       }
@@ -515,11 +678,15 @@
       }
       const baudRate = parseInt(baudInput.value, 10) || 115200;
 
+      resetStream();
       setStatus("Connecting to " + port + "...", "");
-      ws = new WebSocket(wsUrl());
+      connectBtn.disabled = true;
+      const socket = new WebSocket(wsUrl());
+      ws = socket;
 
-      ws.addEventListener("open", () => {
-        ws.send(JSON.stringify({
+      socket.addEventListener("open", () => {
+        if (socket !== ws) return;
+        socket.send(JSON.stringify({
           type: "attach",
           client_id: clientId,
           port: port,
@@ -529,7 +696,8 @@
         }));
       });
 
-      ws.addEventListener("message", (event) => {
+      socket.addEventListener("message", (event) => {
+        if (socket !== ws) return;
         let msg;
         try {
           msg = JSON.parse(event.data);
@@ -547,12 +715,16 @@
               baudInput.disabled = true;
             } else {
               setStatus("Attach failed: " + msg.message, "error");
+              teardownConnection();
             }
             break;
           case "data":
             for (const line of msg.lines || []) {
               appendTail(line);
-              if (!paused) parseLine(line);
+              if (format.value === "jsonl") {
+                stream.read(line);
+                dirty = true;
+              } else if (!paused) parseLine(line);
             }
             break;
           case "port_disconnected":
@@ -561,25 +733,33 @@
             break;
           case "error":
             setStatus("Error: " + msg.message, "error");
+            if (disconnectBtn.disabled) teardownConnection();
             break;
           default:
             break;
         }
       });
 
-      ws.addEventListener("close", () => {
+      socket.addEventListener("close", () => {
+        if (socket !== ws) return;
         if (!disconnectBtn.disabled) {
           setStatus("Connection closed", "");
         }
         teardownConnection();
       });
 
-      ws.addEventListener("error", () => {
+      socket.addEventListener("error", () => {
+        if (socket !== ws) return;
         setStatus("WebSocket error", "error");
+        teardownConnection();
       });
     }
 
     function teardownConnection() {
+      if (ws) ws.close();
+      ws = null;
+      paused = false;
+      pauseBtn.textContent = "Pause";
       connectBtn.disabled = false;
       disconnectBtn.disabled = true;
       pauseBtn.disabled = true;
@@ -594,8 +774,6 @@
         } catch (e) {
           // socket may already be closing
         }
-        ws.close();
-        ws = null;
       }
       teardownConnection();
       setStatus("Not connected", "");
@@ -619,6 +797,7 @@
     // port was pinned.
     // -----------------------------------------------------------------
     const params = new URLSearchParams(location.search);
+    if (params.get("format") === "jsonl") format.value = "jsonl";
     const initialPort = params.get("port") || "";
     loadPorts(initialPort).then(() => {
       if (initialPort) connect();
