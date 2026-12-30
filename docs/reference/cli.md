@@ -438,7 +438,7 @@ not reset, closed or flashed.
 | Command | Purpose |
 |---|---|
 | `fbuild symbols <elf-or-project>` | Per-symbol bloat analysis. See [symbols.md](../symbols.md). |
-| `fbuild bloat <input>` | Shorthand for the per-symbol report (`fbuild symbols <input>`) with its default options. |
+| `fbuild bloat <input>` | Shorthand for the per-symbol report (`fbuild symbols <input>`) with its default options. Writes `report.json` + `report.md` to `<project>/.fbuild/build/<env>/bloat-report/` when neither `--json` nor `--output-dir` is given. |
 | `fbuild bloat graph <input> --symbol <name>` | Render a Graphviz back-reference graph. An unknown symbol (exit `1`) or an ambiguous one (exit `2`) is an error. |
 | `fbuild bloat lookup <input> --symbol <name> [--json]` | Inspect one symbol's size and references. `--json` writes one `{status, query, matches}` envelope to stdout; exit `0` hit, `1` miss, `2` ambiguous. See [symbols.md](../symbols.md). |
 | `fbuild lib-select` | Debug LDF-style library selection. |

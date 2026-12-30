@@ -23,9 +23,8 @@ use std::path::{Path, PathBuf};
 
 use crate::output;
 use fbuild_build::symbol_analyzer::{
-    AnalyzeConfig, MarkdownGraphOptions, SidecarOptions, analyze_elf, derive_cppfilt_path,
-    discover_elf_in_project_for_environment, format_markdown_report,
-    format_markdown_report_with_graphs, format_text_report, write_sidecar_dot_files,
+    AnalyzeConfig, analyze_elf, derive_cppfilt_path, discover_elf_in_project_for_environment,
+    format_text_report,
 };
 use fbuild_core::{FbuildError, Result};
 
@@ -35,12 +34,15 @@ use super::args::{
     SYMBOLS_GRAPH_TOP_DEFAULT, SYMBOLS_TOP_DEFAULT,
 };
 use super::bloat_budget::check_budgets;
-use super::graph_cmd::parse_graph_config;
 use super::map_source::MapSource;
 
 use fbuild_core::path::NormalizedPath;
 
 use super::symbols_metadata::{discover_tool_metadata, metadata_error, read_tool_metadata};
+
+use super::bloat_report_files::{
+    ReportGraphFlags, default_report_dir, write_report_dir, write_report_json,
+};
 
 /// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
 ///
@@ -169,7 +171,7 @@ pub async fn run_symbols(
     let mut wrote_anything = false;
 
     if let Some(json_path) = json_out {
-        write_json(&report, &json_path).await?;
+        write_report_json(&report, &json_path).await?;
         output::result(format!(
             "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B)",
             report.symbols.len(),
@@ -184,74 +186,56 @@ pub async fn run_symbols(
         wrote_anything = true;
     }
 
+    // The `--graph-*` surface, resolved once for whichever destination wins.
+    let graph_flags = ReportGraphFlags {
+        no_graph,
+        graph_top,
+        min_bytes: graph_min_bytes,
+        depth: &graph_depth,
+        fan_out: graph_fan_out,
+        collapse_archive: &graph_collapse_archive,
+        exclude_archive: &graph_exclude_archive,
+    };
+
     if let Some(dir_str) = output_dir {
-        let dir = PathBuf::from(&dir_str);
-        std::fs::create_dir_all(&dir).map_err(|e| {
-            FbuildError::Io(std::io::Error::new(
-                e.kind(),
-                format!("create {dir_str}: {e}"),
-            ))
-        })?;
-        let json_target = dir.join("report.json");
-        let md_target = dir.join("report.md");
-        write_json(&report, &json_target.to_string_lossy()).await?;
-        let graph_config = parse_graph_config(
-            &graph_depth,
-            graph_fan_out,
-            /*max_depth=*/ 4,
-            &graph_collapse_archive,
-            &graph_exclude_archive,
-        )?;
-        let md = if no_graph {
-            format_markdown_report(&report, top)
-        } else {
-            format_markdown_report_with_graphs(
-                &report,
-                top,
-                &MarkdownGraphOptions {
-                    enabled: true,
-                    graph_top,
-                    config: graph_config.clone(),
-                },
-            )
-        };
-        std::fs::write(&md_target, md).map_err(|e| {
-            FbuildError::Io(std::io::Error::new(
-                e.kind(),
-                format!("write {}: {e}", md_target.display()),
-            ))
-        })?;
-        let sidecar_count = if no_graph {
-            0
-        } else {
-            write_sidecar_dot_files(
-                &report,
-                &dir,
-                &SidecarOptions {
-                    enabled: true,
-                    min_bytes: graph_min_bytes,
-                    config: graph_config,
-                },
-            )?
-        };
+        let written = write_report_dir(&report, Path::new(&dir_str), top, &graph_flags).await?;
         output::result(format!(
             "Wrote {} symbols to {} and {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs",
             report.symbols.len(),
-            json_target.display(),
-            md_target.display(),
+            written.json,
+            written.markdown,
             report.total_flash,
             report
                 .image_flash
                 .map_or_else(|| "?".to_string(), |b| b.to_string()),
             report.total_ram,
             report.static_ram.unwrap_or_default(),
-            sidecar_count,
+            written.sidecar_graphs,
         ));
         wrote_anything = true;
     }
 
+    // Neither `--json` nor `--output-dir`: the report still lands on disk, in
+    // the default directory, so a later tool can pick it up by path — and the
+    // text table stays on stdout for the human reading it (FastLED/fbuild#2654,
+    // phase 3 of #434 / #439).
     if !wrote_anything {
+        let dir = default_report_dir(&input_path, &elf_path, environment.as_deref());
+        let written = write_report_dir(&report, dir.as_path(), top, &graph_flags).await?;
         output::result(format_text_report(&report, top));
+        output::result(format!(
+            "Wrote {} symbols to the default report directory (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs\nWritten to:\n  {}\n  {}",
+            report.symbols.len(),
+            report.total_flash,
+            report
+                .image_flash
+                .map_or_else(|| "?".to_string(), |b| b.to_string()),
+            report.total_ram,
+            report.static_ram.unwrap_or_default(),
+            written.sidecar_graphs,
+            written.json,
+            written.markdown,
+        ));
     }
 
     if !budget_violations.is_empty() {
@@ -263,24 +247,6 @@ pub async fn run_symbols(
         )));
     }
 
-    Ok(())
-}
-
-async fn write_json(
-    report: &fbuild_core::symbol_analysis::FineGrainedSymbolMap,
-    json_path: &str,
-) -> Result<()> {
-    let json = serde_json::to_string_pretty(report)
-        .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))?;
-    // Atomic write — FastLED/fbuild#844 bridge pair 6 (symbol report).
-    fbuild_core::fs::write_atomic(json_path, json)
-        .await
-        .map_err(|e| {
-            FbuildError::Io(std::io::Error::new(
-                e.kind(),
-                format!("write {json_path}: {e}"),
-            ))
-        })?;
     Ok(())
 }
 
