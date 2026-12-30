@@ -5,9 +5,8 @@ use std::path::Path;
 
 use crate::{daemon_client, lib_select, mcp, output, update_check};
 
-use super::args::{BloatCmd, Commands, IdeAction, resolve_project_dir, rewrite_args};
-use super::bloat_lookup::run_bloat_lookup;
-use super::bloat_retained::run_bloat_retained;
+use super::args::{Commands, IdeAction, resolve_project_dir, rewrite_args};
+use super::bloat_dispatch::run_bloat_action;
 use super::boards::run_boards;
 use super::bringup::run_bringup;
 use super::build::{GlobalBuildPolicies, run_build};
@@ -30,7 +29,6 @@ use super::fqbn_cmd::{
     run_sources as run_fqbn_sources,
 };
 use super::fqbn_link_cmd::{BuildCli, run_steps as run_fqbn_steps};
-use super::graph_cmd::run_bloat_graph;
 use super::ide::{run_ide, run_ide_select};
 use super::libraries::run_libraries;
 use super::lnk::run_lnk;
@@ -43,7 +41,7 @@ use super::purge::{run_purge, run_purge_gc};
 use super::reset::run_reset;
 use super::serial_probe::run_serial;
 use super::show::run_show;
-use super::symbols_cmd::{run_bloat_report, run_symbols};
+use super::symbols_cmd::run_symbols;
 use super::sync_cmd::run_sync_cmd;
 use super::usb_recovery::run_hidden_helper;
 
@@ -199,70 +197,7 @@ pub async fn async_main() {
             input,
             environment,
             cmd,
-        }) => match cmd {
-            Some(BloatCmd::Graph {
-                input,
-                symbol,
-                map,
-                nm,
-                cppfilt,
-                build_info,
-                output,
-                depth,
-                fan_out,
-                max_depth,
-                collapse_archive,
-                exclude_archive,
-            }) => {
-                run_bloat_graph(
-                    input,
-                    symbol,
-                    map,
-                    nm,
-                    cppfilt,
-                    build_info,
-                    output,
-                    depth,
-                    fan_out,
-                    max_depth,
-                    collapse_archive,
-                    exclude_archive,
-                )
-                .await
-            }
-            Some(BloatCmd::Retained {
-                input,
-                top,
-                json,
-                map,
-                nm,
-                cppfilt,
-                build_info,
-            }) => run_bloat_retained(input, top, json, map, nm, cppfilt, build_info).await,
-            Some(BloatCmd::Lookup {
-                input,
-                symbol,
-                symbol_mangled,
-                json,
-                map,
-                nm,
-                cppfilt,
-                build_info,
-            }) => {
-                run_bloat_lookup(
-                    input,
-                    symbol,
-                    symbol_mangled,
-                    json,
-                    map,
-                    nm,
-                    cppfilt,
-                    build_info,
-                )
-                .await
-            }
-            None => run_bloat_report(input, environment).await,
-        },
+        }) => run_bloat_action(cmd, input, environment).await,
         Some(Commands::Build {
             project_dir,
             environment,

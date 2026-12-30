@@ -11,6 +11,8 @@
 
 pub mod args;
 mod bloat_budget;
+pub mod bloat_diff;
+mod bloat_dispatch;
 pub mod bloat_lookup;
 pub mod bloat_retained;
 mod bloat_symbol;
