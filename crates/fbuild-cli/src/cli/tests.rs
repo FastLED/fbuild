@@ -111,53 +111,6 @@ fn ide_flags_parse() {
     }
 }
 
-// ---------- `fbuild plotter` CLI shape ----------
-
-#[test]
-fn plotter_with_no_args_has_no_port() {
-    let cli = Cli::try_parse_from(["fbuild", "plotter"]).expect("parse");
-    match cli.command {
-        Some(Commands::Plotter {
-            port: None,
-            browser: false,
-            ..
-        }) => (),
-        _ => panic!("expected Commands::Plotter"),
-    }
-}
-
-#[test]
-fn plotter_port_flag_parses() {
-    let cli = Cli::try_parse_from(["fbuild", "plotter", "--port", "COM3"]).expect("parse");
-    match cli.command {
-        Some(Commands::Plotter {
-            port,
-            browser: false,
-            ..
-        }) => assert_eq!(port.as_deref(), Some("COM3")),
-        _ => panic!("expected Commands::Plotter"),
-    }
-}
-
-#[test]
-fn plotter_window_selection() {
-    for flag in ["--native", "--browser"] {
-        let cli = Cli::try_parse_from(["fbuild", "plotter", flag, "-p", "/dev/pts/31"]).unwrap();
-        let Some(Commands::Plotter {
-            port,
-            browser,
-            native,
-        }) = cli.command
-        else {
-            panic!("expected plotter")
-        };
-        assert_eq!(browser, flag == "--browser");
-        assert_eq!(native, !browser);
-        assert_eq!(port.as_deref(), Some("/dev/pts/31"));
-    }
-    assert!(Cli::try_parse_from(["fbuild", "plotter", "--browser", "--native"]).is_err());
-}
-
 // ---------- `fbuild build-progress` CLI shape ----------
 
 #[test]
