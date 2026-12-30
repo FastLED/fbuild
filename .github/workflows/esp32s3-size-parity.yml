@@ -61,3 +61,14 @@ jobs:
       - name: Compare ESP32-S3 Blink firmware size
         run: |
           soldr cargo test -p fbuild-build --test it esp32s3_size_parity:: -- --ignored --nocapture --test-threads=1
+
+      # #442's acceptance gate for #434 (re-landed on `main` for #2654): the
+      # per-symbol report over a FastLED-master ESP32-S3 project with no flags
+      # at all. The test spawns the daemon as a sibling of the CLI binary it
+      # drives, so build it first -- `cargo test` only builds this crate's bin.
+      - name: Build the daemon the CLI test spawns
+        run: soldr cargo build -p fbuild-daemon --bin fbuild-daemon
+
+      - name: Bloat report end-to-end (FastLED master, ESP32-S3)
+        run: |
+          soldr cargo test -p fbuild-cli --test it bloat_esp32s3_end_to_end:: -- --ignored --nocapture --test-threads=1
