@@ -90,9 +90,6 @@ pub fn format_markdown_report_with_graphs(
     if let Some(line) = super::nvm_summary(map) {
         let _ = writeln!(out, "- {line}");
     }
-    if let Some(note) = map.lto_note() {
-        let _ = writeln!(out, "- {note}");
-    }
     let _ = writeln!(out);
     if !map.output_sections.is_empty() {
         let _ = writeln!(out, "## Image sections");

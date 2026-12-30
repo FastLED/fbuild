@@ -90,3 +90,25 @@ fn a_barely_explained_image_is_a_warning() {
         "the image size is what the percentage is of"
     );
 }
+
+/// Link-time optimisation loses the library of most of the image
+/// (FastLED/fbuild#2678). The text and markdown reports printed the note, but
+/// it never reached `warnings`, so the JSON report -- which is what a tool or
+/// a CI artifact reads -- kept saying nothing.
+#[tokio::test]
+async fn an_lto_link_loses_attribution_in_the_warnings() {
+    let report = report(None).await;
+    let note = report
+        .lto_note()
+        .expect("the bundled uno image is linked with -flto");
+    assert!(
+        report.warnings.contains(&note),
+        "the LTO note is not a warning: {:?}",
+        report.warnings
+    );
+    let text = format_text_report(&report, 5);
+    assert_eq!(text.matches(&note).count(), 1, "{text}");
+    assert!(text.contains(&format!("WARNING: {note}")), "not announced");
+    let markdown = format_markdown_report(&report, 5);
+    assert_eq!(markdown.matches(&note).count(), 1, "{markdown}");
+}

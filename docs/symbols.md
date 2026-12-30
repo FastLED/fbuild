@@ -110,6 +110,8 @@ use these shares. `[string pool] main.cpp.o` holds the strings of one object.
 **LTO.** With `-flto` GCC compiles the program again at link time, and the map
 names only the partitions it did that in. They are shown as
 `[LTO partition N]`, and the report says how much of the flash is affected.
+That note is one of the report's `warnings`, so it is a `WARNING:` line in the
+text and markdown reports and a `warnings` entry in the JSON report.
 Build without `-flto` to get numbers per library.
 
 ## Where toolchain paths come from

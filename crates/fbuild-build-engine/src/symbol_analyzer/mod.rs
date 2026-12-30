@@ -363,6 +363,10 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     reference_analysis::finalize(&mut map);
 
     warnings.extend(coverage_warning(&map));
+    // LTO loses the library of most of the image (FastLED/fbuild#2678), so the
+    // note is a degradation: it has to reach `warnings` and not only the two
+    // pretty printers, or a JSON consumer keeps saying nothing.
+    warnings.extend(map.lto_note());
     map.warnings.extend(warnings);
     Ok(map)
 }
@@ -604,7 +608,6 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     lines.push(flash_summary(map));
     lines.push(ram_summary(map));
     lines.extend(nvm_summary(map));
-    lines.extend(map.lto_note());
     lines.push(String::new());
     lines.extend(section_table(map));
     lines.push(String::new());
