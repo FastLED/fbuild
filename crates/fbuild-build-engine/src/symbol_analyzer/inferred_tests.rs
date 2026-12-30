@@ -152,7 +152,7 @@ fn an_extent_never_covers_linker_padding() {
         &[],
         &Default::default(),
         &[] as &[InputSectionRange],
-        &[padding.clone()],
+        std::slice::from_ref(&padding),
         &table,
         &loaded,
     );
