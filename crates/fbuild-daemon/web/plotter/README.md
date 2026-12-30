@@ -16,3 +16,52 @@ and `fbuild device` commands).
 Numeric series are parsed from incoming serial lines Arduino-Serial-
 Plotter style: whitespace/comma-separated numbers, with an optional
 `name:value` label per token.
+
+## JSONL mode
+
+Run `fbuild plotter --port <port>` and choose **JSONL** under Format.
+For a bookmarked daemon URL, use `/plotter?format=jsonl&port=COM3`.
+Select the mode before the sender emits its header or repeat the header
+periodically so a monitor attached later can start plotting.
+
+Send one JSON object per serial line, terminated by LF or CRLF.
+The examples below show ordinary text mixed with two sensor layouts.
+
+```text
+boot after 42 ms
+{"plot":"header","title":"Bench","names":["PIR","Range"],"units":["","cm"],"digital":[true,false],"interval_ms":200}
+{"plot":"row","values":[0,73.5]}
+{"plot":"row","values":[1,30]}
+{"id":4,"result":{"uptime":830}}
+{"plot":"header","names":["Motion","IR","IR edges"],"digital":[true,true,false],"units":["","","edges"]}
+{"plot":"row","values":[1,0,18]}
+```
+
+Only `plot` and `names` are required in the header. Use 1–32 unique,
+nonblank names. Optional `units` (strings) and `digital` (booleans)
+must each match the number of names. Labels, units and title are limited
+to 80 characters. The optional positive `interval_ms` gives **nominal**
+sample spacing. The horizontal axis shows sample offsets otherwise.
+Missing transmissions are not reconstructed.
+
+Each row must contain exactly one finite number per channel, in header
+order. Digital channels accept only numeric 0 and 1. Each gets its own
+step trace with the number of high samples in the visible window.
+Numeric channels scale independently and show the current value and
+visible range. Count edges on the device to reveal activity shorter
+than one reporting interval. A high sample count is not an edge count.
+
+A changed valid header replaces the entire layout and clears the chart.
+Repeating the same layout preserves history. Invalid tagged objects
+count as rejected. Plain text, unrelated JSON and malformed JSON stay
+in the monitor. Lines over 8192 characters are excluded from the graph
+and truncated in the monitor. The rolling window holds 600 samples and
+the monitor keeps up to 300 lines.
+
+Pause freezes the JSONL chart while serial intake and raw output continue.
+Resume catches up to the latest window. Clear keeps the current header.
+Reconnect or a format switch requires a fresh header. Arduino remains
+the default parser.
+
+Run the embedded parser test with Node.js available on PATH using
+`bash test -p fbuild-daemon --test it -- test_plotter_route --include-ignored`.

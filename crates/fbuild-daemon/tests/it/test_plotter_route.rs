@@ -61,3 +61,63 @@ async fn plotter_route_serves_html_page() {
     );
     assert!(body.contains("<title>fbuild Serial Plotter</title>"));
 }
+
+/// Exercise the exact dependency-free parser embedded in the served page.
+/// Node is only a test runtime. The shipped plotter runs in the browser.
+#[test]
+#[ignore = "requires Node.js to exercise the embedded browser parser (#2752)"]
+fn jsonl_sensor_stream() {
+    let html = include_str!("../../web/plotter/index.html");
+    let (_, script) = html
+        .split_once(r#"<script id="jsonl-stream">"#)
+        .expect("JSONL parser");
+    let (parser, _) = script.split_once("</script>").expect("end of parser");
+    let cases = r#"
+        const assert = require('node:assert/strict');
+        const p = new PlotStream(2);
+        const header = {plot:'header', names:['A','B'], digital:[true,false], units:['','cm']};
+        const feed = o => p.read(JSON.stringify(o));
+        const row = (...values) => feed({plot:'row',values});
+        row(0,4);
+        assert.equal(p.header, null);
+        feed(header);
+        row(0,4);
+        p.read('boot after 42 ms');
+        p.read('0,1');
+        p.read('{"plot":"row"');
+        p.read('{"plot":"row","values":[1,1e999]}');
+        feed({id:1,result:2});
+        row(0);
+        row(1,null);
+        row(true,1);
+        row(2,1);
+        feed({...header,names:['A','A']});
+        feed({...header,units:['cm']});
+        feed({...header,digital:['yes',false]});
+        feed({...header,interval_ms:-1});
+        feed({plot:'header',names:Array.from({length:33},(_,i)=>String(i))});
+        feed(header);
+        assert.deepEqual(p.rows,[[0,4]]);
+        row(1,5);
+        row(0,6);
+        assert.deepEqual(p.rows,[[1,5],[0,6]]);
+        feed({...header,units:['','mm']});
+        assert.deepEqual(p.rows,[]);
+        feed({plot:'header',names:['C']});
+        row(-1.5);
+        assert.deepEqual(p.rows,[[-1.5]]);
+        p.clear();
+        row(8);
+        assert.deepEqual(p.rows,[[8]]);
+    "#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(format!("{parser}\n{cases}"))
+        .output()
+        .expect("run Node.js");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
