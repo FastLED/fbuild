@@ -193,7 +193,7 @@ pub fn stage2_jobs_per_worker(sketch_jobs: usize) -> usize {
 }
 
 /// Request parameters for [`compile_many`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CompileManyRequest {
     /// Board id (e.g. "uno", "teensy41"). Used to pick the matching
     /// environment within each sketch's `platformio.ini` and to dispatch
@@ -226,7 +226,7 @@ pub struct CompileManyRequest {
 }
 
 /// Result for a single sketch.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SketchResult {
     /// Sketch project directory (matches the request entry).
     pub sketch: PathBuf,
@@ -256,7 +256,7 @@ pub struct SketchResult {
 }
 
 /// Which stage compiled a sketch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Stage {
     /// First sketch: built sequentially to warm framework/library archives.
     Stage1Framework,
@@ -265,7 +265,7 @@ pub enum Stage {
 }
 
 /// Final result of a `compile-many` invocation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CompileManyResult {
     /// One entry per requested sketch, in input order.
     pub results: Vec<SketchResult>,

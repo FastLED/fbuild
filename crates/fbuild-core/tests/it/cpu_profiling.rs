@@ -88,6 +88,16 @@ fn on_cpu_profiling_samples_a_busy_thread_and_attributes_the_frames() {
         resolver.module_count() > 0,
         "the current process must have at least one loaded module"
     );
+    if fbuild_core::platform::host::is_linux() {
+        use running_process_probe_daemon::profile::FrameResolver;
+        // A system library can make module_count positive even if the
+        // executable containing the worker has no ELF build ID (#2762).
+        let address = fbuild_on_cpu_hot_loop as *const () as usize as u64;
+        assert!(
+            !resolver.resolve(address).module.is_empty(),
+            "the profiler must identify the test executable containing the busy worker"
+        );
+    }
     let resolved = session.resolve(&mut resolver, metrics);
 
     let folded = resolved.folded();

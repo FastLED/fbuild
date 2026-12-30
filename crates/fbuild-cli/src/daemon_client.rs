@@ -828,11 +828,11 @@ impl DaemonClient {
 
     /// POST a long operation and wait for its result for as long as the
     /// daemon keeps making progress, printing each new stage it reports.
-    async fn post_operation<T: Serialize>(
+    pub(crate) async fn post_operation<T: Serialize, R: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &T,
-    ) -> fbuild_core::Result<OperationResponse> {
+    ) -> fbuild_core::Result<R> {
         liveness::await_with_liveness(
             self.post_operation_request(path, body),
             || self.progress_sample(),
@@ -842,11 +842,11 @@ impl DaemonClient {
         .await
     }
 
-    async fn post_operation_request<T: Serialize>(
+    async fn post_operation_request<T: Serialize, R: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &T,
-    ) -> fbuild_core::Result<OperationResponse> {
+    ) -> fbuild_core::Result<R> {
         let request = self
             .client
             .post(format!("{}{}", self.base_url, path))
@@ -860,7 +860,7 @@ impl DaemonClient {
             ))
         })?;
 
-        resp.json::<OperationResponse>().await.map_err(|e| {
+        resp.json::<R>().await.map_err(|e| {
             fbuild_core::FbuildError::DaemonError(format!(
                 "invalid response: {}{}",
                 e,

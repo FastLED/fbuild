@@ -7,6 +7,7 @@
 
 mod build;
 mod common;
+mod compile_many;
 mod deploy;
 mod deploy_port;
 mod deploy_port_wait;
@@ -25,6 +26,7 @@ mod tests;
 // Public HTTP handlers — these are wired up by `main.rs` and must
 // keep their original paths (`crate::handlers::operations::<name>`).
 pub use build::build;
+pub use compile_many::compile_many;
 pub use deploy::deploy;
 pub use install_deps::install_deps;
 pub use monitor::monitor;
