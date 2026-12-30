@@ -9,7 +9,7 @@ use super::args::{Commands, IdeAction, resolve_project_dir, rewrite_args};
 use super::bloat_dispatch::run_bloat_action;
 use super::boards::run_boards;
 use super::bringup::run_bringup;
-use super::build::{GlobalBuildPolicies, run_build};
+use super::build::{GlobalBuildPolicies, run_build, run_post_build_bloat};
 use super::build_progress::run_build_progress;
 use super::cache::run_cache;
 use super::clang_tools::{run_clang_tool, run_iwyu};
@@ -216,6 +216,7 @@ pub async fn async_main() {
             shrink,
             no_shrink,
             bloat_analysis,
+            bloat,
         }) => {
             let project_dir = resolve_project_dir(project_dir, &top_level_project_dir);
             let (shrink_mode, prebuilt_policy) = global_policies.resolve_and_report(
@@ -234,9 +235,9 @@ pub async fn async_main() {
                 )
                 .await
             } else {
-                run_build(
-                    project_dir,
-                    environment,
+                let built = run_build(
+                    project_dir.clone(),
+                    environment.clone(),
                     clean,
                     clean_all,
                     verbose,
@@ -253,7 +254,15 @@ pub async fn async_main() {
                     prebuilt_policy,
                 )
                 .await
-                .map(|_| ())
+                .map(|_| ());
+                match built {
+                    // #2654 / #441: the report runs only over a build that
+                    // actually produced an ELF, and never turns it red.
+                    Ok(()) if bloat => {
+                        run_post_build_bloat(&project_dir, environment.as_deref()).await
+                    }
+                    other => other,
+                }
             }
         }
         Some(Commands::Deploy {
