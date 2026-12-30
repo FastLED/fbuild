@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fbuild_core::symbol_analysis::{InputSectionRange, LoadedRegion, SectionTable};
+use fbuild_core::symbol_analysis::{FillSpan, InputSectionRange, LoadedRegion, SectionTable};
 
 use super::elf_image::SymbolRow;
 
@@ -24,8 +24,8 @@ use super::elf_image::SymbolRow;
 ///
 /// `sized` are the rows that already carry a size, `marker_addresses` every
 /// address the linker script assigns (a boundary label owns no bytes, so an
-/// extent must stop there), `ranges` the linker map's input sections and
-/// `loaded` the `PT_LOAD` segments.
+/// extent must stop there), `ranges` the linker map's input sections, `fills`
+/// the linker's `*fill*` padding and `loaded` the `PT_LOAD` segments.
 ///
 /// One row per extent: several labels can share an address (`__trampolines_start`
 /// and `__ctors_start`), and a label whose extent a sized row already reports
@@ -35,6 +35,7 @@ pub(super) fn infer_extents(
     sized: &[SymbolRow],
     marker_addresses: &BTreeSet<u64>,
     ranges: &[InputSectionRange],
+    fills: &[FillSpan],
     sections: &SectionTable,
     loaded: &[LoadedRegion],
 ) -> Vec<SymbolRow> {
@@ -54,9 +55,28 @@ pub(super) fn infer_extents(
         let Some((_, _, section_end)) = sections.extent_at(*addr) else {
             continue;
         };
+        // `*fill*` bytes are the linker's padding, not a label's extent: a
+        // label the linker script places on padding (`.heap_stack`,
+        // `.vector_table` and `.partition` all have one) owns nothing, and no
+        // extent may run into padding the report counts as `fill_bytes`
+        // (FastLED/fbuild#2666, #2710).
+        if fills
+            .iter()
+            .any(|fill| fill.addr <= *addr && *addr < fill.addr.saturating_add(fill.size))
+        {
+            continue;
+        }
         let mut end = section_end;
         if let Some(next) = starts.range(*addr + 1..).next() {
             end = end.min(*next);
+        }
+        if let Some(next) = fills
+            .iter()
+            .map(|fill| fill.addr)
+            .filter(|at| *at > *addr)
+            .min()
+        {
+            end = end.min(next);
         }
         end = end.min(range_end(ranges, *addr));
         end = end.min(loaded_end(loaded, *addr));

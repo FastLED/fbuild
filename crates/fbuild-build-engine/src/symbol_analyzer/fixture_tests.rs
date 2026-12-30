@@ -44,7 +44,7 @@ struct Expected {
     total_ram: u64,
 }
 
-const BOARDS: [Expected; 3] = [
+const BOARDS: [Expected; 4] = [
     Expected {
         board: "uno",
         image_flash: 3_582,
@@ -67,6 +67,14 @@ const BOARDS: [Expected; 3] = [
         image_flash: 10_824,
         static_ram: 616,
         total_ram: 596,
+    },
+    Expected {
+        board: "lpc804",
+        image_flash: 1_904,
+        static_ram: 1_320,
+        // 34 B of vectors and init code; `.heap_stack` reserves 1_280 B of
+        // RAM that no row owns, so it is padding, not a label's extent.
+        total_ram: 34,
     },
 ];
 

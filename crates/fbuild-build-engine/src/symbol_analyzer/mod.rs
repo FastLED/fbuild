@@ -248,6 +248,7 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
         &nm_rows,
         &markers.keys().copied().collect(),
         &ranges,
+        &fills,
         &elf.sections,
         &elf.loaded,
     );
