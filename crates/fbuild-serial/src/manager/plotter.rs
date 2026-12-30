@@ -1,18 +1,8 @@
 //! One bounded plot schema per open port. Unlike the raw output ring, this
 //! stays valid when a sketch sends a header once and runs for hours.
-use super::{OUTPUT_BUFFER_CAP, PortOutputBuffer, SharedSerialManager};
-use std::collections::VecDeque;
+use super::{PortOutputBuffer, SharedSerialManager};
 
 impl PortOutputBuffer {
-    pub(super) fn new() -> Self {
-        Self {
-            buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
-            plot_header: std::sync::Mutex::new(None),
-            total_bytes_read: Default::default(),
-            last_read_at_ms: Default::default(),
-        }
-    }
-
     pub(super) fn remember_plot_header(&self, line: &str) {
         // Never parse ordinary log lines or every sample in a high-rate stream.
         if !line.trim_start().starts_with('{')
@@ -27,9 +17,7 @@ impl PortOutputBuffer {
         if !valid_header(&record) {
             return;
         }
-        if let Ok(mut header) = self.plot_header.lock() {
-            *header = Some(line.to_owned());
-        }
+        self.plot_header.send_replace(Some(line.to_owned()));
     }
 }
 
@@ -71,7 +59,7 @@ impl SharedSerialManager {
     /// into the shared broadcaster or the raw stream of another client.
     pub fn plot_header(&self, port: &str) -> Option<String> {
         let buffer = self.output_buffers.get(&self.resolve_port_key(port))?;
-        let header = buffer.plot_header.lock().ok()?;
+        let header = buffer.plot_header.borrow();
         header.clone()
     }
 }

@@ -108,10 +108,21 @@ fn millis_to_unix_secs(ms: u64) -> Option<f64> {
 /// Per-port output buffer shared with the background reader. Separate from
 /// `SerialSession` so we don't need `SerialSession: Clone`.
 struct PortOutputBuffer {
-    plot_header: std::sync::Mutex<Option<String>>,
+    plot_header: tokio::sync::watch::Sender<Option<String>>,
     buffer: std::sync::Mutex<VecDeque<String>>,
     total_bytes_read: std::sync::atomic::AtomicU64,
     last_read_at_ms: std::sync::atomic::AtomicU64,
+}
+
+impl PortOutputBuffer {
+    fn new() -> Self {
+        Self {
+            buffer: std::sync::Mutex::new(VecDeque::with_capacity(OUTPUT_BUFFER_CAP)),
+            plot_header: tokio::sync::watch::Sender::new(None),
+            total_bytes_read: Default::default(),
+            last_read_at_ms: Default::default(),
+        }
+    }
 }
 
 /// Central serial port manager. One instance per daemon.
