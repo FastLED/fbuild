@@ -27,10 +27,17 @@ the OS theme.
 
 ## JSONL mode
 
-Run `fbuild plotter --port <port>` and choose **JSONL** under Format.
+Run `fbuild plotter --port <port>`. **Auto** starts with Arduino parsing and
+switches to JSONL on the first valid plot header. Choose **Arduino** or
+**JSONL** to force a format.
 For a bookmarked daemon URL, use `/plotter?format=jsonl&port=COM3`.
-Select the mode before the sender emits its header or repeat the header
-periodically so a monitor attached later can start plotting.
+Each window subscribes as a distinct read-only client through
+`/ws/serial-monitor?plotter=1`. Readers of the same port share the daemon's
+serial connection. A late plotter receives the latest valid header for
+that open port, then live rows. The daemon keeps no plot history for
+replay and never inserts headers into ordinary monitor output. Repeat
+headers periodically for readers connecting after the port closes or
+when the original header was sent before the daemon started listening.
 
 Send one JSON object per serial line, terminated by LF or CRLF.
 The examples below show ordinary text mixed with two sensor layouts.
@@ -68,8 +75,7 @@ the monitor keeps up to 300 lines.
 
 Pause freezes the JSONL chart while serial intake and raw output continue.
 Resume catches up to the latest window. Clear keeps the current header.
-Reconnect or a format switch requires a fresh header. Arduino remains
-the default parser.
+Switching formats retains the schema until the connection changes.
 
 Run the embedded parser test with Node.js available on PATH using
 `bash test -p fbuild-daemon --test it -- test_plotter_route --include-ignored`.

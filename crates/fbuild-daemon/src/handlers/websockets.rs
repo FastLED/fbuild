@@ -57,10 +57,12 @@ enum ReaderControl {
 
 /// GET /ws/serial-monitor — upgrade to WebSocket for serial monitor.
 pub async fn ws_serial_monitor(
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
     ws: WebSocketUpgrade,
     State(ctx): State<Arc<DaemonContext>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_serial_ws(socket, ctx))
+    let plotter = query.as_deref() == Some("plotter=1");
+    ws.on_upgrade(move |socket| handle_serial_ws(socket, ctx, plotter))
 }
 
 /// RAII guard that increments `pending_serial_attaches` on construction and
@@ -213,7 +215,7 @@ where
     clippy::too_many_lines,
     reason = "baseline, zackees/ci.yml#229"
 )]
-async fn handle_serial_ws(mut socket: WebSocket, ctx: Arc<DaemonContext>) {
+async fn handle_serial_ws(mut socket: WebSocket, ctx: Arc<DaemonContext>, plotter: bool) {
     // Mark this attach as pending so the self-eviction loop won't shut the
     // daemon down while we're waiting for `open_port` to finish (USB
     // re-enumeration on Windows can take 10+ seconds).
@@ -363,6 +365,12 @@ async fn handle_serial_ws(mut socket: WebSocket, ctx: Arc<DaemonContext>) {
         }
     };
 
+    // Subscribe first so rows produced during the handshake are queued.
+    // Identical repeated headers are idempotent in PlotStream.
+    let header = plotter
+        .then(|| ctx.serial_manager.plot_header(&port))
+        .flatten();
+
     // Send attached confirmation
     let attached = SerialServerMessage::Attached {
         success: true,
@@ -376,6 +384,17 @@ async fn handle_serial_ws(mut socket: WebSocket, ctx: Arc<DaemonContext>) {
     {
         cleanup_ws_serial_session(&ctx, &port, &client_id).await;
         return;
+    }
+    if let Some(line) = header {
+        let frame = serde_json::json!({"type": "plot_header", "line": line});
+        if socket
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .is_err()
+        {
+            cleanup_ws_serial_session(&ctx, &port, &client_id).await;
+            return;
+        }
     }
     drop(attach_guard);
 

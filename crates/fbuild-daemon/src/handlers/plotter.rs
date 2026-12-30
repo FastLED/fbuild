@@ -4,14 +4,9 @@
 //! of numeric values parsed from serial output, Arduino-Serial-Plotter
 //! style.
 //!
-//! Unlike the avr8js emulator pages (`super::emulator::avr8js_web`), the
-//! plotter has no server-side session state — it only needs a serial port
-//! that's already open or openable, which `/ws/serial-monitor`'s existing
-//! `Attach { open_if_needed: true, .. }` handshake already provides, and a
-//! port list, which `POST /api/devices/list` already provides. All parsing
-//! and rendering is client-side JS; the page has no build step and no
-//! external dependencies (CSP-safe, no CDN — same embedding pattern as
-//! `avr8js_web::AVR8JS_APP_JS`).
+//! Windows subscribe independently through `/ws/serial-monitor?plotter=1`.
+//! The port reader retains one JSONL schema for late subscribers. Each
+//! window owns its chart history, pause state, and raw output.
 
 use axum::response::{Html, IntoResponse};
 

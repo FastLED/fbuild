@@ -8,14 +8,14 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #17130f;
-      --panel: #241e18;
-      --ink: #f1e9dd;
-      --muted: #a99c8c;
-      --line: #3a3129;
-      --accent: #e07a52;
-      --plot-bg: #100d0a;
-      --plot-ink: #f1e9dd;
+      --bg: #081329;
+      --panel: #0c1b36;
+      --ink: #e5f2ff;
+      --muted: #a0b9dd;
+      --line: #254571;
+      --accent: #43baff;
+      --plot-bg: #040c1c;
+      --plot-ink: #e5f2ff;
     }
     * { box-sizing: border-box; }
     body {
@@ -38,9 +38,12 @@
       padding: 4px 6px;
     }
     .bar {
+      background: linear-gradient(110deg, #183f81, #102650 40%, #0b1932);
       border-bottom: 1px solid var(--line);
     }
     .title {
+      color: #e9f7ff;
+      text-shadow: 0 0 10px #359bff88;
       font-weight: 700;
       margin-right: auto;
     }
@@ -57,10 +60,12 @@
       font-weight: 700;
       cursor: pointer;
     }
+    button:not(.primary) { background: linear-gradient(#1b3965, #102442); }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); }
     button:hover { border-color: var(--accent); }
     button:disabled { opacity: 0.5; cursor: default; }
     button.primary {
-      background: var(--accent);
+      background: linear-gradient(#65d0ff, #339bff);
       color: var(--bg);
       border-color: var(--accent);
     }
@@ -73,7 +78,7 @@
     }
     #port-select { width: clamp(130px, 16vw, 360px); min-width: 0; }
     input[type="number"] { width: 78px; }
-    .info { justify-content: space-between; overflow-wrap: anywhere; }
+    .info { background: linear-gradient(90deg, #0a1934, #10274c); justify-content: space-between; overflow-wrap: anywhere; }
     .status {
       font-size: 12px;
       color: var(--muted);
@@ -88,8 +93,8 @@
       background: var(--muted);
       margin-right: 6px;
     }
-    .status.connected .dot { background: #4caf6b; }
-    .status.error .dot { background: #c0392b; }
+    .status.connected .dot { background: #3ef1c9; box-shadow: 0 0 6px #3ef1c980; }
+    .status.error .dot { background: #ff657e; }
     .chart-wrap {
       position: relative;
       margin: 0 6px;
@@ -101,7 +106,7 @@
       display: block;
       width: 100%;
       height: 320px;
-      background: var(--plot-bg);
+      background: linear-gradient(110deg, #091c39, var(--plot-bg) 60%, #091a36);
     }
     .legend[hidden] { display: none; }
     .legend {
@@ -186,7 +191,7 @@
         <input type="number" id="baud" value="115200" min="300" step="1">
       </label>
       <label class="field">Format
-        <select id="format"><option value="arduino">Arduino</option><option value="jsonl">JSONL</option></select>
+        <select id="format"><option value="auto">Auto</option><option value="arduino">Arduino</option><option value="jsonl">JSONL</option></select>
       </label>
       <button id="connect" class="primary">Connect</button>
       <button id="disconnect" disabled>Disconnect</button>
@@ -206,7 +211,7 @@
       <pre id="tail"></pre>
     </div>
     <div class="footer">
-      <div>Arduino accepts numbers and name:value pairs. JSONL plots tagged header and row objects. Other lines stay in raw output.</div>
+      <div>Auto detects JSONL headers. Arduino accepts numbers and name:value pairs. Each window reads independently.</div>
       <div>/ws/serial-monitor</div>
     </div>
   </div>
@@ -294,8 +299,8 @@
     const MAX_SAMPLES = 600;      // per-series scrolling window
     const MAX_TAIL_LINES = 300;   // raw output scrollback
     const SERIES_COLORS = [
-      "#e07a52", "#5aa8d6", "#7cc47f", "#e0c25a",
-      "#c07ad6", "#5ad6c2", "#d65a7a", "#a9c45a",
+      "#43baff", "#39e5e1", "#a998ff", "#ffce65",
+      "#ff88cd", "#7eedb4", "#ff786e", "#57dcff",
     ];
 
     // -----------------------------------------------------------------
@@ -323,12 +328,16 @@
     let seriesOrder = [];
     let paused = false;
     let ws = null;
-    let clientId = "plotter-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+
     let dirty = false;
     const format = document.getElementById("format");
     const summary = document.getElementById("summary");
     let stream = new PlotStream(MAX_SAMPLES);
-    format.addEventListener("change", resetStream);
+    // Keep the current schema when switching display modes on an open port.
+    format.addEventListener("change", clearAll);
+    function usingJsonl() {
+      return format.value === "jsonl" || (format.value === "auto" && stream.header !== null);
+    }
 
     function setStatus(text, cls) {
       statusText.textContent = text;
@@ -481,7 +490,7 @@
       c.clearRect(0, 0, w, height);
       c.font = "12px monospace";
       c.textBaseline = "middle";
-      c.fillStyle = "#efebe4";
+      c.fillStyle = "#dceeff";
       if (!header) {
         summary.textContent = "Waiting for a JSONL header";
         c.fillText('Send {"plot":"header","names":["PIR"]}', 15, 30);
@@ -503,10 +512,10 @@
       const ticks = right - left < 320 ? 2 : 4;
       for (let tick = 0; tick <= ticks; tick++) {
         const px = x(span * tick / ticks);
-        c.fillStyle = "#ffffff18";
+        c.fillStyle = "#63aaff30";
         c.fillRect(px, 3, 1, height - 26);
         c.textAlign = "center";
-        c.fillStyle = "#c8c3bc";
+        c.fillStyle = "#9eb7dc";
         const ago = Math.round((rows.length - 1) * (ticks - tick) / ticks);
         if (rows.length > 1 && (tick === ticks || ago > 0)) {
           c.fillText(!ago ? "latest" : dt ? "-" + +(ago * dt / 1000).toFixed(3) + " s" : "-" + ago, px, height - 11);
@@ -524,14 +533,14 @@
         c.fillStyle = color;
         c.font = "bold 12px monospace";
         c.fillText(name, 6, mid, left - 13);
-        c.fillStyle = "#ffffff12";
+        c.fillStyle = "#539aff24";
         c.fillRect(0, mid + lane / 2, w, 1);
         if (!values.length) return;
         c.fillStyle = color;
         const value = digital[i] ? (last ? "1  HIGH" : "0  LOW") : +last.toPrecision(5) + " " + units[i];
         c.fillText(value, right + 8, mid - 7, w - right - 12);
         c.font = "10px monospace";
-        c.fillStyle = "#c8c3bc";
+        c.fillStyle = "#9eb7dc";
         const range = digital[i] ? values.filter(Boolean).length + " high" :
           +low.toPrecision(4) + " … " + +high.toPrecision(4);
         c.fillText(range, right + 8, mid + 9, w - right - 12);
@@ -555,7 +564,7 @@
     }
 
     function drawChart() {
-      summary.hidden = format.value !== "jsonl";
+      summary.hidden = !usingJsonl();
       if (!summary.hidden) return drawLanes();
       if (canvas.style.height) {
         canvas.style.height = "";
@@ -567,7 +576,7 @@
       ctx2d.clearRect(0, 0, w, h);
 
       const styles = getComputedStyle(document.documentElement);
-      const plotBg = styles.getPropertyValue("--plot-bg").trim() || "#100d0a";
+      const plotBg = styles.getPropertyValue("--plot-bg").trim() || "#040c1c";
       const gridColor = "rgba(255,255,255,0.08)";
       ctx2d.fillStyle = plotBg;
       ctx2d.fillRect(0, 0, w, h);
@@ -685,7 +694,7 @@
     // -----------------------------------------------------------------
     function wsUrl() {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      return `${proto}//${location.host}/ws/serial-monitor`;
+      return `${proto}//${location.host}/ws/serial-monitor?plotter=1`;
     }
 
     function connect() {
@@ -706,7 +715,7 @@
         if (socket !== ws) return;
         socket.send(JSON.stringify({
           type: "attach",
-          client_id: clientId,
+          client_id: "plotter-" + crypto.getRandomValues(new Uint32Array(4)).join("-"),
           port: port,
           baud_rate: baudRate,
           open_if_needed: true,
@@ -736,13 +745,17 @@
               teardownConnection();
             }
             break;
+          case "plot_header":
+            // A late reader gets the current schema, never stale samples or raw output.
+            stream.read(msg.line);
+            dirty = true;
+            break;
           case "data":
             for (const line of msg.lines || []) {
               pending.push(line);
-              if (format.value === "jsonl") {
-                stream.read(line);
-                dirty = true;
-              } else if (!paused) parseLine(line);
+              if (usingJsonl() || line.trimStart().startsWith("{")) stream.read(line);
+              if (usingJsonl()) dirty = true;
+              else if (!paused) parseLine(line);
             }
             break;
           case "port_disconnected":
@@ -815,7 +828,7 @@
     // port was pinned.
     // -----------------------------------------------------------------
     const params = new URLSearchParams(location.search);
-    if (params.get("format") === "jsonl") format.value = "jsonl";
+    if (["arduino", "jsonl"].includes(params.get("format"))) format.value = params.get("format");
     const initialPort = params.get("port") || "";
     loadPorts(initialPort).then(() => {
       if (initialPort) connect();
