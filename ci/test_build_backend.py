@@ -104,6 +104,7 @@ class FakeRepo(unittest.TestCase):
 
         for name, value in (
             ("REPO_ROOT", self.repo),
+            ("_build_plotter_window", lambda: False),
             ("STAGED_BIN_DIR", self.bin_dir),
             ("STAGED_BINARY_PATH", self.binary),
             ("STAGED_DAEMON_PATH", self.daemon),
@@ -236,6 +237,16 @@ class StalenessTests(FakeRepo):
 
 
 class StageArtifactsTests(FakeRepo):
+    def test_desktop_install_requires_matching_plotter(self):
+        self.stage()
+        with mock.patch.object(bb, "_build_plotter_window", return_value=True):
+            self.assertFalse(bb._staged_profile_is_current())
+            bb._write_profile_stamp()
+            self.assertFalse(bb._staged_artifacts_are_current())
+            _touch(self.bin_dir / bb.TARGET_PLOTTER_NAME, age=0)
+            self.assertTrue(bb._staged_artifacts_are_current())
+        self.assertFalse(bb._staged_profile_is_current())
+
     def test_fast_path_skips_cargo(self):
         self.stage()
         require, binaries, python = self.builders()
@@ -531,6 +542,20 @@ class WheelAssemblyTests(FakeRepo):
         writer = bb._WheelWriter(out / "t.whl")
         bb._add_editable_pth(writer)
         self.assertEqual(writer._records[0][0], "__editable__.fbuild.pth")
+
+    def test_desktop_wheel_installs_executable_viewer(self):
+        self.stage()
+        _touch(self.bin_dir / bb.TARGET_PLOTTER_NAME, age=0)
+        out = self.tmp / "dist"
+        out.mkdir()
+        with mock.patch.object(bb, "_build_plotter_window", return_value=True):
+            bb._write_profile_stamp()
+            name = bb.build_wheel(str(out))
+        with zipfile.ZipFile(out / name) as archive:
+            viewer = archive.getinfo(
+                f"fbuild-9.9.9.data/scripts/{bb.TARGET_PLOTTER_NAME}"
+            )
+            self.assertTrue(viewer.external_attr >> 16 & 0o111)
 
     def test_build_wheel_produces_a_complete_wheel(self):
         self.stage()

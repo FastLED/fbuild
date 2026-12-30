@@ -2,33 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>fbuild Serial Plotter</title>
   <style>
     :root {
-      color-scheme: light dark;
-      --bg: #f4efe4;
-      --panel: #fffdf8;
-      --ink: #1f1b18;
-      --muted: #6d6258;
-      --line: #d9cdbd;
-      --accent: #bd4b2c;
-      --grid: rgba(31, 27, 24, 0.12);
-      --plot-bg: #231c16;
-      --plot-ink: #f4efe8;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #17130f;
-        --panel: #241e18;
-        --ink: #f1e9dd;
-        --muted: #a99c8c;
-        --line: #3a3129;
-        --accent: #e07a52;
-        --grid: rgba(241, 233, 221, 0.10);
-        --plot-bg: #100d0a;
-        --plot-ink: #f1e9dd;
-      }
+      color-scheme: dark;
+      --bg: #17130f;
+      --panel: #241e18;
+      --ink: #f1e9dd;
+      --muted: #a99c8c;
+      --line: #3a3129;
+      --accent: #e07a52;
+      --plot-bg: #100d0a;
+      --plot-ink: #f1e9dd;
     }
     * { box-sizing: border-box; }
     body {
@@ -74,7 +61,7 @@
     button:disabled { opacity: 0.5; cursor: default; }
     button.primary {
       background: var(--accent);
-      color: #fffaf2;
+      color: var(--bg);
       border-color: var(--accent);
     }
     label.field {
@@ -580,7 +567,7 @@
       ctx2d.clearRect(0, 0, w, h);
 
       const styles = getComputedStyle(document.documentElement);
-      const plotBg = styles.getPropertyValue("--plot-bg").trim() || "#231c16";
+      const plotBg = styles.getPropertyValue("--plot-bg").trim() || "#100d0a";
       const gridColor = "rgba(255,255,255,0.08)";
       ctx2d.fillStyle = plotBg;
       ctx2d.fillRect(0, 0, w, h);

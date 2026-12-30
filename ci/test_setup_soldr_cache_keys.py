@@ -459,9 +459,8 @@ class SetupSoldrWrapperTests(unittest.TestCase):
         )
 
     def test_every_workflow_step_uses_the_wrapper(self):
-        # 22 since platform-boundary-research.yml split its host matrix into
-        # two jobs so the Windows leg could leave the PR path (#2413).
-        self.assertEqual(22, len(list(setup_soldr_sites())))
+        # The Linux plotter release job also provisions soldr (#2758).
+        self.assertEqual(23, len(list(setup_soldr_sites())))
 
     def test_the_wrapper_holds_the_one_action_reference(self):
         _, steps = wrapper_action()

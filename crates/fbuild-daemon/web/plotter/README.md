@@ -17,6 +17,14 @@ Numeric series are parsed from incoming serial lines Arduino-Serial-
 Plotter style: whitespace/comma-separated numbers, with an optional
 `name:value` label per token.
 
+## Window and theme
+
+`fbuild plotter` opens the dark plotter in the native `fbuild-plotter`
+companion and falls back to the system browser if needed. Use `--browser`
+to open directly in a browser or `--native` to require a desktop window.
+The daemon serves identical dark content in both cases, independent of
+the OS theme.
+
 ## JSONL mode
 
 Run `fbuild plotter --port <port>` and choose **JSONL** under Format.
