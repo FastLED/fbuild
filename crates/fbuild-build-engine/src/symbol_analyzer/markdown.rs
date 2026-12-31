@@ -438,6 +438,68 @@ impl Default for SidecarOptions {
     }
 }
 
+/// Whether `entry` is one of the report's sidecars: a `*.dot` file (any
+/// case), never a directory and never another file the user keeps in
+/// `graphs/`.
+fn is_sidecar_graph(entry: &std::fs::DirEntry) -> bool {
+    let is_file = entry
+        .file_type()
+        .map(|kind| kind.is_file())
+        .unwrap_or(false);
+    is_file
+        && entry
+            .path()
+            .extension()
+            .map(|ext| ext.eq_ignore_ascii_case("dot"))
+            .unwrap_or(false)
+}
+
+/// Remove one stale sidecar; `false` when it stayed (logged, never fatal).
+fn remove_stale_sidecar(path: &Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(
+                "sidecar graph cleanup {}: remove failed ({e}); keeping it",
+                path.display()
+            );
+            false
+        }
+    }
+}
+
+/// Remove the `*.dot` files an earlier run left in `graphs_dir`, so the
+/// directory describes this report only.
+///
+/// Best-effort: a directory that cannot be read or a file that cannot be
+/// removed logs a warning and is skipped — a stale graph is a wrong answer,
+/// not a reason to abort a report that is otherwise sound
+/// (FastLED/fbuild#2660 item 6). Only files whose extension is `dot` are
+/// touched, so anything else the user keeps in `graphs/` survives.
+fn clear_stale_sidecars(graphs_dir: &Path) {
+    let entries = match std::fs::read_dir(graphs_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(
+                "sidecar graph cleanup {}: read failed ({e}); keeping existing files",
+                graphs_dir.display()
+            );
+            return;
+        }
+    };
+    let removed = entries
+        .flatten()
+        .filter(is_sidecar_graph)
+        .filter(|entry| remove_stale_sidecar(&entry.path()))
+        .count();
+    if removed > 0 {
+        tracing::info!(
+            "sidecar graphs: cleared {removed} stale *.dot file(s) from {}",
+            graphs_dir.display()
+        );
+    }
+}
+
 /// Write sidecar `.dot` files for every symbol whose size meets
 /// `options.min_bytes`. Files live at `<output_dir>/graphs/<rank>_<sanitized>.dot`
 /// where `rank` is the symbol's index in the size-descending order
@@ -445,6 +507,12 @@ impl Default for SidecarOptions {
 ///
 /// Best-effort — never fails the whole report just because one
 /// filesystem write errored; logs a `tracing::warn!` and moves on.
+///
+/// Reusing `--output-dir` reuses `graphs/` too, so the directory is
+/// cleared of the previous run's `*.dot` files first: a stale
+/// `<rank>_<symbol>.dot` describes a symbol this report may no longer
+/// contain, and a reader cannot tell them apart (FastLED/fbuild#2660
+/// item 6). Files other than `*.dot` are left alone.
 pub fn write_sidecar_dot_files(
     map: &FineGrainedSymbolMap,
     output_dir: &Path,
@@ -460,6 +528,7 @@ pub fn write_sidecar_dot_files(
             format!("create {}: {e}", graphs_dir.display()),
         ))
     })?;
+    clear_stale_sidecars(&graphs_dir);
     let mut syms: Vec<_> = map.symbols.iter().collect();
     syms.sort_by_key(|symbol| std::cmp::Reverse(symbol.size));
     let index = TuIndex::build(map);

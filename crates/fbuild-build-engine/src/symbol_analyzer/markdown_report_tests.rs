@@ -738,3 +738,112 @@ fn alias_rows_are_announced_in_the_text_and_markdown_tables() {
     let markdown = format_markdown_report(&map, 5);
     assert!(markdown.contains("`kept_name` (+1 aliases)"), "{markdown}");
 }
+
+// ---- sidecar graphs: reusing an output dir (FastLED/fbuild#2660 item 6) ----
+
+/// A tiny map with exactly one symbol above any sane `min_bytes`, named
+/// `name`, so two runs can be told apart by their `graphs/*.dot` files.
+fn one_symbol_map(name: &str) -> fbuild_core::symbol_analysis::FineGrainedSymbolMap {
+    use fbuild_core::symbol_analysis::{FineGrainedSymbol, FineGrainedSymbolMap, SectionBytes};
+    FineGrainedSymbolMap {
+        warnings: Vec::new(),
+        reference_analysis: Default::default(),
+        demangler: None,
+        elf_path: "fw.elf".into(),
+        map_path: None,
+        total_flash: 1_000,
+        total_ram: 0,
+        image_flash: None,
+        static_ram: None,
+        output_sections: Vec::new(),
+        rollups: Default::default(),
+        attribution: Default::default(),
+        symbols: vec![FineGrainedSymbol {
+            aliases: Vec::new(),
+            mangled: name.into(),
+            demangled: name.into(),
+            address: 0x1000,
+            size: 1_000,
+            sym_type: 'T',
+            size_inferred: false,
+            region: fbuild_core::MemoryRegion::Flash,
+            in_image: true,
+            in_ram: false,
+            archive: None,
+            object: Some("main.o".into()),
+            shares: Vec::new(),
+            output_section: Some(".text".into()),
+            source: "nm".into(),
+            referenced_by: Vec::new(),
+            references_to: Vec::new(),
+            called_by: Vec::new(),
+        }],
+        sections: Vec::<SectionBytes>::new(),
+    }
+}
+
+/// The `graphs/` entry names, sorted, for an assertion that reads.
+fn graph_entry_names(dir: &std::path::Path) -> Vec<String> {
+    let graphs = dir.join("graphs");
+    let mut names: Vec<String> = std::fs::read_dir(&graphs)
+        .expect("graphs/ exists")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A second report into the same `--output-dir` must not leave the first
+/// run's graph behind: `graphs/` held 158 of 161 stale files in #2660, and
+/// a reader cannot tell a stale `<rank>_<symbol>.dot` from a current one.
+#[test]
+fn sidecar_reuse_of_an_output_dir_drops_the_previous_runs_graphs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let options = SidecarOptions {
+        enabled: true,
+        min_bytes: 0,
+        config: fbuild_core::symbol_analysis::GraphConfig::default(),
+    };
+    let first = write_sidecar_dot_files(&one_symbol_map("alpha"), tmp.path(), &options).unwrap();
+    assert_eq!(first, 1);
+    assert_eq!(
+        graph_entry_names(tmp.path()),
+        vec!["0001_alpha.dot".to_string()]
+    );
+
+    let second = write_sidecar_dot_files(&one_symbol_map("beta"), tmp.path(), &options).unwrap();
+    assert_eq!(second, 1, "the current report still writes its own graph");
+    assert_eq!(
+        graph_entry_names(tmp.path()),
+        vec!["0001_beta.dot".to_string()],
+        "alpha's graph is stale and must be gone"
+    );
+}
+
+/// The cleanup is scoped to `*.dot` (any case): a file the user keeps in
+/// `graphs/` is not the report's to delete.
+#[test]
+fn sidecar_cleanup_only_removes_dot_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graphs = tmp.path().join("graphs");
+    std::fs::create_dir_all(&graphs).unwrap();
+    std::fs::write(graphs.join("0001_old.dot"), "digraph {}").unwrap();
+    std::fs::write(graphs.join("0002_OLD.DOT"), "digraph {}").unwrap();
+    std::fs::write(graphs.join("notes.txt"), "keep me").unwrap();
+
+    let written = write_sidecar_dot_files(
+        &one_symbol_map("fresh"),
+        tmp.path(),
+        &SidecarOptions {
+            enabled: true,
+            min_bytes: 0,
+            config: fbuild_core::symbol_analysis::GraphConfig::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(written, 1);
+    assert_eq!(
+        graph_entry_names(tmp.path()),
+        vec!["0001_fresh.dot".to_string(), "notes.txt".to_string()]
+    );
+}

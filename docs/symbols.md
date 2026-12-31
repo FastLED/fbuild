@@ -160,6 +160,12 @@ and nothing else: `fbuild symbols <elf> --json - | jq .symbols` parses
 directly and no file called `-` appears in the working directory
 (FastLED/fbuild#2660 item 5).
 
+Unless `--no-graph` is passed, each report also writes one `.dot` sidecar per
+graph-eligible symbol under `<dir>/graphs/`. Reusing an `--output-dir` reuses
+that directory too, so its previous run's `*.dot` files are cleared first —
+`graphs/` always describes the report that is on disk (FastLED/fbuild#2660
+item 6). Other files you keep in `graphs/` are left alone.
+
 Pass neither and the report still lands on disk, in the default
 directory: `<project>/.fbuild/build/<env>/bloat-report/` (the `-e`
 environment, else the ELF's own `build/<env>/`), or
