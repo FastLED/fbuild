@@ -1328,9 +1328,11 @@ pub enum DaemonAction {
 /// `lookup`, `retained` (#2676) and `diff` ship today, and the report
 /// itself is the parent command's shorthand (`fbuild bloat <input>`).
 /// The CI budget gate lives on `fbuild symbols --max-image-flash`
-/// (#2661) and the default output directory shipped with the report
-/// shorthand (#2751); what is still outstanding on #2654 is the #442
-/// end-to-end test, plus the `bloat`-vs-`symbols` rename ruling.
+/// (#2661), the default output directory shipped with the report
+/// shorthand (#2751) and the #442 end-to-end test landed with
+/// `bloat_esp32s3_end_to_end.rs` (#2763, run by
+/// `.github/workflows/esp32s3-size-parity.yml`). What is still
+/// outstanding on #2654 is only the `bloat`-vs-`symbols` rename ruling.
 /// `fbuild build --bloat` is the post-link entry point (#441).
 #[derive(Subcommand)]
 pub enum BloatCmd {
