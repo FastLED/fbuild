@@ -39,6 +39,9 @@ Intentionally has no ELF-parsing dep; ELF I/O lives in `fbuild_build::symbol_ana
   of being credited to the function whose section name the linker kept
   ([#2651](https://github.com/FastLED/fbuild/issues/2651)).
 - `graph.rs` — back-reference graph walker + `.dot` renderer.
+- `graph/label_tests.rs` — the 64-character node-label column cuts a
+  long name between characters, never at a byte index, through the real
+  graph build ([#2687](https://github.com/FastLED/fbuild/issues/2687)).
 - `retained.rs` — immediate-dominator retained-size analysis
   ([#2676](https://github.com/FastLED/fbuild/issues/2676)): exclusive retained
   bytes per symbol ("removing X frees N"), top roots, per-archive and per-object
