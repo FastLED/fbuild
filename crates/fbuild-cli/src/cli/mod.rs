@@ -68,6 +68,8 @@ pub mod symbols_cmd;
 mod symbols_metadata;
 
 #[cfg(test)]
+mod symbols_cppfilt_tests;
+#[cfg(test)]
 mod symbols_selfread_tests;
 pub mod sync_cmd;
 pub mod udev;

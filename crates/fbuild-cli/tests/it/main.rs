@@ -7,6 +7,7 @@ mod bloat_esp32s3_end_to_end;
 mod bloat_json_stdout;
 mod bloat_lookup;
 mod bloat_sidecar_reuse;
+mod bloat_stale_cppfilt;
 mod build_stamp;
 mod ci_command;
 mod daemon_crash_recovery;
