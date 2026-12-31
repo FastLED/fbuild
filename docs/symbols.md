@@ -155,6 +155,11 @@ $ fbuild symbols .
 Pass `--output-dir <dir>` to drop both `report.json` and `report.md`
 into the directory side-by-side. Pass `--json <path>` for JSON only.
 
+`--json -` writes that same JSON document to **stdout** instead of a file,
+and nothing else: `fbuild symbols <elf> --json - | jq .symbols` parses
+directly and no file called `-` appears in the working directory
+(FastLED/fbuild#2660 item 5).
+
 Pass neither and the report still lands on disk, in the default
 directory: `<project>/.fbuild/build/<env>/bloat-report/` (the `-e`
 environment, else the ELF's own `build/<env>/`), or

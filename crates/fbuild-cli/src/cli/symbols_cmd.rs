@@ -46,7 +46,8 @@ use fbuild_core::path::NormalizedPath;
 use super::symbols_metadata::{discover_tool_metadata, read_tool_metadata};
 
 use super::bloat_report_files::{
-    ReportGraphFlags, default_report_dir, write_report_dir, write_report_json,
+    ReportGraphFlags, default_report_dir, report_json, write_report_dir, write_report_json,
+    writes_to_stdout,
 };
 
 /// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
@@ -182,18 +183,26 @@ pub async fn run_symbols(
     let mut wrote_anything = false;
 
     if let Some(json_path) = json_out {
-        write_report_json(&report, &json_path).await?;
-        output::result(format!(
-            "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B)",
-            report.symbols.len(),
-            json_path,
-            report.total_flash,
-            report
-                .image_flash
-                .map_or_else(|| "?".to_string(), |b| b.to_string()),
-            report.total_ram,
-            report.static_ram.unwrap_or_default()
-        ));
+        // `--json -` names stdout, not a file called `-`: the document lands on
+        // stdout alone so a pipeline can parse it (FastLED/fbuild#2660 item 5).
+        // The symbol count would pollute that stream, so stdout mode says
+        // nothing else.
+        if writes_to_stdout(&json_path) {
+            output::result(report_json(&report)?);
+        } else {
+            write_report_json(&report, &json_path).await?;
+            output::result(format!(
+                "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B)",
+                report.symbols.len(),
+                json_path,
+                report.total_flash,
+                report
+                    .image_flash
+                    .map_or_else(|| "?".to_string(), |b| b.to_string()),
+                report.total_ram,
+                report.static_ram.unwrap_or_default()
+            ));
+        }
         wrote_anything = true;
     }
 
