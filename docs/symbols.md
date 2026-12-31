@@ -130,7 +130,10 @@ The symbols come from the ELF's own symbol table; no `nm` is run unless
 4. **PATH lookup**: the tools beside the `nm` found there.
 
 A tool that is missing leaves its part of the report empty; it does not stop
-the report.
+the report. That includes `nm`: a `nm_path` in build metadata that is not on
+disk (a toolchain cache that moved) is reported as a warning and then ignored,
+because the symbols are read from the ELF and no `nm` runs unless `--nm` names
+one (FastLED/fbuild#2686).
 
 `fbuild build` populates the `nm_path`, `cppfilt_path`, `readelf_path`,
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring

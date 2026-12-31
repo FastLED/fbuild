@@ -12,7 +12,12 @@
 //!   3. Auto-discovery: walk up from the ELF directory looking for
 //!      `build_info.json` or `build_info_<env>.json`.
 //!   4. PATH-based lookup of `nm`, with `c++filt` derived by stem.
-//!   5. Hard error.
+//!
+//! The symbols themselves come from the ELF's own symbol table; `nm` is run
+//! only when `--nm` names one (FastLED/fbuild#2686). Every `nm` path resolved
+//! here is therefore a *hint* that says which toolchain is in play, so
+//! `c++filt` / `objdump` can be found beside it — a stale or missing hint is
+//! reported, never an error, and the report is the same either way.
 //!
 //! `--max-image-flash` / `--max-image-ram` turn the report into a size gate:
 //! the two section-header measurements are compared against the budgets and a
@@ -38,7 +43,7 @@ use super::map_source::MapSource;
 
 use fbuild_core::path::NormalizedPath;
 
-use super::symbols_metadata::{discover_tool_metadata, metadata_error, read_tool_metadata};
+use super::symbols_metadata::{discover_tool_metadata, read_tool_metadata};
 
 use super::bloat_report_files::{
     ReportGraphFlags, default_report_dir, write_report_dir, write_report_json,
@@ -127,6 +132,12 @@ pub async fn run_symbols(
     .await?;
     let cppfilt_path = tool_paths.cppfilt;
     let nm_path = external_nm(nm.as_deref())?;
+    if let Some(stale) = &tool_paths.stale_nm {
+        output::visible_warning(format!(
+            "symbols: build_info nm_path {} does not exist; the symbol table is read from the ELF, so nothing was run (pass --nm to run one)",
+            stale.display()
+        ));
+    }
 
     let map_path_owned = map.resolve(&elf_path);
     let map_path_ref: Option<&Path> = map_path_owned.as_deref();
@@ -287,16 +298,22 @@ fn external_nm(nm: Option<&str>) -> Result<Option<PathBuf>> {
     }
 }
 
+/// `nm` among `entries` (a PATH, usually), as the hint for where the other
+/// tools are. Not finding one is not an error: no `nm` is run without `--nm`
+/// (FastLED/fbuild#2686).
+pub(super) fn find_nm_in(entries: impl IntoIterator<Item = PathBuf>) -> PathBuf {
+    fbuild_core::platform::executable::find_tool_on_paths(entries, "nm")
+        .map_or_else(|| PathBuf::from("nm"), |found| found.into_path_buf())
+}
+
 /// `nm` on PATH, as the hint for where the other tools are.
 fn find_nm_on_path() -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|path| {
-            fbuild_core::platform::executable::find_tool_on_paths(
-                std::env::split_paths(&path),
-                "nm",
-            )
-        })
-        .map_or_else(|| PathBuf::from("nm"), |found| found.into_path_buf())
+    find_nm_in(
+        std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .into_iter()
+            .flatten(),
+    )
 }
 
 /// Resolved toolchain paths for the symbol analyzer.
@@ -309,6 +326,10 @@ struct ToolPaths {
     )]
     nm: PathBuf,
     cppfilt: Option<PathBuf>,
+    /// The `nm_path` build metadata named that is not on disk. It is a hint
+    /// only, so it cannot abort the report — naming it lets the CLI say the
+    /// stale path was ignored (FastLED/fbuild#2686).
+    stale_nm: Option<PathBuf>,
     /// `objdump`, when discoverable. Populated from build_info.json
     /// (`objdump_path`) or by deriving it from the nm path using the
     /// GCC cross-tool naming convention. `None` when neither path
@@ -338,12 +359,6 @@ impl ToolPaths {
         let (bi_nm, bi_cppfilt, bi_objdump) = match build_info_path {
             Some(path) => {
                 let info = read_tool_metadata(path.as_path(), elf_path, environment).await?;
-                if nm.is_none() && info.tool("nm", &info.nm_path).is_none() {
-                    return Err(metadata_error(
-                        path.as_path(),
-                        "selected environment has no nm_path or aliases.nm; pass --nm",
-                    ));
-                }
                 tracing::info!(
                     "symbols: read toolchain paths from {}",
                     path.as_path().display()
@@ -360,11 +375,14 @@ impl ToolPaths {
 
         let nm = match nm {
             Some(p) => PathBuf::from(p),
-            None => match bi_nm {
-                Some(p) => p.into_path_buf(),
+            None => match bi_nm.as_ref() {
+                Some(p) => p.as_path().to_path_buf(),
                 None => find_nm_on_path(),
             },
         };
+        // A stale `nm_path` is the toolchain cache moving, not a broken ELF:
+        // nothing runs `nm` here, so the report cannot change (FastLED/fbuild#2686).
+        let stale_nm = (!explicit_nm && bi_nm.is_some() && !nm.exists()).then(|| nm.clone());
 
         let cppfilt = match cppfilt {
             Some(p) => Some(PathBuf::from(p)),
@@ -397,6 +415,7 @@ impl ToolPaths {
             nm,
             cppfilt,
             objdump,
+            stale_nm,
         })
     }
 }
@@ -551,6 +570,52 @@ mod tests {
             .unwrap();
         assert_eq!(tools.nm, nm_file);
     }
+    /// #2686: an explicit `--nm` has to exist, but the default route never
+    /// needs one, and PATH is a hint that may find nothing.
+    #[test]
+    fn a_missing_explicit_nm_is_an_error_and_no_nm_is_not() {
+        assert!(external_nm(Some("/nonexistent/toolchain/nm")).is_err());
+        assert!(external_nm(None).unwrap().is_none());
+        assert_eq!(find_nm_in(std::iter::empty()), PathBuf::from("nm"));
+    }
+
+    /// #2686: metadata that names no `nm` is not an error -- the ELF is read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_tolerates_metadata_without_nm() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let elf = tmp.path().join("firmware.elf");
+        std::fs::write(&elf, b"elf").unwrap();
+        let metadata = tmp.path().join("build_info.json");
+        std::fs::write(
+            &metadata,
+            br#"{"uno":{"aliases":{"objdump":"/target/avr-objdump"}}}"#,
+        )
+        .unwrap();
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            .await
+            .unwrap();
+        assert!(tools.stale_nm.is_none());
+        assert_eq!(tools.objdump, Some(PathBuf::from("/target/avr-objdump")));
+    }
+
+    /// #2686: a `nm_path` the toolchain cache no longer holds is reported, not
+    /// fatal -- it is a hint, and nothing runs it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolve_reports_a_stale_metadata_nm_without_aborting() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let elf = tmp.path().join("firmware.elf");
+        std::fs::write(&elf, b"elf").unwrap();
+        let stale = tmp.path().join("gone/toolchain/nm");
+        let info = dummy_build_info(&stale.to_string_lossy(), "");
+        emit_build_info(tmp.path(), "uno", &info).unwrap();
+
+        let tools = ToolPaths::resolve(&elf, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(tools.nm, stale);
+        assert_eq!(tools.stale_nm, Some(stale));
+    }
+
     #[tokio::test]
     async fn resolve_partial_aliases_and_matching_environment() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -703,7 +768,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_rejects_ambiguous_or_invalid_explicit_metadata() {
+    async fn resolve_rejects_ambiguous_or_malformed_metadata() {
         let tmp = tempfile::TempDir::new().unwrap();
         let elf = tmp.path().join("firmware.elf");
         let metadata = tmp.path().join("build_info.json");
@@ -723,12 +788,14 @@ mod tests {
                 .await
                 .is_err()
         );
+        // Metadata that names no tool is not invalid: the ELF is read in
+        // process, so the resolution succeeds with no toolchain at all
+        // (FastLED/fbuild#2686).
         std::fs::write(&metadata, br#"{"uno":{"aliases":{}}}"#).unwrap();
-        assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
-                .await
-                .is_err()
-        );
+        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            .await
+            .expect("metadata without tools still resolves");
+        assert!(tools.stale_nm.is_none());
     }
 
     #[tokio::test]
