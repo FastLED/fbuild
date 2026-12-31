@@ -12,7 +12,10 @@ use fbuild_core::path::NormalizedPath;
 use fbuild_core::symbol_analysis::FineGrainedSymbolMap;
 use fbuild_paths::{BUILD_DIR_NAME, FBUILD_DIR_NAME, get_project_build_root};
 
-use super::{ReportGraphFlags, default_report_dir, write_report_dir};
+use super::{
+    ReportGraphFlags, STDOUT_PATH, default_report_dir, report_json, write_report_dir,
+    writes_to_stdout,
+};
 use crate::cli::symbols_cmd::run_bloat_report;
 
 /// The graph flags `fbuild bloat <input>` uses: the `fbuild symbols`
@@ -163,4 +166,27 @@ async fn the_report_shorthand_writes_the_default_directory() {
         !written.symbols.is_empty(),
         "the default report carries no symbols"
     );
+}
+
+/// `--json -` names stdout, not a file called `-` (FastLED/fbuild#2660 item 5).
+/// Only a bare dash counts: `./-` and `-/report.json` are ordinary paths.
+#[test]
+fn only_a_bare_dash_names_stdout() {
+    assert!(writes_to_stdout(STDOUT_PATH));
+    assert!(writes_to_stdout("-"));
+    assert!(!writes_to_stdout("./-"));
+    assert!(!writes_to_stdout("-/report.json"));
+    assert!(!writes_to_stdout("report.json"));
+    assert!(!writes_to_stdout(""));
+}
+
+/// The stdout writer and the file writer share one body, so a pipeline and a
+/// later `fbuild bloat diff` read the same document.
+#[test]
+fn the_stdout_body_is_the_report_json() {
+    let report = empty_report();
+    let body = report_json(&report).expect("the report serializes");
+    let parsed: FineGrainedSymbolMap = serde_json::from_str(&body).expect("the body is the report");
+    assert_eq!(parsed.elf_path, report.elf_path);
+    assert_eq!(parsed.symbols.len(), report.symbols.len());
 }

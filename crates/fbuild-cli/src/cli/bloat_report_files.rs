@@ -26,6 +26,23 @@ use super::symbols_metadata::elf_environment;
 /// Directory the report is written to when the user names no destination.
 const REPORT_DIR_NAME: &str = "bloat-report";
 
+/// The destination a `--json` flag means by `-`: stdout rather than a file,
+/// so `fbuild symbols <elf> --json - | jq .symbols` needs no temporary file
+/// (FastLED/fbuild#2660 item 5).
+pub(super) const STDOUT_PATH: &str = "-";
+
+/// Whether a destination flag names stdout instead of a path.
+pub(super) fn writes_to_stdout(destination: &str) -> bool {
+    destination == STDOUT_PATH
+}
+
+/// The report as pretty JSON: one body for the file writer and the stdout
+/// writer, so both emit the same document.
+pub(super) fn report_json(report: &FineGrainedSymbolMap) -> Result<String> {
+    serde_json::to_string_pretty(report)
+        .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))
+}
+
 /// The `--graph-*` surface exactly as the CLI parsed it.
 ///
 /// Passed around as one value so the default-destination and the
@@ -121,8 +138,7 @@ pub(super) async fn write_report_json(
     report: &FineGrainedSymbolMap,
     json_path: &str,
 ) -> Result<()> {
-    let json = serde_json::to_string_pretty(report)
-        .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))?;
+    let json = report_json(report)?;
     // Atomic write — FastLED/fbuild#844 bridge pair 6 (symbol report).
     fbuild_core::fs::write_atomic(json_path, json)
         .await
