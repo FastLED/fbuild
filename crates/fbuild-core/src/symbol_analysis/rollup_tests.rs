@@ -1,7 +1,7 @@
 use super::*;
 use crate::symbol_analysis::{
     ElfSection, PlacementInput, SectionTable, build_fine_grained_map_with_synth, check_report,
-    parse_linker_map,
+    parse_linker_map, rollup_sections,
 };
 
 const MAP: &str = "\
@@ -122,4 +122,32 @@ fn the_check_finds_sums_that_are_too_large() {
     assert!(broken[2].contains("section contributions"), "{broken:?}");
     assert!(broken[0].contains("its objects have"), "{broken:?}");
     assert!(broken[1].contains("by_object adds up to"), "{broken:?}");
+}
+
+#[test]
+fn a_common_row_reaches_the_object_roll_up() {
+    // The mega map's `.bss` is 0x11d bytes, and 4 of them are the `COMMON`
+    // block: a filler row by the old parser, so `__flp` had no object and the
+    // section roll-up was 281 B against its own 285 B (FastLED/fbuild#2685).
+    let map = "\
+Linker script and memory map
+
+.bss            0x00800200      0x11d
+ .bss.a         0x00800200       0x10 /avr/main.o
+ *fill*         0x00800210        0x1
+ COMMON         0x00800211        0x4 /avr/libc.a(malloc.o)
+";
+    let ranges = parse_linker_map(map);
+    let table = SectionTable::from_names(&ranges);
+    let rollup = rollup_sections(&ranges, &table);
+    assert_eq!(
+        rollup
+            .iter()
+            .map(|s| (s.output_section.clone(), s.object.clone(), s.bytes))
+            .collect::<Vec<_>>(),
+        [
+            (".bss".to_string(), "main.o".to_string(), 0x10),
+            (".bss".to_string(), "malloc.o".to_string(), 0x4),
+        ]
+    );
 }
