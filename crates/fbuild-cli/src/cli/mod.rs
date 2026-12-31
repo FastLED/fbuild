@@ -66,6 +66,9 @@ pub mod show;
 mod shrink_notice;
 pub mod symbols_cmd;
 mod symbols_metadata;
+
+#[cfg(test)]
+mod symbols_selfread_tests;
 pub mod sync_cmd;
 pub mod udev;
 pub mod udev_install;
