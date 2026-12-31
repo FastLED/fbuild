@@ -843,3 +843,63 @@ fn weak_objects_are_included_and_use_section_region() {
     assert_eq!(map.symbols[0].region, MemoryRegion::Flash);
     assert_eq!(map.symbols[1].region, MemoryRegion::Ram);
 }
+
+/// FastLED/fbuild#2684: the tail of an input-section name is not a symbol.
+/// Rows built from a linker map alone must name an object's own
+/// `.rodata.str1.4` / `.rodata.cst8` pool as a pool, drop the `unlikely.`
+/// placement word, and never surface `str1.4`, `cst8` or `unlikely._ZN...`
+/// as a symbol name.
+#[test]
+fn map_derived_rows_are_not_named_after_section_suffixes() {
+    let ranges = parse_linker_map(
+        "Linker script and memory map
+
+.rodata 0x1000 0x1c
+ .rodata.str1.4 0x1000 0x10 a.o
+ .rodata.cst8 0x1010 0x8 b.o
+ .rodata.foo.str1.1 0x1018 0x4 c.o
+.flash.text 0x2000 0x8
+ .text.unlikely._ZN2fl3fooEv 0x2000 0x8 d.o
+",
+    );
+    let map = build_fine_grained_map(String::new(), None, Vec::new(), Vec::new(), ranges);
+    let named = |owner: &str| {
+        map.symbols
+            .iter()
+            .find(|s| s.mangled == owner)
+            .map(|s| s.source.as_str())
+    };
+    assert_eq!(named("[string pool] a.o"), Some("map-derived"));
+    assert_eq!(named("[constant pool] b.o"), Some("map-derived"));
+    assert_eq!(named("foo"), Some("map-derived"));
+    assert_eq!(named("_ZN2fl3fooEv"), Some("map-derived"));
+
+    // The invariant: no row is a bare pool suffix or a placement word.
+    for symbol in &map.symbols {
+        let name = &symbol.mangled;
+        assert!(
+            !name.starts_with("unlikely.")
+                && !name.starts_with("startup.")
+                && !name.starts_with("hot.")
+                && !name.starts_with("exit."),
+            "placement word leaked into a row name: {symbol:?}"
+        );
+        assert!(
+            !name.strip_prefix("str").is_some_and(|tail| {
+                tail.split_once('.').is_some_and(|(size, align)| {
+                    !size.is_empty()
+                        && size.bytes().all(|b| b.is_ascii_digit())
+                        && !align.is_empty()
+                        && align.bytes().all(|b| b.is_ascii_digit())
+                })
+            }),
+            "string-pool suffix leaked into a row name: {symbol:?}"
+        );
+        assert!(
+            !name.strip_prefix("cst").is_some_and(|size| {
+                !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit())
+            }),
+            "constant-pool suffix leaked into a row name: {symbol:?}"
+        );
+    }
+}
