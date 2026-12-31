@@ -133,7 +133,10 @@ A tool that is missing leaves its part of the report empty; it does not stop
 the report. That includes `nm`: a `nm_path` in build metadata that is not on
 disk (a toolchain cache that moved) is reported as a warning and then ignored,
 because the symbols are read from the ELF and no `nm` runs unless `--nm` names
-one (FastLED/fbuild#2686).
+one (FastLED/fbuild#2686). A `cppfilt_path` is the same kind of hint: when
+the file it names is gone, the `c++filt` beside the toolchain actually in use
+is taken instead, and the stale path is named in the warning
+(FastLED/fbuild#2660).
 
 `fbuild build` populates the `nm_path`, `cppfilt_path`, `readelf_path`,
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring

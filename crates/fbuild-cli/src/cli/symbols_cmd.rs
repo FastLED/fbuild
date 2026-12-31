@@ -131,6 +131,7 @@ pub async fn run_symbols(
         environment.as_deref(),
     )
     .await?;
+    warn_stale_cppfilt(&tool_paths);
     let cppfilt_path = tool_paths.cppfilt;
     let nm_path = external_nm(nm.as_deref())?;
     if let Some(stale) = &tool_paths.stale_nm {
@@ -339,6 +340,8 @@ struct ToolPaths {
     /// only, so it cannot abort the report — naming it lets the CLI say the
     /// stale path was ignored (FastLED/fbuild#2686).
     stale_nm: Option<PathBuf>,
+    /// The `cppfilt_path` build metadata named that is not on disk (#2660 item 4).
+    stale_cppfilt: Option<PathBuf>,
     /// `objdump`, when discoverable. Populated from build_info.json
     /// (`objdump_path`) or by deriving it from the nm path using the
     /// GCC cross-tool naming convention. `None` when neither path
@@ -393,18 +396,20 @@ impl ToolPaths {
         // nothing runs `nm` here, so the report cannot change (FastLED/fbuild#2686).
         let stale_nm = (!explicit_nm && bi_nm.is_some() && !nm.exists()).then(|| nm.clone());
 
+        // A stale `cppfilt_path` must not shadow the resolved `nm`'s sibling (#2686).
+        let named = (if explicit_nm || cppfilt.is_some() {
+            None
+        } else {
+            bi_cppfilt
+        })
+        .map(|path| path.into_path_buf());
+        let stale_cppfilt = named.as_ref().filter(|path| !path.exists()).cloned();
         let cppfilt = match cppfilt {
             Some(p) => Some(PathBuf::from(p)),
-            None => (if explicit_nm { None } else { bi_cppfilt })
-                .map(NormalizedPath::into_path_buf)
-                .or_else(|| {
-                    let derived = derive_cppfilt_path(&nm);
-                    if derived.exists() {
-                        Some(derived)
-                    } else {
-                        None
-                    }
-                }),
+            None => named.filter(|path| path.exists()).or_else(|| {
+                let derived = derive_cppfilt_path(&nm);
+                derived.exists().then_some(derived)
+            }),
         };
 
         // objdump: prefer build_info, else derive from nm using the
@@ -425,8 +430,25 @@ impl ToolPaths {
             cppfilt,
             objdump,
             stale_nm,
+            stale_cppfilt,
         })
     }
+}
+
+/// Says that a `cppfilt_path` build metadata holds is not on disk, and what
+/// demangled the names instead (FastLED/fbuild#2660 item 4).
+fn warn_stale_cppfilt(tools: &ToolPaths) {
+    let Some(stale) = tools.stale_cppfilt.as_ref() else {
+        return;
+    };
+    let used = match tools.cppfilt.as_ref() {
+        Some(path) => format!("using {} instead", path.display()),
+        None => "names come from the built-in demangler (pass --cppfilt to run one)".to_string(),
+    };
+    output::visible_warning(format!(
+        "symbols: build_info cppfilt_path {} does not exist; {used}",
+        stale.display()
+    ));
 }
 
 /// Replace the `nm` suffix on the file stem with `target` (e.g.
@@ -475,6 +497,7 @@ pub async fn resolve_tool_paths_public(
     build_info_arg: Option<&str>,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)> {
     let resolved = ToolPaths::resolve(elf_path, nm, cppfilt, build_info_arg, None).await?;
+    warn_stale_cppfilt(&resolved);
     Ok((external_nm(nm)?, resolved.cppfilt, resolved.objdump))
 }
 
@@ -639,7 +662,11 @@ mod tests {
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("/target/avr-nm"));
         assert_eq!(tools.objdump, Some(PathBuf::from("/target/avr-objdump")));
-        assert_eq!(tools.cppfilt, Some(PathBuf::from("/target/avr-c++filt")));
+        // A `c++filt` that is gone is a stale hint, never the demangler (#2660 item 4).
+        assert_eq!(
+            tools.stale_cppfilt,
+            Some(PathBuf::from("/target/avr-c++filt"))
+        );
         // A sole environment is unambiguous even when the ELF carries no
         // matching `<env>` segment (FastLED/fbuild#2660 item 1): use it and
         // say so, rather than rejecting the only answer the file offers.
