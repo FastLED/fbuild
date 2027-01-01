@@ -41,3 +41,12 @@ timeout.
 `mod.rs` keeps the once-a-second loop (log bookkeeping, the 12-hour fallback,
 stale-lock cleanup) and stays under the 1000-LOC gate by delegating this
 predicate here.
+
+## `idle_gc.rs`
+
+The periodic GC first runs 60 s after startup and defers while an operation is in
+flight, so a short-lived daemon could exit without ever collecting. The loop
+calls `IdleGc::evict_after_catch_up` instead of `try_self_evict`: when the last
+completed pass (`<cache root>/.last-gc`) is over an hour old, one bounded pass
+starts on the first quiet tick and self-eviction waits for it. Operations never
+wait for the pass, which stops before its next eviction once the daemon is busy.

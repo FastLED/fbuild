@@ -17,6 +17,7 @@
 pub mod budget;
 mod evict;
 pub mod gc;
+mod gc_stamp;
 pub mod index;
 pub mod lease;
 pub mod paths;

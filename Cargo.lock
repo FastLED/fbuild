@@ -1596,6 +1596,7 @@ dependencies = [
  "regex",
  "reqwest",
  "running-process",
+ "rusqlite",
  "serde",
  "serde_json",
  "serialport",

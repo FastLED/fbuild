@@ -157,7 +157,8 @@ pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &Arc<Atom
     // the cache tree. Match the `/api/cache/gc` handler and push the work onto
     // `spawn_blocking` so a slow disk does not peg a tokio worker.
     let busy = Arc::clone(operation_in_progress);
-    match tokio::task::spawn_blocking(move || sweep_and_log(&busy)).await {
+    let sweep = move || sweep_and_log(&|| !deferred_while_operation_in_progress(&busy));
+    match tokio::task::spawn_blocking(sweep).await {
         Ok(()) => {}
         Err(e) => tracing::warn!("background GC task panicked: {}", e),
     }
@@ -165,16 +166,30 @@ pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &Arc<Atom
 }
 
 /// One budget pass over the cache root, and the log line that describes it.
-fn sweep_and_log(operation_in_progress: &AtomicBool) {
-    let keep_going = || !deferred_while_operation_in_progress(operation_in_progress);
-    let report =
-        match fbuild_packages::DiskCache::open().and_then(|dc| dc.run_background_gc(&keep_going)) {
-            Ok(report) => report,
-            Err(e) => {
-                tracing::warn!("background GC failed: {}", e);
-                return;
-            }
-        };
+///
+/// A pass that `keep_going` did not cut short is stamped, so idle daemons know
+/// none is due (see `idle_gc`).
+pub(super) fn sweep_and_log(keep_going: &dyn Fn() -> bool) {
+    let interrupted = std::cell::Cell::new(false);
+    let keep_going = || {
+        let go = keep_going();
+        interrupted.set(interrupted.get() || !go);
+        go
+    };
+    let swept = fbuild_packages::DiskCache::open().and_then(|dc| {
+        let report = dc.run_background_gc(&keep_going)?;
+        if !interrupted.get() {
+            dc.record_completed_gc_pass();
+        }
+        Ok(report)
+    });
+    let report = match swept {
+        Ok(report) => report,
+        Err(e) => {
+            tracing::warn!("background GC failed: {}", e);
+            return;
+        }
+    };
     if report.total_bytes_freed() > 0 {
         tracing::info!(
             "background GC: freed {} installed ({} entries) + {} archives ({} entries)",

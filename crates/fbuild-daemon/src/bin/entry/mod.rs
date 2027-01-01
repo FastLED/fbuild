@@ -27,6 +27,7 @@
 
 mod cache_maintenance;
 mod device_leases;
+mod idle_gc;
 mod prebuilt_gc;
 mod self_eviction;
 
@@ -45,7 +46,6 @@ use clap::Parser;
 use fbuild_build::compile_backend::{CompileBackend, WRITER_HANDOVER_BUDGET};
 use fbuild_build::zccache_embedded::EmbeddedServiceError;
 use fbuild_paths::daemon_ownership::RootOwnershipGuard;
-use self_eviction::try_self_evict;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -590,6 +590,7 @@ async fn run_async(
         let ctx = context.clone();
         tokio::spawn(async move {
             let mut daemon_empty_since: Option<std::time::Instant> = None;
+            let mut idle_gc = idle_gc::IdleGc::from_env();
             let mut last_lock_cleanup = std::time::Instant::now();
             let mut last_serial_reclaim = std::time::Instant::now();
             // Resident memory is sampled on this tick, not per request, so the
@@ -608,12 +609,8 @@ async fn run_async(
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
                 // --- Self-eviction: 0 ops + 0 serial sessions for self_eviction_timeout ---
-                if try_self_evict(
-                    &ctx,
-                    &mut daemon_empty_since,
-                    std::time::Instant::now(),
-                    self_eviction_timeout(),
-                ) {
+                let timeout = self_eviction_timeout();
+                if idle_gc.evict_after_catch_up(&ctx, &mut daemon_empty_since, timeout) {
                     let _ = ctx.shutdown_tx.send(true);
                     return;
                 }
