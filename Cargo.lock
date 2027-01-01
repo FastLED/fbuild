@@ -1749,6 +1749,7 @@ dependencies = [
  "fbuild-paths",
  "flate2",
  "prost",
+ "reflink-copy",
  "reqwest",
  "rusqlite",
  "semver",

@@ -31,6 +31,7 @@ semver = { workspace = true }
 rusqlite = { workspace = true }
 walkdir = { workspace = true }
 prost = { workspace = true }
+reflink-copy = "0.1"
 
 [dev-dependencies]
 tempfile = { workspace = true }
