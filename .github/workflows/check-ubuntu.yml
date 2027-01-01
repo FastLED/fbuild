@@ -329,7 +329,7 @@ jobs:
           # pool the headroom a cold page cache needs.
           FBUILD_LIBRARY_ARCHIVE_TIMEOUT_SECS: "300"
         run: >-
-          uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --lib -- --include-ignored --nocapture
+          uv run --no-project python ci/test_cache_status.py -- soldr cargo test -v --workspace --lib -- --include-ignored --nocapture
           optional_framework_archive_preserves_only_referenced_initializers
           optional_library_rescans_earlier_dependency_archive
           library_assembly
@@ -338,7 +338,7 @@ jobs:
           incremental_policy_toggles_relink_same_elf_through_production_fast_path
           large_archive_handles_windows_command_limit_and_quoted_paths
       - name: Test GNU linker overflow summaries
-        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test --workspace --test it link_overflow::failed_link_reports_each_actual_region_capacity -- --ignored --nocapture
+        run: uv run --no-project python ci/test_cache_status.py -- soldr cargo test -v --workspace --test it link_overflow::failed_link_reports_each_actual_region_capacity -- --ignored --nocapture
 
       # FastLED/fbuild#2413: a red PR must release its runners instead of
       # finishing jobs that no longer matter. A step, not a sentinel job: a
