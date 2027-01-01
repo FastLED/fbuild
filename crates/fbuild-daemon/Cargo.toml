@@ -74,6 +74,7 @@ workspace = true
 [dev-dependencies]
 fbuild-test-support = { path = "../fbuild-test-support" }
 tokio-tungstenite = { workspace = true }
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true
