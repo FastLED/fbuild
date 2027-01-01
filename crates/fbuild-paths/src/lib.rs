@@ -215,7 +215,7 @@ pub fn get_cache_root() -> PathBuf {
     if let Some(resolution) = long_paths::current_resolution() {
         return resolution.cache_root.clone().into_path_buf();
     }
-    if let Ok(dir) = std::env::var("FBUILD_CACHE_DIR") {
+    if let Ok(dir) = std::env::var(running_process::FBUILD_CACHE_DIR_ENV) {
         return PathBuf::from(dir);
     }
     get_fbuild_root().join("cache")
