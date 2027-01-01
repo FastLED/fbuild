@@ -19,6 +19,7 @@
 //!     -- --ignored --nocapture --test-threads=1
 //! ```
 
+use fbuild_test_support::daemon_isolation::keep_real_stores;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -85,7 +86,9 @@ fn scaffold(project: &Path) {
 /// dials — wedges, and this test drives a real build (FastLED/fbuild#806).
 fn run_fbuild(args: &[&str], cwd: &Path, budget: Duration) -> Output {
     // allow-direct-spawn: integration test driver invoking the compiled binary.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fbuild"))
+    let mut fbuild = Command::new(env!("CARGO_BIN_EXE_fbuild"));
+    keep_real_stores(&mut fbuild);
+    let mut child = fbuild
         .args(args)
         .current_dir(cwd)
         .env("FBUILD_DEV_MODE", "1")

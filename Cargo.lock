@@ -1501,6 +1501,7 @@ dependencies = [
  "fbuild-packages-fetch",
  "fbuild-paths",
  "fbuild-serial",
+ "fbuild-test-support",
  "futures",
  "kernal-api",
  "object 0.36.7",

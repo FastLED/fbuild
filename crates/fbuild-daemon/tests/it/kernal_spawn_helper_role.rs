@@ -9,6 +9,7 @@
 //! marker, binds its port, and never exits — which is exactly the regression
 //! this test reds on.
 
+use fbuild_test_support::daemon_isolation::use_temp_home;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -20,8 +21,12 @@ fn daemon_image_claims_the_kernal_spawn_helper_role_before_starting() {
         return;
     }
     let bin = std::env::var("CARGO_BIN_EXE_fbuild-daemon").expect("fbuild-daemon binary path");
+    // A regression would start the daemon proper, hence the temp home.
+    let home = tempfile::TempDir::new().expect("temp home");
     // allow-direct-spawn: test driver spawns the real fbuild-daemon binary under test.
-    let mut child = Command::new(&bin)
+    let mut command = Command::new(&bin);
+    use_temp_home(&mut command, home.path());
+    let mut child = command
         // Owner pid 0 can never match `getppid()`, so kernal-api's helper
         // declines the context and exits 1 instead of polling an inherited fd.
         .env("KERNAL_API_SPAWN_HELPER", "0")

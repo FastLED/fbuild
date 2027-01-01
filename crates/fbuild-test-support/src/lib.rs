@@ -2,6 +2,7 @@
 
 pub mod board;
 pub mod compile_db;
+pub mod daemon_isolation;
 pub mod elf_probe;
 pub mod mini_framework;
 

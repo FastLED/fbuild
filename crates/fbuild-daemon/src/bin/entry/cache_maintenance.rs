@@ -167,6 +167,8 @@ pub async fn maybe_run_gc(gc_mutex: &Mutex<()>, operation_in_progress: &Arc<Atom
 
 /// One budget pass over the cache root, and the log line that describes it.
 ///
+/// The stores no index covers are swept in the same pass.
+///
 /// A pass that `keep_going` did not cut short is stamped, so idle daemons know
 /// none is due (see `idle_gc`).
 pub(super) fn sweep_and_log(keep_going: &dyn Fn() -> bool) {
@@ -178,6 +180,7 @@ pub(super) fn sweep_and_log(keep_going: &dyn Fn() -> bool) {
     };
     let swept = fbuild_packages::DiskCache::open().and_then(|dc| {
         let report = dc.run_background_gc(&keep_going)?;
+        fbuild_paths::janitor::sweep(std::time::SystemTime::now(), &keep_going);
         if !interrupted.get() {
             dc.record_completed_gc_pass();
         }

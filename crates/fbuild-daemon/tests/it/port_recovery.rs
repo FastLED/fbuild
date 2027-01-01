@@ -25,6 +25,7 @@
 //! sockets + `SO_EXCLUSIVEADDRUSE` on the listener. Once that lands, this
 //! test should still pass — but for the right reason.
 
+use fbuild_test_support::daemon_isolation::use_temp_home;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -61,8 +62,11 @@ fn daemon_rebinds_cleanly_after_hard_kill_with_open_connection() {
     let bin = std::env::var("CARGO_BIN_EXE_fbuild-daemon").expect("fbuild-daemon binary path");
 
     // 1) Spawn the first daemon.
+    let home = tempfile::TempDir::new().expect("temp home");
     // allow-direct-spawn: test driver spawns the real fbuild-daemon binary under test.
-    let mut d1 = Command::new(&bin)
+    let mut first = Command::new(&bin);
+    use_temp_home(&mut first, home.path());
+    let mut d1 = first
         .env("FBUILD_DAEMON_PORT", port.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -95,7 +99,9 @@ fn daemon_rebinds_cleanly_after_hard_kill_with_open_connection() {
     //    With a *correct* fix (graceful shutdown + SO_EXCLUSIVEADDRUSE
     //    on Windows) this should succeed without permissive REUSEADDR.
     // allow-direct-spawn: test driver spawns the real fbuild-daemon binary under test.
-    let mut d2 = Command::new(&bin)
+    let mut second = Command::new(&bin);
+    use_temp_home(&mut second, home.path());
+    let mut d2 = second
         .env("FBUILD_DAEMON_PORT", port.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

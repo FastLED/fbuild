@@ -313,7 +313,7 @@ fn verdict_for(
 
 /// The owner path recorded in a target's stamp file, or `None` when unstamped
 /// (or when the stamp does not hold a usable path).
-fn recorded_owner(target: &Path) -> Option<String> {
+pub(crate) fn recorded_owner(target: &Path) -> Option<String> {
     let text = fs::read_to_string(target.join(source_stamp_name())).ok()?;
     let recorded = text.trim();
     if recorded.is_empty() {
@@ -325,7 +325,7 @@ fn recorded_owner(target: &Path) -> Option<String> {
 /// Newest mtime and total bytes under `root`, or `None` when the walk exceeds
 /// `budget` entries, encounters a symlink or non-regular entry, or cannot read
 /// any directory, entry, or metadata.
-fn scan_tree(root: &Path, budget: usize) -> Option<Scan> {
+pub(crate) fn scan_tree(root: &Path, budget: usize) -> Option<Scan> {
     let root_meta = fs::symlink_metadata(root).ok()?;
     if !root_meta.file_type().is_dir() {
         return None;
@@ -393,8 +393,8 @@ fn format_days(days: f64) -> String {
 
 /// The measured shape of one target tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Scan {
-    newest: SystemTime,
+pub(crate) struct Scan {
+    pub(crate) newest: SystemTime,
     bytes: u64,
 }
 

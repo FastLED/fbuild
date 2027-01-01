@@ -14,6 +14,7 @@ pub mod daemon_ownership;
 pub mod debug_prefix_map;
 pub mod dev_daemon_namespace;
 pub mod executable_hash;
+pub mod janitor;
 pub mod long_paths;
 pub mod running_process;
 pub mod wheel_targets;
