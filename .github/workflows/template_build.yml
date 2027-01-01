@@ -3,6 +3,11 @@ name: Build Template
 on:
   workflow_call:
     inputs:
+      runs_on:
+        description: JSON labels chosen by the caller; empty runs hosted
+        type: string
+        required: false
+        default: ''
       workflow-name:
         required: true
         type: string
@@ -108,57 +113,12 @@ env:
   SOLDR_TARGET_BLOCK_FREE_GB: "2"
 
 jobs:
-  # Runner selection (FastLED/fbuild#2214): pool-select reads the forge pool's
-  # tokenless status endpoint and answers FORGE_POOL_LABELS (the self-hosted
-  # Linux x64 Dell pool) when a matching runner is idle, otherwise
-  # ubuntu-latest. Never for a pull request (`allow_pr: false`): fork PRs may
-  # not run on self-hosted hardware and PR lanes stay hosted for now.
-  # RUN-007 (forge-ci first, forge-ci/ci.yml#633): reserve a Signal-leased
-  # Dell runner. A bare forge-pool label takes gh-runner's legacy JIT path:
-  # no lease, trust `internal`, read-only tenant caches, no repo-cache
-  # snapshot. The lease carries trust and the snapshot; hosted fallback is
-  # unchanged. Needs GitHub OIDC (id-token: write) for the ledger call.
-  # A `toolchain-cache` board stays hosted on every event: only a hosted run on
-  # main can save the cache that hosted PR runs restore. A Dell slot keeps its
-  # toolchains elsewhere, so its save found no path and no entry ever existed.
-  # (Dell also downloaded these archives at about 1 MB/s.)
-  pool:
-    name: Select runner
-    if: >-
-      vars.FORGE_POOL_LABELS != ''
-      && !inputs.toolchain-cache
-      && (github.event_name == 'push'
-          || github.event_name == 'merge_group'
-          || github.event_name == 'workflow_dispatch')
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
-    timeout-minutes: 2
-    permissions:
-      id-token: write
-    outputs:
-      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
-    steps:
-      - name: Reserve a leased Dell runner or fall back to hosted
-        id: select
-        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
-        with:
-          labels: ${{ vars.FORGE_POOL_LABELS }}
-          source: lease
-          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          # A lease serves one job at a time, and the ledger answers a repeated
-          # key with the lease it already granted. A fixed key therefore made
-          # the boards of a run wait for each other (FastLED/fbuild#2214).
-          lease-job: board-build-${{ inputs.env-name }}
-          # Forge-ci first: a declined lease falls back to the Dell pool
-          # (legacy JIT, still a Dell), not hosted. Forks and an unset pool
-          # skip this step; the job output default keeps them hosted.
-          fallback: ${{ vars.FORGE_POOL_LABELS }}
-
   build:
-    needs: pool
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    # No selector here: the caller passes the pool's labels (no lease; one
+    # lease cannot serve many boards). A `toolchain-cache` board stays hosted on
+    # every event: only a hosted run on main can save the cache PR runs restore.
+    runs-on: ${{ inputs.runs_on != '' && !inputs.toolchain-cache && fromJSON(inputs.runs_on) || 'ubuntu-24.04' }}
     timeout-minutes: 30
 
     env:

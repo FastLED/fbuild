@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/template_build.yml
     secrets: inherit
     with:
+      runs_on: ${{ github.event_name == 'workflow_dispatch' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS || '' }}
       workflow-name: "Teensy 3.6"
       test-dir: "tests/platform/teensy36"
       env-name: "teensy36"

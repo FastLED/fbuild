@@ -30,7 +30,7 @@ from pathlib import Path
 
 import yaml
 
-from ci.render_workflows import execution_boards, load_sot
+from ci.render_workflows import execution_boards, load_sot, selector_timeout
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
@@ -41,8 +41,6 @@ SELECTOR_SHA = (
 
 # workflow -> jobs that must consume the selector.
 ROUTED: dict[str, tuple[str, ...]] = {
-    "acceptance-205.yml": ("acceptance",),
-    "bench-205.yml": ("bench", "fastled-examples"),
     "check-ubuntu.yml": ("check", "glibc-floor", "python-facade-tests"),
     "ci-workflow-drift.yml": ("check",),
     # FastLED/fbuild#2415 proposal 1: `fbuild_bin` is the one rendered job that
@@ -55,7 +53,6 @@ ROUTED: dict[str, tuple[str, ...]] = {
     "nightly-platforms.yml": ("fbuild_bin",),
     "dylint.yml": ("dylint",),
     "fmt.yml": ("fmt",),
-    "template_build.yml": ("build",),
     "validate-boards.yml": ("validate-boards",),
 }
 
@@ -219,18 +216,39 @@ def is_hosted_linux(job: dict) -> bool:
     return "ubuntu" in str(job.get("runs-on", ""))
 
 
-# RUN-007 (forge-ci first, forge-ci/ci.yml#633): these workflows reserve a
-# Signal-leased Dell runner instead of the legacy JIT path. A lease names one
-# runner, so each consuming job gets its own selector, and a matrix job gets a
-# selector matrix with one lease per leg (FastLED/fbuild#2415).
+# A consumer reads the selector output named here; every other one reads
+# `runs-on`.
+OUTPUT_OF = {
+    ("check-ubuntu.yml", "check"): "check",
+    ("check-ubuntu.yml", "glibc-floor"): "glibc",
+    ("check-ubuntu.yml", "python-facade-tests"): "facade",
+}
+# The lease each consumer holds.
+LEASE_OF = {
+    "check": "check",
+    "glibc-floor": "glibc-floor",
+    "python-facade-tests": "python-facade-tests",
+    "fbuild_bin": "fbuild-bin",
+    "dylint": "dylint",
+    "validate-boards": "validate-boards",
+}
+# Callers that select once for the workflows they call.
+RUN_SELECTORS = ("ci-minimal.yml", "ci-full.yml")
+
+# Matrix workflows: one selector job that holds one lease per leg.
 MATRIX_LEASED: dict[str, str] = {
     "acceptance-205.yml": "acceptance",
     "bench-205.yml": "bench",
 }
-MATRIX_RUNS_ON = (
-    "${{ fromJSON(needs.pool.outputs[format('leg-{0}', strategy.job-index)] "
-    "|| '\"ubuntu-latest\"') }}"
-)
+
+
+def selector_steps(job: dict) -> dict[str, dict]:
+    """The selector job's reservation steps, by lease key."""
+    return {
+        str(step["with"]["lease-job"]): step
+        for step in job.get("steps") or []
+        if "/actions/pool-select@" in str(step.get("uses", ""))
+    }
 
 
 def selector_of(job: dict) -> str:
@@ -268,8 +286,16 @@ def lease_keys(name: str, bound: dict | None = None) -> Iterator[tuple[str, str]
     inputs = {key: spec.get("default") for key, spec in declared.items()}
     inputs.update(bound or {})
     for job_id, job in workflow["jobs"].items():
-        gate = LEADING_INPUT.match(str(job.get("if", "")))
-        if (name, job_id) in EXCLUSIVE_TIERS or (gate and inputs[gate[1]] is False):
+        condition = str(job.get("if", ""))
+        gate = LEADING_INPUT.match(condition)
+        if (
+            (name, job_id) in EXCLUSIVE_TIERS
+            or (gate and inputs[gate[1]] is False)
+            or (
+                "!inputs.runners_selected" in condition
+                and inputs.get("runners_selected") is True
+            )
+        ):
             continue
 
         def resolve(value: object, inputs: dict = inputs) -> object:
@@ -299,13 +325,11 @@ class RoutedJobTests(unittest.TestCase):
                 job = workflow["jobs"][job_id]
                 runs_on = str(job.get("runs-on", ""))
                 with self.subTest(workflow=name, job=job_id):
-                    if MATRIX_LEASED.get(name) == job_id:
-                        self.assertEqual(MATRIX_RUNS_ON, runs_on)
-                        continue
                     selector = selector_of(job)
-                    self.assertIn(f"needs.{selector}.outputs.runs-on", runs_on)
+                    output = OUTPUT_OF.get((name, job_id), "runs-on")
+                    self.assertIn(f"needs.{selector}.outputs.{output}", runs_on)
                     self.assertIn("fromJSON", runs_on)
-                    self.assertIn("ubuntu-latest", runs_on)
+                    self.assertIn("|| 'ubuntu-", runs_on)
 
     def test_routed_jobs_survive_a_skipped_selector(self) -> None:
         # A job with `needs: pool` and no !cancelled() guard is SKIPPED when the
@@ -322,15 +346,19 @@ class RoutedJobTests(unittest.TestCase):
             if name in PRE_EXISTING:
                 continue
             pool = load(name)["jobs"]["pool"]
-            condition = str(pool.get("if", ""))
             with self.subTest(workflow=name):
+                if name in RUN_SELECTORS:
+                    # This job also selects for check and dylint, which do
+                    # offer the pool to a same-repository PR. The fbuild-bin
+                    # reservation itself must never run on a pull request.
+                    step = selector_steps(pool)["fbuild-bin"]
+                    gate = str(step["if"]).split(") && vars.", 1)[0]
+                    self.assertNotIn("== 'pull_request'", gate)
+                    self.assertRegex(gate, "!= 'pull_request'|== 'workflow_dispatch'")
+                    continue
+                condition = str(pool.get("if", ""))
                 self.assertNotIn("pull_request", condition)
-                events = ["workflow_dispatch"]
-                # ci-minimal's only pool consumer, fbuild_bin, has nothing to
-                # feed on a push or in a merge group.
-                if name != "ci-minimal.yml":
-                    events += ["push", "merge_group"]
-                for event in events:
+                for event in ("push", "merge_group", "workflow_dispatch"):
                     self.assertIn(event, condition)
                 self.assertIn("vars.FORGE_POOL_LABELS", condition)
 
@@ -348,20 +376,25 @@ class RoutedJobTests(unittest.TestCase):
     def test_leased_selectors_reserve_one_runner_per_job(self) -> None:
         for name in ROUTED:
             workflow = load(name)
-            lease_jobs: list[str] = []
             for job_id in ROUTED[name]:
                 pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
                 with self.subTest(workflow=name, job=job_id):
                     self.assertEqual({"id-token": "write"}, pool["permissions"])
-                    self.assertEqual(2, pool["timeout-minutes"])
-                    step = next(s for s in pool["steps"] if s.get("id") == "select")
+                    leases = len(selector_steps(pool))
+                    self.assertEqual(selector_timeout(leases), pool["timeout-minutes"])
+                    steps = selector_steps(pool)
+                    step = (
+                        next(iter(steps.values()))
+                        if len(steps) == 1
+                        else steps[LEASE_OF[job_id]]
+                    )
                     self.assertEqual("lease", step["with"]["source"])
                     self.assertEqual(
                         "${{ vars.FORGE_POOL_LEASE_CLASS }}",
                         step["with"]["lease-class"],
                     )
-                    lease_jobs.append(step["with"]["lease-job"])
-            self.assertEqual(len(lease_jobs), len(set(lease_jobs)))
+                    ids = [each["id"] for each in steps.values()]
+                    self.assertEqual(len(ids), len(set(ids)))
 
     def test_no_run_asks_for_the_same_lease_twice(self) -> None:
         # The ledger answers a repeated (run, attempt, lease-job) with the lease
@@ -377,8 +410,8 @@ class RoutedJobTests(unittest.TestCase):
                 self.assertEqual({}, shared)
 
     def test_board_env_names_identify_one_build(self) -> None:
-        # The board lease key is `env-name`, so two different builds must never
-        # share one. Alias workflows of one build are merged before the matrix.
+        # `env-name` names a build's artifacts and reports, so two different
+        # builds must never share one. Aliases are merged before the matrix.
         names = [b["env_name"] for b in execution_boards(load_sot()["boards"])]
         self.assertEqual(sorted(set(names)), sorted(names))
 
@@ -388,38 +421,58 @@ class RoutedJobTests(unittest.TestCase):
         for name, job_id in MATRIX_LEASED.items():
             jobs = load(name)["jobs"]
             legs = range(len(jobs[job_id]["strategy"]["matrix"]["include"]))
-            pool = jobs["pool"]
+            steps = selector_steps(jobs["pool"])
             with self.subTest(workflow=name):
-                self.assertEqual(list(legs), pool["strategy"]["matrix"]["leg"])
-                self.assertEqual(
-                    {f"leg-{i}": f"${{{{ steps.leg.outputs.leg-{i} }}}}" for i in legs},
-                    pool["outputs"],
+                self.assertNotIn("strategy", jobs["pool"])
+                for leg in legs:
+                    self.assertIn(f"{job_id}-{leg}", steps)
+                    self.assertIn(f"{job_id}-{leg}", jobs["pool"]["outputs"])
+                self.assertIn(
+                    f"format('{job_id}-{{0}}', strategy.job-index)",
+                    jobs[job_id]["runs-on"],
                 )
-                steps = {step["id"]: step for step in pool["steps"]}
-                self.assertIn("${{ matrix.leg }}", steps["select"]["with"]["lease-job"])
-                self.assertEqual("leg-${{ matrix.leg }}", steps["leg"]["env"]["LEG"])
-                self.assertIn("ubuntu-latest", steps["leg"]["env"]["RUNS_ON"])
+                self.assertIn("ubuntu-24.04", jobs[job_id]["runs-on"])
+
+    def test_boards_run_on_the_labels_their_caller_passes(self) -> None:
+        workflow = load("template_build.yml")
+        self.assertNotIn("pool-select", json.dumps(workflow))
+        self.assertEqual(
+            "${{ inputs.runs_on != '' && !inputs.toolchain-cache"
+            " && fromJSON(inputs.runs_on) || 'ubuntu-24.04' }}",
+            workflow["jobs"]["build"]["runs-on"],
+        )
+        for name in ("ci-minimal.yml", "ci-full.yml", "ci-test.yml"):
+            for job in load(name)["jobs"].values():
+                if not str(job.get("uses", "")).endswith("template_build.yml"):
+                    continue
+                with self.subTest(workflow=name):
+                    labels = job["with"]["runs_on"]
+                    self.assertIn("github.event_name != 'pull_request'", labels)
+                    self.assertIn("vars.FORGE_POOL_MODE != 'hosted'", labels)
+        board = load("build-uno.yml")["jobs"]["build"]["with"]["runs_on"]
+        self.assertIn("github.event_name == 'workflow_dispatch'", board)
 
     def test_selector_falls_back_to_dell_or_hosted_on_any_error(self) -> None:
         for name, jobs in ROUTED.items():
             workflow = load(name)
             for job_id in jobs:
                 pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
+                for key, step in selector_steps(pool).items():
+                    with self.subTest(workflow=name, job=job_id, lease=key):
+                        self.assertEqual(step["uses"], SELECTOR_SHA)
+                        self.assertTrue(step.get("continue-on-error"))
+                        # A declined lease falls back to the Dell pool; the job
+                        # output default stays hosted for a skipped step.
+                        self.assertEqual(
+                            step["with"]["fallback"], "${{ vars.FORGE_POOL_LABELS }}"
+                        )
+                        self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
+                        self.assertIn(
+                            "head.repo.full_name == github.repository", step["if"]
+                        )
                 with self.subTest(workflow=name, job=job_id):
-                    step = next(s for s in pool["steps"] if s.get("id") == "select")
-                    self.assertEqual(step["uses"], SELECTOR_SHA)
-                    self.assertTrue(step.get("continue-on-error"))
-                    # A declined lease falls back to the Dell pool; the job
-                    # output default stays hosted for a skipped selector.
-                    self.assertEqual(
-                        step["with"]["fallback"], "${{ vars.FORGE_POOL_LABELS }}"
-                    )
-                    self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
-                    self.assertIn(
-                        "head.repo.full_name == github.repository", step["if"]
-                    )
-                    if MATRIX_LEASED.get(name) != job_id:
-                        self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
+                    for value in pool["outputs"].values():
+                        self.assertIn("ubuntu-", str(value))
 
 
 class QuickRoutingTests(unittest.TestCase):
@@ -703,8 +756,12 @@ class CompletenessTests(unittest.TestCase):
                 # failure report, which needs the hosted gh CLI.
                 if path.name.startswith("build-") and job_id == "report":
                     continue
-                routed = job_id in ROUTED.get(path.name, ()) or job_id in QUICK.get(
-                    path.name, ()
+                routed = (
+                    job_id in ROUTED.get(path.name, ())
+                    or job_id in QUICK.get(path.name, ())
+                    or job_id in MATRIX_LEASED.get(path.name, "")
+                    or (path.name, job_id) == ("bench-205.yml", "fastled-examples")
+                    or (path.name, job_id) == ("template_build.yml", "build")
                 )
                 if routed:
                     continue

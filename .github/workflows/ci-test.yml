@@ -7,6 +7,22 @@ on:
       candidate_sha:
         type: string
         required: true
+      runners_selected:
+        type: boolean
+        required: false
+        default: false
+      check_runs_on:
+        type: string
+        required: false
+        default: ''
+      facade_runs_on:
+        type: string
+        required: false
+        default: ''
+      glibc_runs_on:
+        type: string
+        required: false
+        default: ''
   workflow_dispatch:
     inputs:
       candidate_sha:
@@ -20,7 +36,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')) }}
     runs-on: ubuntu-latest
     outputs:
       candidate_sha: ${{ steps.sha.outputs.candidate_sha }}
@@ -50,15 +66,19 @@ jobs:
           fi
           echo "candidate_sha=$actual" >> "$GITHUB_OUTPUT"
   linux:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')) && needs.verify.result == 'success' }}
     needs: verify
     uses: ./.github/workflows/check-ubuntu.yml
     secrets: inherit
     with:
       ref: ${{ needs.verify.outputs.candidate_sha }}
+      runners_selected: ${{ inputs.runners_selected == true }}
+      check_runs_on: ${{ inputs.check_runs_on }}
+      facade_runs_on: ${{ inputs.facade_runs_on }}
+      glibc_runs_on: ${{ inputs.glibc_runs_on }}
   fbuild_bin:
     name: Build fbuild (shared by board jobs)
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-test')) && needs.verify.result == 'success' }}
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -129,6 +149,7 @@ jobs:
       toolchain-cache-hash-files: ${{ matrix.toolchain_cache_hash_files }}
       package-cache-path: ${{ matrix.package_cache_path }}
       package-cache-hash-files: ${{ matrix.package_cache_hash_files }}
+      runs_on: ${{ github.event_name != 'pull_request' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS || '' }}
   coverage:
     name: ci-test coverage
     if: always()

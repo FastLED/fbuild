@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/template_build.yml
     secrets: inherit
     with:
+      runs_on: ${{ github.event_name == 'workflow_dispatch' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS || '' }}
       workflow-name: "Arduino GIGA R1 M7"
       test-dir: "tests/platform/giga_r1_m7"
       env-name: "giga_r1"

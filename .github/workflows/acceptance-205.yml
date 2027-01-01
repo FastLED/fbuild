@@ -6,6 +6,16 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      runners_selected:
+        description: The caller reserved the runners; select none here
+        type: boolean
+        required: false
+        default: false
+      selected_runners:
+        description: JSON of the caller's selector outputs
+        type: string
+        required: false
+        default: ""
       ref:
         type: string
         required: false
@@ -31,44 +41,38 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  # Runner selection (FastLED/fbuild#2214, #2415): a Signal lease names exactly
-  # one runner, so every matrix leg reserves its own and publishes it under its
-  # own output name (the legs share one `outputs` map). `leg` must cover the
-  # consumer's `strategy.job-index`; ci/test_pool_selector.py checks that.
-  # The pool is never offered to a pull request.
+  # One selector job, one lease per matrix leg: a lease is one runner for
+  # one job. A caller that already selected passes the runners in.
   pool:
-    name: Select runner (${{ matrix.leg }})
+    name: Select runner
     if: >-
-      vars.FORGE_POOL_LABELS != ''
+      !inputs.runners_selected
+      && vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
           || github.event_name == 'merge_group'
           || github.event_name == 'schedule'
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
-    timeout-minutes: 2
+    timeout-minutes: 6
     permissions:
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     outputs:
-      leg-0: ${{ steps.leg.outputs.leg-0 }}
-      leg-1: ${{ steps.leg.outputs.leg-1 }}
-      leg-2: ${{ steps.leg.outputs.leg-2 }}
-      leg-3: ${{ steps.leg.outputs.leg-3 }}
-      leg-4: ${{ steps.leg.outputs.leg-4 }}
-      leg-5: ${{ steps.leg.outputs.leg-5 }}
-      leg-6: ${{ steps.leg.outputs.leg-6 }}
-      leg-7: ${{ steps.leg.outputs.leg-7 }}
-      leg-8: ${{ steps.leg.outputs.leg-8 }}
-      leg-9: ${{ steps.leg.outputs.leg-9 }}
-      leg-10: ${{ steps.leg.outputs.leg-10 }}
-      leg-11: ${{ steps.leg.outputs.leg-11 }}
-      leg-12: ${{ steps.leg.outputs.leg-12 }}
+      acceptance-0: ${{ steps.select-acceptance-0.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-1: ${{ steps.select-acceptance-1.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-2: ${{ steps.select-acceptance-2.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-3: ${{ steps.select-acceptance-3.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-4: ${{ steps.select-acceptance-4.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-5: ${{ steps.select-acceptance-5.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-6: ${{ steps.select-acceptance-6.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-7: ${{ steps.select-acceptance-7.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-8: ${{ steps.select-acceptance-8.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-9: ${{ steps.select-acceptance-9.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-10: ${{ steps.select-acceptance-10.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-11: ${{ steps.select-acceptance-11.outputs.runs-on || '"ubuntu-24.04"' }}
+      acceptance-12: ${{ steps.select-acceptance-12.outputs.runs-on || '"ubuntu-24.04"' }}
     steps:
-      - name: Reserve a leased Dell runner or fall back to hosted
-        id: select
+      - name: Reserve a leased Dell runner (acceptance-0) or fall back to hosted
+        id: select-acceptance-0
         if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
@@ -76,15 +80,140 @@ jobs:
           labels: ${{ vars.FORGE_POOL_LABELS }}
           source: lease
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          lease-job: acceptance-${{ matrix.leg }}
-          # A declined lease falls back to the Dell pool, not hosted.
+          lease-job: acceptance-0
           fallback: ${{ vars.FORGE_POOL_LABELS }}
-      - name: Publish this leg's runner
-        id: leg
-        env:
-          LEG: leg-${{ matrix.leg }}
-          RUNS_ON: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
-        run: echo "$LEG=$RUNS_ON" >> "$GITHUB_OUTPUT"
+      - name: Reserve a leased Dell runner (acceptance-1) or fall back to hosted
+        id: select-acceptance-1
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-1
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-2) or fall back to hosted
+        id: select-acceptance-2
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-2
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-3) or fall back to hosted
+        id: select-acceptance-3
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-3
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-4) or fall back to hosted
+        id: select-acceptance-4
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-4
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-5) or fall back to hosted
+        id: select-acceptance-5
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-5
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-6) or fall back to hosted
+        id: select-acceptance-6
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-6
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-7) or fall back to hosted
+        id: select-acceptance-7
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-7
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-8) or fall back to hosted
+        id: select-acceptance-8
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-8
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-9) or fall back to hosted
+        id: select-acceptance-9
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-9
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-10) or fall back to hosted
+        id: select-acceptance-10
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-10
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-11) or fall back to hosted
+        id: select-acceptance-11
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-11
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (acceptance-12) or fall back to hosted
+        id: select-acceptance-12
+        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: acceptance-12
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
 
   acceptance:
     name: Acceptance (${{ matrix.gate }})
@@ -92,7 +221,7 @@ jobs:
     # A skipped or failed selector means hosted; a bare `needs: pool` would
     # SKIP the gate instead of running it there.
     if: ${{ !cancelled() }}
-    runs-on: ${{ fromJSON(needs.pool.outputs[format('leg-{0}', strategy.job-index)] || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(fromJSON(inputs.selected_runners || toJSON(needs.pool.outputs))[format('acceptance-{0}', strategy.job-index)] || '"ubuntu-24.04"') }}
     # A gate compiles the test binary and then builds the fixture TWICE (plain
     # and farm). Warm that is ~6 min per build; on a cold, loaded pool runner
     # it has measured 16-20 min per build, so the per-build hang guard has to

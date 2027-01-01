@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/template_build.yml
     secrets: inherit
     with:
+      runs_on: ${{ github.event_name == 'workflow_dispatch' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS || '' }}
       workflow-name: "CH32V307"
       test-dir: "tests/platform/ch32v307"
       env-name: "ch32v307"

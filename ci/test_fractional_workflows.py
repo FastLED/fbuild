@@ -731,13 +731,17 @@ class FractionalWorkflowTests(unittest.TestCase):
             declared = on[trigger]["inputs"]["run_checks"]
             self.assertEqual("boolean", declared["type"])
             self.assertIs(True, declared["default"])
-        for job_name in ("pool", "check", "pool-python-facade", "python-facade-tests"):
+        for job_name in ("check", "python-facade-tests"):
             condition = ubuntu["jobs"][job_name].get("if", "")
             self.assertIn("inputs.run_checks", condition, job_name)
+        # The one selector job gates each reservation the same way.
+        steps = {step["id"]: step for step in ubuntu["jobs"]["pool"]["steps"]}
+        for lease in ("select-check", "select-facade"):
+            self.assertIn("inputs.run_checks", steps[lease]["if"], lease)
         # The floor lane keeps its own guarded jobs: the release cross-link
         # still runs on the glibc_floor call.
         self.assertIn("inputs.glibc_floor", ubuntu["jobs"]["glibc-floor"]["if"])
-        self.assertIn("inputs.glibc_floor", ubuntu["jobs"]["pool-glibc-floor"]["if"])
+        self.assertIn("inputs.glibc_floor", steps["select-glibc"]["if"])
 
     def test_validate_boards_is_scoped_to_the_inputs_it_reads(self):
         """FastLED/fbuild#2413 AC1(a): the PlatformIO lane is not a per-PR lane.
@@ -866,7 +870,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         verify = minimal["verify"]
         self.assertIn("skip_dylint", verify["outputs"])
         dylint = minimal["dylint"]
-        self.assertEqual(["verify", "board_plan"], dylint["needs"])
+        self.assertEqual(["verify", "board_plan", "pool"], dylint["needs"])
         condition = dylint["if"]
         self.assertIn("!cancelled()", condition)
         self.assertIn("needs.verify.result == 'success'", condition)
@@ -952,7 +956,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertEqual("${{ !cancelled() }}", lint_job["if"])
         self.assertEqual("pool", lint_job["needs"])
         self.assertEqual(
-            "${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '\"ubuntu-latest\"') || 'ubuntu-latest' }}",
+            "${{ inputs.runs_on != '' && fromJSON(inputs.runs_on) || needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '\"ubuntu-latest\"') || 'ubuntu-latest' }}",
             lint_job["runs-on"],
         )
         self.assertNotIn("strategy", lint_job)
@@ -1419,8 +1423,8 @@ class FractionalWorkflowTests(unittest.TestCase):
         # Somebody has to write the entry PRs restore. Only a hosted run on
         # main can (a Dell slot has no ~/.fbuild/prod/cache), so a cached board
         # must not be leased to Dell, or nothing is ever saved.
-        pool = self.load("template_build.yml")["jobs"]["pool"]
-        self.assertIn("!inputs.toolchain-cache", pool["if"])
+        build_job = self.load("template_build.yml")["jobs"]["build"]
+        self.assertIn("!inputs.toolchain-cache", build_job["runs-on"])
         self.assertIn("github.ref == 'refs/heads/main'", save["if"])
         self.assertIn("runner.environment != 'self-hosted'", save["if"])
         self.assertIn("steps.toolchain-cache.outputs.cache-hit", save["if"])
@@ -1531,7 +1535,8 @@ class FractionalWorkflowTests(unittest.TestCase):
         # push/dispatch only (see test_release_cross_link_is_a_sibling_job).
         self.assertIs(False, minimal["jobs"]["linux"]["with"]["glibc_floor"])
         self.assertEqual(
-            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            "${{ !cancelled() && (github.event_name == 'push'"
+            " || github.event_name == 'workflow_dispatch') }}",
             minimal["jobs"]["glibc_floor"]["if"],
         )
         # GEN-021 shadow decision (zackees/ci.yml#162): main pushes only, never
@@ -1593,7 +1598,8 @@ class FractionalWorkflowTests(unittest.TestCase):
         val_boards = minimal["jobs"]["validate_boards"]
         self.assertEqual("./.github/workflows/validate-boards.yml", val_boards["uses"])
         self.assertEqual(
-            "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            "${{ !cancelled() && (github.event_name == 'push'"
+            " || github.event_name == 'workflow_dispatch') }}",
             val_boards["if"],
         )
         self.assertIn("validate_boards", minimal["jobs"]["ci-summary"]["needs"])

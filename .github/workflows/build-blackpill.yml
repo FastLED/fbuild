@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/template_build.yml
     secrets: inherit
     with:
+      runs_on: ${{ github.event_name == 'workflow_dispatch' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS || '' }}
       workflow-name: "STM32 BlackPill F411CE"
       test-dir: "tests/platform/blackpill_f411ce"
       env-name: "blackpill"

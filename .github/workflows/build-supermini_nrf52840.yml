@@ -24,6 +24,7 @@ jobs:
     uses: ./.github/workflows/template_build.yml
     secrets: inherit
     with:
+      runs_on: ${{ github.event_name == 'workflow_dispatch' && vars.FORGE_POOL_MODE != 'hosted' && vars.FORGE_POOL_LABELS || '' }}
       workflow-name: "SuperMini nRF52840"
       test-dir: "tests/platform/supermini_nrf52840"
       env-name: "supermini_nrf52840"
