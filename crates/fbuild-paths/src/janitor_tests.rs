@@ -94,3 +94,53 @@ fn an_interrupted_sweep_removes_nothing_more() {
     assert_eq!(sweep_wheel_targets(tmp.path(), later(), &|| false), 0);
     assert!(idle.exists());
 }
+
+/// Date a directory. `File::open` is the only portable opener for one, so the
+/// write-mode [`used_at`] cannot date it.
+fn dir_used_at(path: &Path, when: SystemTime) {
+    File::open(path)
+        .and_then(|dir| dir.set_modified(when))
+        .expect("set dir mtime");
+}
+
+/// A derived-cache entry in the shape its owner writes: one file under a
+/// digest directory, except `tu-durations`, which keeps one file per record.
+fn derived_entry(store: &Path, name: &str, at: SystemTime) -> NormalizedPath {
+    let entry = NormalizedPath::new(store.join(name));
+    if store.file_name().is_some_and(|leaf| leaf == "tu-durations") {
+        seed(entry.as_path());
+        used_at(entry.as_path(), at);
+        return entry;
+    }
+    let artifact = entry.join("artifact.o");
+    seed(&artifact);
+    used_at(&artifact, at);
+    // The scan reads a directory's own mtime too, and seeding created it now.
+    dir_used_at(entry.as_path(), at);
+    entry
+}
+
+#[test]
+fn derived_cache_entries_age_out_and_live_ones_stay() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let now = later();
+    for name in DERIVED_STORES {
+        let store = tmp.path().join(name);
+        let stale = derived_entry(&store, "stale", SystemTime::UNIX_EPOCH);
+        let live = derived_entry(&store, "live", now);
+
+        assert_eq!(
+            sweep_derived(tmp.path(), now, &|| true),
+            1,
+            "{name}: exactly the idle entry goes"
+        );
+        assert!(!stale.exists(), "{name}: an idle entry is removed");
+        assert!(live.exists(), "{name}: a live entry stays");
+    }
+}
+
+#[test]
+fn a_derived_store_that_does_not_exist_is_not_an_error() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    assert_eq!(sweep_derived(tmp.path(), later(), &|| true), 0);
+}

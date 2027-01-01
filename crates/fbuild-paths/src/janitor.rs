@@ -1,5 +1,7 @@
 //! Age out the stores under the fbuild root that no cache index covers
-//! (FastLED/fbuild#2780): wheel-build targets and the temp directory.
+//! (FastLED/fbuild#2780): wheel-build targets, the temp directory, and the
+//! derived caches under the cache root (`core`, `framework-libs`,
+//! `include-farms`, `tu-durations`) that each owner writes and no pass evicts.
 //!
 //! Doubt keeps. A tree that cannot be dated in full (unreadable, a symlink,
 //! over the scan budget) stays, and so does a target cargo holds a lock on.
@@ -16,6 +18,15 @@ use crate::wheel_targets::{self, DEFAULT_IDLE_DAYS, scan_tree};
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Temp entries are work files of one operation; a week covers any of them.
 const TEMP_IDLE_DAYS: u32 = 7;
+/// Derived caches under the cache root that carry no index row: the cross-run
+/// framework-core artifact cache, framework-library bundles, include farms and
+/// per-TU compile durations. Each is named by the module that writes it, and
+/// losing one costs a rebuild, so a month of idleness is enough evidence that
+/// nothing will ask for it again -- long enough to cover a project built once a
+/// release cycle.
+const DERIVED_STORES: [&str; 4] = ["core", "framework-libs", "include-farms", "tu-durations"];
+/// Idle gate for one derived cache entry, in days.
+const DERIVED_IDLE_DAYS: u32 = 30;
 /// Well above a release target, so a real one is dated rather than kept.
 const SCAN_BUDGET: usize = 500_000;
 /// What cargo flocks in a profile directory for the length of a build.
@@ -30,7 +41,49 @@ pub fn sweep(now: SystemTime, keep_going: &dyn Fn() -> bool) -> usize {
     });
     let temp = crate::try_get_fbuild_root()
         .map_or(0, |root| sweep_temp(&root.join("tmp"), now, keep_going));
-    wheels + temp
+    let derived =
+        derived_cache_root().map_or(0, |root| sweep_derived(root.as_path(), now, keep_going));
+    wheels + temp + derived
+}
+
+/// The cache root the derived stores live in, when one is resolved.
+///
+/// Mirrors [`crate::get_cache_root`] without its panic: a store this pass
+/// cannot locate is left alone, exactly like a tree it cannot date.
+fn derived_cache_root() -> Option<NormalizedPath> {
+    if let Some(resolution) = crate::long_paths::current_resolution() {
+        return Some(resolution.cache_root.clone());
+    }
+    if let Ok(dir) = std::env::var(crate::CACHE_DIR_ENV) {
+        return Some(NormalizedPath::new(dir));
+    }
+    crate::try_get_fbuild_root().map(|root| NormalizedPath::new(root.join("cache")))
+}
+
+/// Remove entries of [`DERIVED_STORES`] that nothing has written to for
+/// [`DERIVED_IDLE_DAYS`].
+///
+/// A store that does not exist is not an error, and an entry that cannot be
+/// dated in full (over the scan budget) is kept: this pass assumes idleness,
+/// so doubt keeps.
+pub fn sweep_derived(store: &Path, now: SystemTime, keep_going: &dyn Fn() -> bool) -> usize {
+    let Some(cutoff) = now.checked_sub(DAY * DERIVED_IDLE_DAYS) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for name in DERIVED_STORES {
+        let owned = store.join(name);
+        for (path, kind) in children(&owned) {
+            if !keep_going() {
+                return removed;
+            }
+            if remove_idle_entry(path.as_path(), kind, cutoff) {
+                tracing::info!("janitor: removed {}", path.display());
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
 
 /// Remove wheel-build targets whose checkout is gone, or that nothing has

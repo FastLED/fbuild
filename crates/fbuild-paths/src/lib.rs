@@ -207,6 +207,9 @@ pub fn get_daemon_status_file() -> PathBuf {
     get_daemon_dir().join("daemon_status.json")
 }
 
+/// Environment override for the global cache root (`FBUILD_CACHE_DIR`).
+pub const CACHE_DIR_ENV: &str = "FBUILD_CACHE_DIR";
+
 /// Global cache root (or `FBUILD_CACHE_DIR` override).
 ///
 /// After [`long_paths::initialize`], returns the fixed effective selection,
@@ -215,7 +218,7 @@ pub fn get_cache_root() -> PathBuf {
     if let Some(resolution) = long_paths::current_resolution() {
         return resolution.cache_root.clone().into_path_buf();
     }
-    if let Ok(dir) = std::env::var("FBUILD_CACHE_DIR") {
+    if let Ok(dir) = std::env::var(CACHE_DIR_ENV) {
         return PathBuf::from(dir);
     }
     get_fbuild_root().join("cache")

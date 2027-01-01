@@ -43,6 +43,30 @@ fn seed_old_temp_file(fbuild_dir: &Path) -> NormalizedPath {
     path
 }
 
+/// One derived-cache entry per named store under `cache_root`, dated long
+/// before the idle gate; the `core` one is the stale entry the pass must
+/// remove, and the rest are live controls.
+fn seed_derived_caches(cache_root: &Path) -> (NormalizedPath, Vec<NormalizedPath>) {
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    let mut live = Vec::new();
+    let stale = NormalizedPath::new(cache_root.join("core/stale-digest/artifact.o"));
+    std::fs::create_dir_all(stale.as_path().parent().expect("parent")).expect("core dir");
+    let file = std::fs::File::create(stale.as_path()).expect("artifact");
+    file.set_modified(long_ago).expect("age the artifact");
+    // The scan dates a directory by its own mtime, and seeding created it now.
+    std::fs::File::open(stale.as_path().parent().expect("parent"))
+        .expect("digest dir")
+        .set_modified(long_ago)
+        .expect("age the digest dir");
+    for name in ["framework-libs", "include-farms", "core"] {
+        let entry = NormalizedPath::new(cache_root.join(name).join("live-digest/artifact.o"));
+        std::fs::create_dir_all(entry.as_path().parent().expect("parent")).expect("store dir");
+        std::fs::File::create(entry.as_path()).expect("artifact");
+        live.push(entry);
+    }
+    (stale, live)
+}
+
 /// Run a real daemon until it idles out on its own.
 fn run_short_lived_daemon(home: &Path) {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -88,8 +112,16 @@ fn a_short_lived_daemon_still_evicts_and_the_next_one_skips_the_pass() {
 
     let first = seed_stale_install(&cache_root);
     let leftover = seed_old_temp_file(&home.path().join(fbuild_paths::FBUILD_DIR_NAME));
+    let (stale_derived, live_derived) = seed_derived_caches(&cache_root);
     run_short_lived_daemon(home.path());
     assert!(!leftover.exists(), "the pass also sweeps unindexed stores");
+    assert!(
+        !stale_derived.exists(),
+        "the pass also ages out the derived caches under the cache root"
+    );
+    for entry in &live_derived {
+        assert!(entry.exists(), "a derived entry written today stays");
+    }
     assert!(
         !first.exists(),
         "a daemon that idles out must run the overdue GC pass first"
