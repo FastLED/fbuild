@@ -53,7 +53,7 @@ impl PackageBase {
     /// A slice is recorded as `<version>+<chip>`. Touching the plain version
     /// found no row, so a sliced ESP32 toolchain kept its install-time recency
     /// forever and was always the first eviction candidate (FastLED/fbuild#2556).
-    fn installed_row_version(&self) -> String {
+    pub(crate) fn installed_row_version(&self) -> String {
         if Self::is_complete_install(&self.install_path()) {
             self.version.clone()
         } else {

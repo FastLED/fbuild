@@ -40,6 +40,22 @@ impl PackageBase {
         ))
     }
 
+    /// Where a fresh install commits, and the index version of its row. Only a
+    /// slice is chip-scoped: a whole archive serves every chip, so it takes the
+    /// shared path instead of being stored once per chip (FastLED/fbuild#2781).
+    pub(crate) fn install_target(
+        &self,
+        slice: Option<&variants::SliceFetch>,
+    ) -> (NormalizedPath, String) {
+        match slice.and_then(|_| self.chip_install_path()) {
+            Some(path) => (path, self.effective_version()),
+            None => (
+                NormalizedPath::new(self.install_path()),
+                self.version.clone(),
+            ),
+        }
+    }
+
     /// Prefer a published per-chip slice for `chip`. The token is normalized
     /// exactly like the manifest's slice keys.
     pub fn set_slice_variant(&mut self, chip: &str) {
@@ -132,8 +148,9 @@ impl PackageBase {
         }
     }
 
-    /// The archive to install, and whether it is a chip slice rather than the
-    /// whole artifact.
+    /// Download `slice` when given, else the whole artifact. The caller picked
+    /// the install directory from the same value, so a slice cannot land in the
+    /// shared one. Also returns whether a slice was fetched.
     ///
     /// The caller must know: `self.checksum` pins the WHOLE archive, so a slice
     /// — already verified against its own published digest in
@@ -142,10 +159,11 @@ impl PackageBase {
     /// (FastLED/fbuild#1944).
     pub(crate) async fn acquire_archive(
         &self,
+        slice: Option<&variants::SliceFetch>,
         dir: &Path,
     ) -> fbuild_core::Result<(NormalizedPath, bool)> {
-        match self.published_slice().await {
-            Some(slice) => Ok((self.download_slice(&slice, dir).await?, true)),
+        match slice {
+            Some(slice) => Ok((self.download_slice(slice, dir).await?, true)),
             None => Ok((self.download_whole(dir).await?, false)),
         }
     }
@@ -173,7 +191,7 @@ impl PackageBase {
         .map(NormalizedPath::new)
     }
 
-    async fn published_slice(&self) -> Option<variants::SliceFetch> {
+    pub(crate) async fn published_slice(&self) -> Option<variants::SliceFetch> {
         #[cfg(test)]
         if let Some(slice) = &self.forced_slice {
             return Some(slice.clone());

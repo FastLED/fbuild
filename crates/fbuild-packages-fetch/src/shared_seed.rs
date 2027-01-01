@@ -162,7 +162,10 @@ impl SeedEntry<'_> {
         }
         std::fs::create_dir_all(&staging)?;
         let workspace = InstallWorkspace::new(staging.clone(), lock);
-        package.extract_and_validate(&workspace, validate).await?;
+        // A seed is one tree for every consumer, so never a chip slice.
+        package
+            .extract_and_validate(&workspace, None, validate)
+            .await?;
         let marker = staging.join(SEED_MARKER);
         match marker.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
