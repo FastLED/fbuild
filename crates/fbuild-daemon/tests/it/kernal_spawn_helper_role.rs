@@ -23,9 +23,9 @@ fn daemon_image_claims_the_kernal_spawn_helper_role_before_starting() {
     let bin = std::env::var("CARGO_BIN_EXE_fbuild-daemon").expect("fbuild-daemon binary path");
     // A regression would start the daemon proper, hence the temp home.
     let home = tempfile::TempDir::new().expect("temp home");
+    // allow-direct-spawn: test driver spawns the real fbuild-daemon binary under test.
     let mut command = Command::new(&bin);
     use_temp_home(&mut command, home.path());
-    // allow-direct-spawn: test driver spawns the real fbuild-daemon binary under test.
     let mut child = command
         // Owner pid 0 can never match `getppid()`, so kernal-api's helper
         // declines the context and exits 1 instead of polling an inherited fd.
