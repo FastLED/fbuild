@@ -52,7 +52,7 @@ CI/CD workflows for the fbuild project, covering lint, test, documentation, and 
 - **`fmt.yml`** -- Rustfmt check
 - MSRV is 1.98.1; every lane compiles on nightly-2026-11-13 (`rust-toolchain.toml`, both enforced by `ci/check_rust_toolchain_pins.py`). No crate is published, so no job compiles on the MSRV | **`validate-boards.yml`** -- Board JSON validation
 - **`platform-boundary-research.yml`** -- Windows/Linux reconciliation of the #1307 research inventory and RED fixture
-  (pull requests run the Linux leg only: the Windows leg is bound to the nightly sweep and to `workflow_dispatch`, FastLED/fbuild#2413)
+  (Linux only; the Windows inventory is `check-windows.yml`'s `inventory` job: nightly, dispatch and release, GEN-050)
 - **`loc-gate.yml`** -- Reject `.rs` files over 1000 LOC
 - **`crate-gate.yml`** -- Reject new workspace crates (monocrate policy, `ci/check_workspace_crates.py`)
 

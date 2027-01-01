@@ -466,3 +466,42 @@ jobs:
               New-ItemProperty -Path $registry -Name LongPathsEnabled -PropertyType DWord -Value $original -Force | Out-Null
             }
           }
+  # The Windows half of the #1307 research inventory (its Linux half is
+  # platform-boundary-research.yml). Here so that no pull_request-triggered
+  # workflow names a Windows runner (GEN-050).
+  inventory:
+    name: Inventory (windows)
+    env:
+      # Disposable GitHub-hosted cache: skip zccache's checkpoint fsync
+      # barriers. The writes still land; only the durability fence is dropped.
+      ZCCACHE_DURABILITY: none
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ secrets.SOLDR_S3_CACHE_ACCESS_KEY }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ secrets.SOLDR_S3_CACHE_SECRET_KEY }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - uses: ./.github/actions/setup-soldr
+        with:
+          s3-bucket: forge-ci-cache
+          s3-endpoint: sfo3.digitaloceanspaces.com
+          cache-key-suffix: platform-boundary-research-inventory
+          cache: true
+          prebuild-deps: none
+          job-status: ${{ job.status }}
+      - name: Check deterministic inventory
+        run: uv run --no-project python ci/platform_boundary_research.py --check --host-label windows
+      - name: Run research scanner tests
+        run: uv run --no-project python -m unittest ci.test_platform_boundary_research ci.test_enforce_platform_boundary ci.test_rust_toolchain_pins
+      - name: Enforce exact boundary ledger and Rust pin consistency
+        run: |
+          uv run --no-project python ci/enforce_platform_boundary.py --print-totals
+          uv run --no-project python ci/check_rust_toolchain_pins.py
+      - name: Preserve RED compile evidence
+        # --no-cache: a single-file rustc probe gains nothing from the compile
+        # cache, and the cached route fails on current soldr ("rustc primary
+        # output was not found").
+        run: soldr --no-cache rustc --edition 2021 -D warnings --crate-type lib --emit metadata ci/fixtures/platform_boundary/research_red_pass.rs

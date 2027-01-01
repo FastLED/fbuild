@@ -194,7 +194,7 @@ DEFERRED: dict[tuple[str, str], str] = {
     ): (
         "research inventory walker plus the Rust pin checker: setup-soldr over "
         "the shared Spaces cache and a stdlib walker, minutes not a build lease "
-        "(FastLED/fbuild#2413); its windows twin is scheduled-only"
+        "(FastLED/fbuild#2413); its windows twin is in check-windows.yml"
     ),
     ("template_native_build.yml", "linux-plotter"): (
         "Release-only desktop companion needs architecture-matched GTK/WebKit "
