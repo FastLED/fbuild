@@ -177,8 +177,7 @@ jobs:
     name: Select runner
     if: >-
       vars.FORGE_POOL_LABELS != ''
-      && (github.event_name == 'push'
-          || github.event_name == 'schedule'
+      && (github.event_name == 'schedule'
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
@@ -203,7 +202,7 @@ jobs:
           fallback: ${{ vars.FORGE_POOL_LABELS }}
   fbuild_bin:
     name: Build fbuild (shared by board jobs)
-    if: ${{ !cancelled() && needs.board_plan.result == 'success' && needs.board_plan.outputs.matrix != '[]' }}
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.board_plan.result == 'success' && needs.board_plan.outputs.matrix != '[]' }}
     needs: [board_plan, pool]
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -243,7 +242,7 @@ jobs:
           retention-days: 1
   pr_boards:
     name: ${{ matrix.workflow_name }}
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.board_plan.result == 'success' && needs.fbuild_bin.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && github.event_name != 'push' && needs.board_plan.result == 'success' && needs.fbuild_bin.result == 'success' }}
     needs: [board_plan, fbuild_bin]
     strategy:
       fail-fast: false
@@ -343,13 +342,13 @@ jobs:
               *) exit 1 ;;
             esac
             # Path-selected boards: skipped is complete only when none were
-            # selected (a merge-queue run has no plan). The schedule never
-            # builds them.
+            # selected (a merge-queue run has no plan). The schedule and
+            # pushes never build them here: Nightly Platforms does.
             case "$PR_BOARDS" in
               success) ;;
               skipped)
                 case "$EVENT_NAME:$BOARD_MATRIX" in
-                  schedule:*|*:|*:'[]') ;;
+                  schedule:*|push:*|*:|*:'[]') ;;
                   *) echo "selected boards were not built" >&2; exit 1 ;;
                 esac ;;
               *) exit 1 ;;

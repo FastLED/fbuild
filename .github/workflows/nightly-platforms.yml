@@ -150,6 +150,30 @@ jobs:
             echo "failed to dispatch: ${failed[*]}" >&2
             exit 1
           fi
+  dispatch-report:
+    name: Report boards that were not dispatched
+    needs: [plan, fbuild_bin, dispatch]
+    if: always() && (needs.plan.result != 'success' || (needs.plan.outputs.workflows != '[]' && needs.dispatch.result != 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: ci/report_native_nightly.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: plan=${{ needs.plan.result }} fbuild_bin=${{ needs.fbuild_bin.result }} dispatch=${{ needs.dispatch.result }}
+          REPORT_TITLE: Nightly Platforms did not dispatch the boards
+          COMMIT: ${{ github.sha }}
+        run: python3 -P ci/report_native_nightly.py
   windows:
     if: github.event_name != 'push'
     uses: ./.github/workflows/check-windows.yml
@@ -177,7 +201,7 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          WINDOWS: ${{ needs.windows.result }}
-          MACOS: ${{ needs.macos.result }}
+          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }}
+          COMMIT: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 -P ci/report_native_nightly.py
