@@ -66,6 +66,7 @@ DRIFT_UNITTEST_MODULES: tuple[str, ...] = (
     "ci.test_apt_install",
     "ci.test_cache_budget_workflow",
     "ci.test_yaml_subset",
+    "ci.test_native_nightly",
 )
 
 # Modules the local gate additionally runs. Their subject is the local proof

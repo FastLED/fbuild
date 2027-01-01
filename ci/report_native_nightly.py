@@ -10,8 +10,43 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
 
 TITLE = "Nightly macOS/Windows suites did not pass"
+
+
+class Outcome(Enum):
+    """A ``needs.<job>.result`` value; anything unknown is ``MISSING``."""
+
+    SUCCESS = "success"
+    FAILURE = "failure"
+    CANCELLED = "cancelled"
+    SKIPPED = "skipped"
+    MISSING = "no result"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True)
+class Issue:
+    number: int
+    title: str
+
+
+def parse_outcome(value: str) -> Outcome:
+    try:
+        return Outcome(value)
+    except ValueError:
+        return Outcome.MISSING
+
+
+def parse_issues(text: str) -> list[Issue]:
+    return [
+        Issue(number=int(item["number"]), title=str(item["title"]))
+        for item in json.loads(text or "[]")
+    ]
 
 
 def _gh(*args: str) -> str:
@@ -20,15 +55,19 @@ def _gh(*args: str) -> str:
     ).stdout
 
 
-def report(results: dict[str, str], run_url: str, gh: Callable[..., str]) -> int:
-    bad = {name: result for name, result in results.items() if result != "success"}
+def report(results: dict[str, Outcome], run_url: str, gh: Callable[..., str]) -> int:
+    bad = {
+        name: outcome
+        for name, outcome in results.items()
+        if outcome is not Outcome.SUCCESS
+    }
     if not bad:
         return 0
     body = "\n".join(
         [f"Run: {run_url}", ""]
-        + [f"- {name}: {result or 'no result'}" for name, result in bad.items()]
+        + [f"- {name}: {outcome}" for name, outcome in bad.items()]
     )
-    found = json.loads(
+    found = parse_issues(
         gh(
             "issue",
             "list",
@@ -39,9 +78,8 @@ def report(results: dict[str, str], run_url: str, gh: Callable[..., str]) -> int
             "--json",
             "number,title",
         )
-        or "[]"
     )
-    number = next((i["number"] for i in found if i["title"] == TITLE), None)
+    number = next((issue.number for issue in found if issue.title == TITLE), None)
     if number is None:
         gh("issue", "create", "--title", TITLE, "--body", body)
     else:
@@ -52,8 +90,8 @@ def report(results: dict[str, str], run_url: str, gh: Callable[..., str]) -> int
 def main() -> int:
     return report(
         {
-            "windows": os.environ.get("WINDOWS", ""),
-            "macos": os.environ.get("MACOS", ""),
+            "windows": parse_outcome(os.environ.get("WINDOWS", "")),
+            "macos": parse_outcome(os.environ.get("MACOS", "")),
         },
         os.environ["RUN_URL"],
         _gh,

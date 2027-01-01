@@ -82,7 +82,11 @@ class ReportTests(unittest.TestCase):
             calls.append(args)
             return existing if args[:2] == ("issue", "list") else ""
 
-        code = report_native_nightly.report(results, "https://run", gh)
+        parsed = {
+            name: report_native_nightly.parse_outcome(value)
+            for name, value in results.items()
+        }
+        code = report_native_nightly.report(parsed, "https://run", gh)
         return code, calls
 
     def test_success_files_nothing(self):
