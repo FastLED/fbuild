@@ -314,6 +314,12 @@ def render_package_cache_block(board: dict) -> str:
     )
 
 
+def parse_report_title(board: dict) -> str:
+    """The board's issue title. Aliases share a workflow name, so name the file."""
+    name, workflow = str(board["workflow_name"]), str(board["workflow"])
+    return f"Board build failed on main: {name} ({workflow})"
+
+
 def render_board_jobs(board: dict, families: dict) -> str:
     return (
         "jobs:\n"
@@ -336,6 +342,55 @@ def render_board_jobs(board: dict, families: dict) -> str:
             else ""
         )
     ) + render_package_cache_block(board)
+
+
+def render_report_job(
+    job_id: str, name: str, needs: str, condition: str, env: str
+) -> str:
+    """A job that files the failure of ``needs`` as an issue."""
+    return (
+        f"  {job_id}:\n"
+        f"    name: {name}\n"
+        f"    needs: {needs}\n"
+        f"    if: {condition}\n"
+        "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 5\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "      issues: write\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v6\n"
+        "        with:\n"
+        "          persist-credentials: false\n"
+        "          filter: blob:none\n"
+        "          sparse-checkout: ci/report_native_nightly.py\n"
+        "          sparse-checkout-cone-mode: false\n"
+        "      - env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        "          GH_REPO: ${{ github.repository }}\n"
+        "          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\n"
+        + env
+        + "        run: python3 -P ci/report_native_nightly.py\n"
+    )
+
+
+def render_board_report_job(title: str) -> str:
+    """Tell someone when a board dispatched on main fails.
+
+    Nightly Platforms fires each board as its own ``workflow_dispatch`` run and
+    waits for none of them. The commit is ``checkout_ref``, the one actually
+    built: main may have moved between the dispatch and the run.
+    """
+    return render_report_job(
+        "report",
+        "Report board failure on main",
+        "build",
+        "always() && github.event_name == 'workflow_dispatch'"
+        " && github.ref == 'refs/heads/main' && needs.build.result != 'success'",
+        "          RESULTS: build=${{ needs.build.result }}\n"
+        f"          REPORT_TITLE: {json.dumps(title)}\n"
+        "          COMMIT: ${{ inputs.checkout_ref || github.sha }}\n",
+    )
 
 
 def execution_boards(boards: list[dict]) -> list[dict]:
@@ -401,7 +456,9 @@ POOL_CONSUMER_RUNS_ON = (
 )
 
 
-def render_pool_selector_job(lease_job: str, merge_group: bool = True) -> str:
+def render_pool_selector_job(
+    lease_job: str, events: tuple[str, ...] = ("push", "merge_group")
+) -> str:
     """One leased Dell build runner (`pool`), hosted fallback, never a PR.
 
     The events are an explicit allowlist rather than
@@ -412,15 +469,14 @@ def render_pool_selector_job(lease_job: str, merge_group: bool = True) -> str:
     # Assembled from halves: a bare `<scope>: write` line is a credential-shaped
     # literal that the agent write path redacts in place.
     write = "wr" + "ite"
+    listed = [*events, "schedule", "workflow_dispatch"]
+    allowed = "\n          || ".join(f"github.event_name == '{e}'" for e in listed)
     return (
         f"  {POOL_SELECTOR_JOB}:\n"
         "    name: Select runner\n"
         "    if: >-\n"
         "      vars.FORGE_POOL_LABELS != ''\n"
-        "      && (github.event_name == 'push'\n"
-        + ("          || github.event_name == 'merge_group'\n" if merge_group else "")
-        + "          || github.event_name == 'schedule'\n"
-        "          || github.event_name == 'workflow_dispatch')\n"
+        f"      && ({allowed})\n"
         f"    runs-on: {QUICK_RUNS_ON}\n"
         "    timeout-minutes: 2\n"
         "    permissions:\n"
@@ -529,17 +585,17 @@ PR_DEFAULT_TIER = (
 
 
 def render_pr_boards() -> str:
-    """Path-selected board builds on PRs, plus core release-readiness boards on push to main.
+    """Path-selected board builds on PRs, core boards on a manual dispatch.
 
     On the default PR tier, selects boards matching changed paths
     (`ci/select_boards.py`); version-bump PRs touching Cargo.toml /
-    pyproject.toml select all core boards. On push to main and manual
-    dispatch (FastLED/fbuild#2476), runs the core board subset (uno, esp32dev,
-    teensy41, sparkfun_thingplusmatter) so a green main proves board builds
-    stay releasable. Merge-queue runs skip this job to keep queue latency low,
-    and a scheduled run skips it too: ci-minimal's schedule exists for the
-    GEN-021 clause 6 cache writes, and nightly-platforms.yml is already the
-    daily full board sweep (GEN-026 clause 2).
+    pyproject.toml select all core boards. A push to main builds none here:
+    nightly-platforms.yml dispatches the touched boards for the same commit, so
+    ci-minimal building the core subset as well built them twice, and files an
+    issue for any that fail. Merge-queue runs skip this job to keep queue
+    latency low, and a scheduled run skips it too: ci-minimal's schedule exists
+    for the GEN-021 clause 6 cache writes, and nightly-platforms.yml is already
+    the daily full board sweep (GEN-026 clause 2).
     """
     head = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}"
     return (
@@ -587,14 +643,16 @@ def render_pr_boards() -> str:
         '          echo "selected: $matrix docs_only=$docs_only"\n'
         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
         '          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"\n'
-        # A merge group has no board plan, so nothing there consumes the
-        # binary: neither its runner lease nor its compile may start.
-        + render_pool_selector_job("fbuild-bin", merge_group=False)
+        # A merge group has no board plan and a push builds no boards here
+        # (Nightly Platforms does), so nothing there consumes the binary:
+        # neither its runner lease nor its compile may start.
+        + render_pool_selector_job("fbuild-bin", events=())
         + render_fbuild_bin_job(
             "board_plan",
             # A skipped plan has an empty matrix, which is not '[]': require
             # its success.
-            "    if: ${{ !cancelled() && needs.board_plan.result == 'success'"
+            "    if: ${{ !cancelled() && github.event_name != 'push'"
+            " && needs.board_plan.result == 'success'"
             " && needs.board_plan.outputs.matrix != '[]' }}\n",
             head,
             pool=True,
@@ -603,12 +661,13 @@ def render_pr_boards() -> str:
         "    name: ${{ matrix.workflow_name }}\n"
         # A scheduled ci-minimal is the GEN-021 clause 6 cache writer, not a
         # second board sweep: nightly-platforms.yml already builds every
-        # board daily (GEN-026 clause 2), so the matrix stays push/PR/dispatch.
+        # board daily (GEN-026 clause 2), so the matrix stays PR/dispatch.
         # `!cancelled()` because `pool`, above fbuild_bin, is skipped on every
         # pull request, and a skipped ancestor skips this job too. The two
         # results are named so that a merge_group run, where board_plan is
         # skipped, never reaches `fromJSON('')`.
         "    if: ${{ !cancelled() && github.event_name != 'schedule'"
+        " && github.event_name != 'push'"
         " && needs.board_plan.result == 'success'"
         " && needs.fbuild_bin.result == 'success' }}\n"
         "    needs: [board_plan, fbuild_bin]\n"
@@ -1417,13 +1476,13 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             "              *) exit 1 ;;\n"
             "            esac\n"
             "            # Path-selected boards: skipped is complete only when none were\n"
-            "            # selected (a merge-queue run has no plan). The schedule never\n"
-            "            # builds them.\n"
+            "            # selected (a merge-queue run has no plan). The schedule and\n"
+            "            # pushes never build them here: Nightly Platforms does.\n"
             '            case "$PR_BOARDS" in\n'
             "              success) ;;\n"
             "              skipped)\n"
             '                case "$EVENT_NAME:$BOARD_MATRIX" in\n'
-            "                  schedule:*|*:|*:'[]') ;;\n"
+            "                  schedule:*|push:*|*:|*:'[]') ;;\n"
             '                  *) echo "selected boards were not built" >&2; exit 1 ;;\n'
             "                esac ;;\n"
             "              *) exit 1 ;;\n"
@@ -1601,6 +1660,19 @@ def render_nightly(boards: list[dict]) -> str:
             pool=True,
         )
         + dispatch
+        + render_report_job(
+            "dispatch-report",
+            "Report boards that were not dispatched",
+            "[plan, fbuild_bin, dispatch]",
+            "always() && (needs.plan.result != 'success'"
+            " || (needs.plan.outputs.workflows != '[]'"
+            " && needs.dispatch.result != 'success'))",
+            "          RESULTS: plan=${{ needs.plan.result }}"
+            " fbuild_bin=${{ needs.fbuild_bin.result }}"
+            " dispatch=${{ needs.dispatch.result }}\n"
+            "          REPORT_TITLE: Nightly Platforms did not dispatch the boards\n"
+            "          COMMIT: ${{ github.sha }}\n",
+        )
         + render_native_nightly()
     )
 
@@ -1638,8 +1710,8 @@ def render_native_nightly() -> str:
         + "          persist-credentials: false\n"
         + "      - env:\n"
         + "          GH_TOKEN: ${{ github.token }}\n"
-        + "          WINDOWS: ${{ needs.windows.result }}\n"
-        + "          MACOS: ${{ needs.macos.result }}\n"
+        + "          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }}\n"
+        + "          COMMIT: ${{ github.sha }}\n"
         + "          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\n"
         + "        run: python3 -P ci/report_native_nightly.py\n"
     )
@@ -1708,6 +1780,7 @@ def main() -> int:  # noqa: C901
         new_on = render_on_block(board, families, common_paths)
         new = rewrite(old, new_on)
         new = new[: new.index("\njobs:\n") + 1] + render_board_jobs(board, families)
+        new += render_board_report_job(parse_report_title(board))
         write_if_changed(path, new, args.check, drift, updated)
 
     write_if_changed(NIGHTLY_PATH, render_nightly(boards), args.check, drift, updated)

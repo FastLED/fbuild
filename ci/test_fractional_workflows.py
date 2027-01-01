@@ -1273,7 +1273,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         # built on (a real Rust compile, not a board build).
         self.assertEqual(
             {"plan", "pool", "fbuild_bin", "dispatch"}
-            | {"windows", "macos", "native-report"},
+            | {"windows", "macos", "native-report", "dispatch-report"},
             set(nightly["jobs"]),
         )
         self.assertEqual(["main"], nightly[True]["push"]["branches"])
@@ -1576,14 +1576,21 @@ class FractionalWorkflowTests(unittest.TestCase):
             janitor["concurrency"],
         )
         self.assertIn("cache janitor", janitor["steps"][-1]["run"])
-        # Path-selected boards run on the default PR tier, and core boards run
-        # on push to main / dispatch for release readiness (FastLED/fbuild#2476).
+        # Path-selected boards run on the default PR tier, core boards on a
+        # dispatch (FastLED/fbuild#2476). A push leaves its boards to
+        # nightly-platforms.yml, which would otherwise build them twice.
         plan_if = minimal["jobs"]["board_plan"]["if"]
         self.assertIn("pull_request", plan_if)
         self.assertIn("github.event_name == 'push'", plan_if)
         self.assertIn("ci-test", plan_if)
         self.assertIn("ci-full", plan_if)
         self.assertNotIn("merge_group", plan_if)
+        for job_id in ("fbuild_bin", "pr_boards"):
+            with self.subTest(job=job_id):
+                condition = minimal["jobs"][job_id]["if"]
+                self.assertIn("github.event_name != 'push'", condition)
+                self.assertNotIn("pull_request", condition)
+        self.assertNotIn("'push'", minimal["jobs"]["pool"]["if"])
         plan_run = minimal["jobs"]["board_plan"]["steps"][-1]["run"]
         self.assertIn("--matrix", plan_run)
         self.assertIn("--core", plan_run)
@@ -1807,7 +1814,17 @@ class FractionalWorkflowTests(unittest.TestCase):
             ({"BOARD_MATRIX": selected, "PR_BOARDS": "success"}, 0),
             ({"BOARD_MATRIX": selected, "PR_BOARDS": "failure"}, 1),
             ({"BOARD_MATRIX": selected, "EVENT_NAME": "schedule"}, 0),
-            ({"BOARD_MATRIX": selected, "EVENT_NAME": "push"}, 1),
+            ({"BOARD_MATRIX": selected, "EVENT_NAME": "push"}, 0),
+            ({"BOARD_MATRIX": selected, "EVENT_NAME": "workflow_dispatch"}, 1),
+            ({"BOARD_MATRIX": "", "EVENT_NAME": "merge_group"}, 0),
+            (
+                {
+                    "BOARD_MATRIX": selected,
+                    "EVENT_NAME": "push",
+                    "PR_BOARDS": "failure",
+                },
+                1,
+            ),
             ({"TEST_SELECTED": "true", "TEST_RESULT": "skipped"}, 1),
             (
                 {"TEST_SELECTED": "true", "TEST_RESULT": "success", "LINUX": "skipped"},

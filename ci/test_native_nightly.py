@@ -110,5 +110,56 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(("issue", "comment", "7"), calls[-1][:3])
 
 
+class BoardReportTests(unittest.TestCase):
+    """A board dispatched on main is watched by nobody: it must file itself."""
+
+    def test_every_board_workflow_reports_its_failure_with_the_built_commit(self):
+        files = sorted(WORKFLOWS.glob("build-*.yml"))
+        boards = [f for f in files if "template_build.yml" in f.read_text("utf-8")]
+        self.assertGreater(len(boards), 50)
+        titles = set()
+        for path in boards:
+            with self.subTest(workflow=path.name):
+                jobs = load(path.name)["jobs"]
+                report = jobs["report"]
+                self.assertEqual("build", report["needs"])
+                for clause in (
+                    "always()",
+                    "github.event_name == 'workflow_dispatch'",
+                    "github.ref == 'refs/heads/main'",
+                    "needs.build.result != 'success'",
+                ):
+                    self.assertIn(clause, report["if"])
+                self.assertEqual("write", report["permissions"]["issues"])
+                env = report["steps"][-1]["env"]
+                self.assertEqual(
+                    "${{ inputs.checkout_ref || github.sha }}", env["COMMIT"]
+                )
+                titles.add(env["REPORT_TITLE"])
+        self.assertEqual(len(boards), len(titles), "one issue per board")
+
+    def test_dispatcher_reports_boards_it_never_started(self):
+        report = load("nightly-platforms.yml")["jobs"]["dispatch-report"]
+        self.assertEqual(["plan", "fbuild_bin", "dispatch"], report["needs"])
+        self.assertIn("needs.dispatch.result != 'success'", report["if"])
+        self.assertNotIn("github.event_name", report["if"])
+
+    def test_issue_names_the_board_and_the_commit(self):
+        calls = []
+
+        def gh(*args):
+            calls.append(args)
+            return "[]"
+
+        results = report_native_nightly.parse_results("build=failure")
+        code = report_native_nightly.report(
+            results, "https://run", gh, title="Board build failed", commit="abc"
+        )
+        self.assertEqual(1, code)
+        create = calls[-1]
+        self.assertEqual("Board build failed", create[create.index("--title") + 1])
+        self.assertIn("Commit: abc", create[create.index("--body") + 1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -182,6 +182,10 @@ DEFERRED: dict[tuple[str, str], str] = {
     ): "files the native nightly issue with the hosted gh CLI, seconds long",
     (
         "nightly-platforms.yml",
+        "dispatch-report",
+    ): "files the dispatch failure issue with the hosted gh CLI, seconds long",
+    (
+        "nightly-platforms.yml",
         "dispatch",
     ): "scheduler that dispatches runs, not a build",
     (
@@ -321,11 +325,11 @@ class RoutedJobTests(unittest.TestCase):
             condition = str(pool.get("if", ""))
             with self.subTest(workflow=name):
                 self.assertNotIn("pull_request", condition)
-                events = ["push", "workflow_dispatch"]
+                events = ["workflow_dispatch"]
                 # ci-minimal's only pool consumer, fbuild_bin, has nothing to
-                # feed in a merge group.
+                # feed on a push or in a merge group.
                 if name != "ci-minimal.yml":
-                    events.append("merge_group")
+                    events += ["push", "merge_group"]
                 for event in events:
                     self.assertIn(event, condition)
                 self.assertIn("vars.FORGE_POOL_LABELS", condition)
@@ -694,6 +698,10 @@ class CompletenessTests(unittest.TestCase):
                 if not isinstance(job, dict) or not is_hosted_linux(job):
                     continue
                 if job_id == "pool" or str(job_id).startswith("pool-"):
+                    continue
+                # Every rendered board file carries the same seconds-long
+                # failure report, which needs the hosted gh CLI.
+                if path.name.startswith("build-") and job_id == "report":
                     continue
                 routed = job_id in ROUTED.get(path.name, ()) or job_id in QUICK.get(
                     path.name, ()

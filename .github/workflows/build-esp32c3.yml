@@ -33,3 +33,27 @@ jobs:
       fbuild-run-id: ${{ inputs.fbuild-run-id }}
       toolchain-cache: false
       esptool: true
+  report:
+    name: Report board failure on main
+    needs: build
+    if: always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.build.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: ci/report_native_nightly.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: build=${{ needs.build.result }}
+          REPORT_TITLE: "Board build failed on main: ESP32-C3 (build-esp32c3.yml)"
+          COMMIT: ${{ inputs.checkout_ref || github.sha }}
+        run: python3 -P ci/report_native_nightly.py
