@@ -30,17 +30,6 @@ async fn deploy_preemption_notifies_attached_serial_subscribers_before_close() {
 struct FakeSerialPort {
     name: String,
     writes: Arc<std::sync::Mutex<Vec<u8>>>,
-    /// `Some` makes every read fail as a disconnected device does; the flag
-    /// is set when the port (the OS descriptor, for a real one) is dropped.
-    hangup_released: Option<Arc<AtomicBool>>,
-}
-
-impl Drop for FakeSerialPort {
-    fn drop(&mut self) {
-        if let Some(released) = &self.hangup_released {
-            released.store(true, Ordering::SeqCst);
-        }
-    }
 }
 
 impl FakeSerialPort {
@@ -50,7 +39,6 @@ impl FakeSerialPort {
             Self {
                 name: name.to_string(),
                 writes: Arc::clone(&writes),
-                hangup_released: None,
             },
             writes,
         )
@@ -59,12 +47,7 @@ impl FakeSerialPort {
 
 impl Read for FakeSerialPort {
     fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-        let kind = if self.hangup_released.is_some() {
-            std::io::ErrorKind::BrokenPipe
-        } else {
-            std::io::ErrorKind::TimedOut
-        };
-        Err(std::io::Error::new(kind, "no data"))
+        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no data"))
     }
 }
 
