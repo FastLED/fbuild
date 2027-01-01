@@ -143,3 +143,9 @@ tests = ["ci/test_wheel_check.py"]
 
 [scripts.report_native_nightly]
 tests = ["ci/test_native_nightly.py"]
+
+[scripts.dispatch_boards]
+tests = ["ci/test_board_sweep.py"]
+
+[scripts.slot_fbuild_bin]
+tests = ["ci/test_board_sweep.py"]
