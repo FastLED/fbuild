@@ -242,7 +242,8 @@ pub enum Commands {
         #[arg(long = "max-image-ram")]
         max_image_ram: Option<u64>,
         /// Write structured report to PATH as JSON instead of the text
-        /// table. Mutually compatible with `--output-dir`.
+        /// table. PATH is created when missing, like `--output-dir`.
+        /// Mutually compatible with `--output-dir`.
         #[arg(long)]
         json: Option<String>,
         /// Write BOTH `report.json` and `report.md` side by side in

@@ -14,7 +14,7 @@ use fbuild_paths::{BUILD_DIR_NAME, FBUILD_DIR_NAME, get_project_build_root};
 
 use super::{
     ReportGraphFlags, STDOUT_PATH, default_report_dir, report_json, write_report_dir,
-    writes_to_stdout,
+    write_report_json, writes_to_stdout,
 };
 use crate::cli::symbols_cmd::run_bloat_report;
 
@@ -128,6 +128,26 @@ async fn writing_a_report_creates_the_directory_and_both_files() {
     assert!(
         json.contains("\"symbols\""),
         "report.json is not a report: {json}"
+    );
+}
+
+/// `--json <missing dir>/y.json` creates `y.json`'s parent, exactly as
+/// `--output-dir` creates the directory it is handed (FastLED/fbuild#2660
+/// item 6): one destination flag must not be stricter than the other about
+/// its own parent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_destination_creates_the_directory_it_names() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let json = NormalizedPath::new(root.path()).join("fresh/deeper/y.json");
+
+    write_report_json(&empty_report(), &json.to_string())
+        .await
+        .expect("write the report into a directory that does not exist yet");
+
+    let body = std::fs::read_to_string(json.as_path()).expect("read back");
+    assert!(
+        body.contains("\"symbols\""),
+        "y.json is not a report: {body}"
     );
 }
 

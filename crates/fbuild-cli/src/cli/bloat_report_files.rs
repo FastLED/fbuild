@@ -134,11 +134,26 @@ pub(super) async fn write_report_dir(
 }
 
 /// Serialize `report` to `json_path` as pretty JSON, atomically.
+///
+/// A missing parent is created, exactly as `--output-dir` creates the directory
+/// it is handed: a destination flag must not be stricter than its sibling about
+/// a parent the user named but has not made yet (FastLED/fbuild#2660 item 6).
+/// `fbuild_core::fs::write_atomic` leaves that policy to the caller on purpose.
 pub(super) async fn write_report_json(
     report: &FineGrainedSymbolMap,
     json_path: &str,
 ) -> Result<()> {
     let json = report_json(report)?;
+    if let Some(parent) = Path::new(json_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fbuild_core::fs::create_dir_all(parent).await.map_err(|e| {
+                FbuildError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("create {}: {e}", parent.display()),
+                ))
+            })?;
+        }
+    }
     // Atomic write — FastLED/fbuild#844 bridge pair 6 (symbol report).
     fbuild_core::fs::write_atomic(json_path, json)
         .await
