@@ -95,10 +95,11 @@ fn an_interrupted_sweep_removes_nothing_more() {
     assert!(idle.exists());
 }
 
-/// Date a directory. `File::open` is the only portable opener for one, so the
-/// write-mode [`used_at`] cannot date it.
+/// Date a directory itself. The write-mode [`used_at`] cannot open one, and a
+/// plain opener cannot on Windows, so this asks the platform facade for a
+/// handle.
 fn dir_used_at(path: &Path, when: SystemTime) {
-    File::open(path)
+    fbuild_core::platform::fs::open_for_time_update(path)
         .and_then(|dir| dir.set_modified(when))
         .expect("set dir mtime");
 }
