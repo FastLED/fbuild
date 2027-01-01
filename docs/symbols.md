@@ -83,6 +83,24 @@ fbuild symbols . --max-image-flash 32256 --max-image-ram 2048
 The budgets read the section headers, not the symbol rows, so they mean the same
 thing with or without a linker map, `nm` or a demangler.
 
+## Provenance: `schema_version`, `fbuild_version`, `tools`
+
+Three keys beside the analyzer's own fields say what the document is and what
+produced it (FastLED/fbuild#2660 item 7), so a consumer can tell two formats
+apart without guessing and never has to ask which tool ran:
+
+| Key | Meaning |
+|---|---|
+| `schema_version` | the *document* schema: the set of top-level keys. A new, renamed or removed top-level key bumps it. Distinct from `reference_analysis.schema`, which is the evidence schema of one analysis pass |
+| `fbuild_version` | the binary that wrote the report, as `--version` long form (`2.5.46+git.5fca4d49c9ab`, `-dirty` for a local build) |
+| `tools` | `nm`, `cppfilt` and `objdump`, each the path that ran, or `null` when that tool did not run |
+
+`tools.nm` is `null` unless `--nm` was passed: without it the symbol table is
+read from the ELF itself, which is a fact about the report, not a failure. The
+demangler is named separately in `demangler` (`built-in` for fbuild's own,
+otherwise the `c++filt` that ran). All three top-level keys are written by the
+JSON writer, so `--json -` and `report.json` carry the same document.
+
 ## Bytes by archive
 
 The last table, and `rollups.by_archive` and `rollups.by_object` in

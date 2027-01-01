@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use fbuild_build::symbol_analyzer::{
-    MarkdownGraphOptions, SidecarOptions, format_markdown_report,
+    AnalyzeConfig, MarkdownGraphOptions, SidecarOptions, format_markdown_report,
     format_markdown_report_with_graphs, write_sidecar_dot_files,
 };
 use fbuild_core::path::NormalizedPath;
@@ -36,10 +36,72 @@ pub(super) fn writes_to_stdout(destination: &str) -> bool {
     destination == STDOUT_PATH
 }
 
+/// Version of the report *document*: the set of top-level keys below, not the
+/// per-pass evidence schema in `reference_analysis.schema` (FastLED/fbuild#2660
+/// item 7). Bumped whenever a top-level key is added, renamed or removed.
+pub(super) const REPORT_SCHEMA_VERSION: u32 = 1;
+
+/// What produced the numbers in the report besides the ELF itself: the tools
+/// the analyzer ran. `None` means that tool was not used, which is a fact worth
+/// recording — without an external `nm` the symbol table comes from the ELF
+/// (FastLED/fbuild#2660 item 7).
+#[derive(Default)]
+pub(super) struct ReportTools<'a> {
+    pub(super) nm: Option<&'a Path>,
+    pub(super) cppfilt: Option<&'a Path>,
+    pub(super) objdump: Option<&'a Path>,
+}
+
+impl<'a> ReportTools<'a> {
+    /// The provenance of one `analyze_elf` call.
+    pub(super) fn of(config: &AnalyzeConfig<'a>) -> Self {
+        Self {
+            nm: config.nm_path,
+            cppfilt: config.cppfilt_path,
+            objdump: config.objdump_path,
+        }
+    }
+
+    /// `{ "nm": …, "cppfilt": …, "objdump": … }`; a `null` tool did not run.
+    fn to_json(&self) -> serde_json::Value {
+        fn path(p: Option<&Path>) -> Option<String> {
+            p.map(|p| p.display().to_string())
+        }
+        serde_json::json!({
+            "nm": path(self.nm),
+            "cppfilt": path(self.cppfilt),
+            "objdump": path(self.objdump),
+        })
+    }
+}
+
 /// The report as pretty JSON: one body for the file writer and the stdout
 /// writer, so both emit the same document.
-pub(super) fn report_json(report: &FineGrainedSymbolMap) -> Result<String> {
-    serde_json::to_string_pretty(report)
+///
+/// The analyzer's own object stays the document — `symbols`, `elf_path`, every
+/// field a consumer already reads — and the provenance sits beside it at the top
+/// level: `schema_version`, the emitting `fbuild_version`, and `tools`
+/// (FastLED/fbuild#2660 item 7). A tool path here is the one that ran, so a
+/// reader never has to guess whether names came from `nm` or the ELF.
+pub(super) fn report_json(
+    report: &FineGrainedSymbolMap,
+    tools: &ReportTools<'_>,
+) -> Result<String> {
+    let mut document = serde_json::to_value(report)
+        .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))?;
+    let body = document.as_object_mut().ok_or_else(|| {
+        FbuildError::Other("json serialize: the report is not an object".to_string())
+    })?;
+    body.insert(
+        "schema_version".to_string(),
+        serde_json::json!(REPORT_SCHEMA_VERSION),
+    );
+    body.insert(
+        "fbuild_version".to_string(),
+        serde_json::json!(fbuild_core::build_id::long_version()),
+    );
+    body.insert("tools".to_string(), tools.to_json());
+    serde_json::to_string_pretty(&document)
         .map_err(|e| FbuildError::Other(format!("json serialize: {e}")))
 }
 
@@ -75,6 +137,7 @@ pub(super) async fn write_report_dir(
     dir: &Path,
     top: usize,
     flags: &ReportGraphFlags<'_>,
+    tools: &ReportTools<'_>,
 ) -> Result<WrittenReport> {
     std::fs::create_dir_all(dir).map_err(|e| {
         FbuildError::Io(std::io::Error::new(
@@ -90,7 +153,7 @@ pub(super) async fn write_report_dir(
         flags.exclude_archive,
     )?;
     let json_path = dir.join("report.json");
-    write_report_json(report, &json_path.to_string_lossy()).await?;
+    write_report_json(report, &json_path.to_string_lossy(), tools).await?;
     let markdown = if flags.no_graph {
         format_markdown_report(report, top)
     } else {
@@ -142,8 +205,9 @@ pub(super) async fn write_report_dir(
 pub(super) async fn write_report_json(
     report: &FineGrainedSymbolMap,
     json_path: &str,
+    tools: &ReportTools<'_>,
 ) -> Result<()> {
-    let json = report_json(report)?;
+    let json = report_json(report, tools)?;
     if let Some(parent) = Path::new(json_path).parent() {
         if !parent.as_os_str().is_empty() {
             fbuild_core::fs::create_dir_all(parent).await.map_err(|e| {

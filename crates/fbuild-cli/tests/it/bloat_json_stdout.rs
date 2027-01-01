@@ -96,3 +96,46 @@ fn json_dash_is_the_same_document_the_file_writer_produces() {
         "stdout and the file carry the same report"
     );
 }
+
+/// The streamed document says which schema it is and what wrote it, and the
+/// analyzer's own fields are untouched at the top level (FastLED/fbuild#2660
+/// item 7).
+#[test]
+fn json_dash_names_the_schema_version_the_binary_and_the_tools() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let elf = firmware(&tmp);
+
+    let output = run(&tmp, &elf, &["--json", "-", "--no-graph"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body = document(&output.stdout);
+
+    assert_eq!(
+        body["schema_version"].as_u64(),
+        Some(1),
+        "the document names its schema: {body}"
+    );
+    let version = body["fbuild_version"].as_str().unwrap_or_default();
+    assert!(
+        version.starts_with(env!("CARGO_PKG_VERSION")),
+        "fbuild_version names the binary that wrote the report ({version})"
+    );
+    let tools = body["tools"].as_object().expect("tools is an object");
+    assert_eq!(
+        tools.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["cppfilt", "nm", "objdump"],
+        "the provenance names every tool the analyzer can run"
+    );
+    // No `--nm` and no build_info.json: the table came from the ELF.
+    assert!(body["tools"]["nm"].is_null(), "no external nm ran: {body}");
+    assert!(
+        body["symbols"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "the analyzer's own fields stay at the top level: {body}"
+    );
+}
