@@ -401,7 +401,7 @@ POOL_CONSUMER_RUNS_ON = (
 )
 
 
-def render_pool_selector_job(lease_job: str) -> str:
+def render_pool_selector_job(lease_job: str, merge_group: bool = True) -> str:
     """One leased Dell build runner (`pool`), hosted fallback, never a PR.
 
     The events are an explicit allowlist rather than
@@ -418,8 +418,8 @@ def render_pool_selector_job(lease_job: str) -> str:
         "    if: >-\n"
         "      vars.FORGE_POOL_LABELS != ''\n"
         "      && (github.event_name == 'push'\n"
-        "          || github.event_name == 'merge_group'\n"
-        "          || github.event_name == 'schedule'\n"
+        + ("          || github.event_name == 'merge_group'\n" if merge_group else "")
+        + "          || github.event_name == 'schedule'\n"
         "          || github.event_name == 'workflow_dispatch')\n"
         f"    runs-on: {QUICK_RUNS_ON}\n"
         "    timeout-minutes: 2\n"
@@ -587,10 +587,15 @@ def render_pr_boards() -> str:
         '          echo "selected: $matrix docs_only=$docs_only"\n'
         '          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"\n'
         '          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"\n'
-        + render_pool_selector_job("fbuild-bin")
+        # A merge group has no board plan, so nothing there consumes the
+        # binary: neither its runner lease nor its compile may start.
+        + render_pool_selector_job("fbuild-bin", merge_group=False)
         + render_fbuild_bin_job(
             "board_plan",
-            "    if: ${{ !cancelled() && needs.board_plan.outputs.matrix != '[]' }}\n",
+            # A skipped plan has an empty matrix, which is not '[]': require
+            # its success.
+            "    if: ${{ !cancelled() && needs.board_plan.result == 'success'"
+            " && needs.board_plan.outputs.matrix != '[]' }}\n",
             head,
             pool=True,
         )

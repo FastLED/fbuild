@@ -178,7 +178,6 @@ jobs:
     if: >-
       vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
-          || github.event_name == 'merge_group'
           || github.event_name == 'schedule'
           || github.event_name == 'workflow_dispatch')
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
@@ -204,7 +203,7 @@ jobs:
           fallback: ${{ vars.FORGE_POOL_LABELS }}
   fbuild_bin:
     name: Build fbuild (shared by board jobs)
-    if: ${{ !cancelled() && needs.board_plan.outputs.matrix != '[]' }}
+    if: ${{ !cancelled() && needs.board_plan.result == 'success' && needs.board_plan.outputs.matrix != '[]' }}
     needs: [board_plan, pool]
     runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 30
