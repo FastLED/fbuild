@@ -94,6 +94,18 @@ def _glob_covers(glob: str, path: str) -> bool:
     return fnmatch.fnmatch(path, glob)
 
 
+# The tests check-ubuntu.yml names because nextest skips `#[ignore]` ones.
+TARGETED_LIB_FILTERS = (
+    "optional_framework_archive_preserves_only_referenced_initializers",
+    "optional_library_rescans_earlier_dependency_archive",
+    "library_assembly",
+    "archive_policy_tests",
+    "disabling_library_archives_preserves_core_isr_extraction",
+    "incremental_policy_toggles_relink_same_elf_through_production_fast_path",
+    "large_archive_handles_windows_command_limit_and_quoted_paths",
+)
+
+
 class FractionalWorkflowTests(unittest.TestCase):
     def test_windows_checks_real_modern_esptool_source_install(self):
         job = self.load("check-windows.yml")["jobs"]["check"]
@@ -445,7 +457,9 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertTrue(
             any("--workspace --test it" in command for command in wrapped), wrapped
         )
-        self.assertGreaterEqual(len(wrapped), 10)
+        # Dropping a targeted test filter must not pass either.
+        words = {word for command in wrapped for word in command.split()}
+        self.assertLessEqual(set(TARGETED_LIB_FILTERS), words)
         # The workspace sweep itself must be the nextest runner (#2411); a
         # doctest-only step proves `cargo test` still reaches the wrapper but
         # not that the sweep moved.
@@ -456,6 +470,22 @@ class FractionalWorkflowTests(unittest.TestCase):
             ),
             wrapped,
         )
+
+    def test_ubuntu_targeted_lib_tests_share_one_cargo_invocation(self):
+        """Each `cargo test --workspace --lib` relinks about ten crates (~28 s).
+
+        Seven invocations cost about 200 s for a few seconds of tests; libtest
+        takes several filters at once and runs a test matching any of them.
+        """
+        jobs = self.load("check-ubuntu.yml")["jobs"]
+        lib_runs = [
+            line.strip()
+            for step in jobs["check"]["steps"]
+            for line in step.get("run", "").splitlines()
+            if "soldr cargo test --workspace --lib " in line
+        ]
+        self.assertEqual(1, len(lib_runs), lib_runs)
+        self.assertIn(" --include-ignored ", lib_runs[0])
 
     def _assert_follow_up_tests_reuse_workspace_graph(
         self, jobs: dict, *, min_follow_ups: int
@@ -517,7 +547,9 @@ class FractionalWorkflowTests(unittest.TestCase):
         `serialport` and `bincode` for that one package (FastLED/fbuild#2409).
         """
         self._assert_follow_up_tests_reuse_workspace_graph(
-            self.load("check-ubuntu.yml")["jobs"], min_follow_ups=8
+            # The doctests, the one targeted lib call and the linker test.
+            self.load("check-ubuntu.yml")["jobs"],
+            min_follow_ups=3,
         )
 
     def test_windows_follow_up_tests_and_probes_reuse_workspace_and_single_build(self):
