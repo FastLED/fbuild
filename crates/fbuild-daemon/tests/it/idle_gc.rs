@@ -43,8 +43,9 @@ fn run_short_lived_daemon(home: &Path) {
     } else {
         "HOME"
     };
+    let bin = std::env::var("CARGO_BIN_EXE_fbuild-daemon").expect("fbuild-daemon binary path");
     // allow-direct-spawn: the test drives the real daemon binary.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fbuild-daemon"))
+    let mut child = Command::new(bin)
         .args(["--port", &port.to_string()])
         .env(home_key, home)
         .env("XDG_CONFIG_HOME", home.join("config"))
