@@ -225,38 +225,12 @@ def is_hosted_linux(job: dict) -> bool:
 # selector matrix with one lease per leg (FastLED/fbuild#2415).
 MATRIX_LEASED: dict[str, str] = {
     "acceptance-205.yml": "acceptance",
+    "bench-205.yml": "bench",
 }
 MATRIX_RUNS_ON = (
     "${{ fromJSON(needs.pool.outputs[format('leg-{0}', strategy.job-index)] "
     "|| '\"ubuntu-latest\"') }}"
 )
-
-
-# A consumer reads the selector output named here; every other one reads
-# `runs-on`.
-OUTPUT_OF = {
-    ("check-ubuntu.yml", "check"): "check",
-    ("check-ubuntu.yml", "glibc-floor"): "glibc",
-    ("check-ubuntu.yml", "python-facade-tests"): "facade",
-}
-# The lease each consumer holds, where its selector holds several.
-LEASE_OF = {
-    "check": "check",
-    "glibc-floor": "glibc-floor",
-    "python-facade-tests": "python-facade-tests",
-    "fbuild_bin": "fbuild-bin",
-    "bench": "bench-0",
-    "fastled-examples": "bench-fastled-examples",
-}
-
-
-def selector_steps(job: dict) -> dict[str, dict]:
-    """The selector job's reservation steps, by lease key."""
-    return {
-        str(step["with"]["lease-job"]): step
-        for step in job.get("steps") or []
-        if "/actions/pool-select@" in str(step.get("uses", ""))
-    }
 
 
 def selector_of(job: dict) -> str:
@@ -294,16 +268,8 @@ def lease_keys(name: str, bound: dict | None = None) -> Iterator[tuple[str, str]
     inputs = {key: spec.get("default") for key, spec in declared.items()}
     inputs.update(bound or {})
     for job_id, job in workflow["jobs"].items():
-        condition = str(job.get("if", ""))
-        gate = LEADING_INPUT.match(condition)
-        if (
-            (name, job_id) in EXCLUSIVE_TIERS
-            or (gate and inputs[gate[1]] is False)
-            or (
-                "!inputs.runners_selected" in condition
-                and inputs.get("runners_selected") is True
-            )
-        ):
+        gate = LEADING_INPUT.match(str(job.get("if", "")))
+        if (name, job_id) in EXCLUSIVE_TIERS or (gate and inputs[gate[1]] is False):
             continue
 
         def resolve(value: object, inputs: dict = inputs) -> object:
@@ -337,13 +303,9 @@ class RoutedJobTests(unittest.TestCase):
                         self.assertEqual(MATRIX_RUNS_ON, runs_on)
                         continue
                     selector = selector_of(job)
-                    output = OUTPUT_OF.get((name, job_id), "runs-on")
-                    if name == "bench-205.yml":
-                        output = "bench-" if job_id == "bench" else LEASE_OF[job_id]
-                    self.assertIn(f"needs.{selector}.outputs", runs_on)
-                    self.assertIn(output, runs_on)
+                    self.assertIn(f"needs.{selector}.outputs.runs-on", runs_on)
                     self.assertIn("fromJSON", runs_on)
-                    self.assertIn("|| 'ubuntu-", runs_on)
+                    self.assertIn("ubuntu-latest", runs_on)
 
     def test_routed_jobs_survive_a_skipped_selector(self) -> None:
         # A job with `needs: pool` and no !cancelled() guard is SKIPPED when the
@@ -362,14 +324,6 @@ class RoutedJobTests(unittest.TestCase):
             pool = load(name)["jobs"]["pool"]
             condition = str(pool.get("if", ""))
             with self.subTest(workflow=name):
-                if name == "ci-minimal.yml":
-                    # This job also selects for check and dylint, which do
-                    # offer the pool to a same-repository PR. The fbuild-bin
-                    # reservation itself must never run on a pull request.
-                    step = selector_steps(pool)["fbuild-bin"]
-                    gate = str(step["if"]).split(") && vars.", 1)[0]
-                    self.assertNotIn("pull_request", gate)
-                    continue
                 self.assertNotIn("pull_request", condition)
                 events = ["workflow_dispatch"]
                 # ci-minimal's only pool consumer, fbuild_bin, has nothing to
@@ -394,26 +348,20 @@ class RoutedJobTests(unittest.TestCase):
     def test_leased_selectors_reserve_one_runner_per_job(self) -> None:
         for name in ROUTED:
             workflow = load(name)
+            lease_jobs: list[str] = []
             for job_id in ROUTED[name]:
                 pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
                 with self.subTest(workflow=name, job=job_id):
                     self.assertEqual({"id-token": "write"}, pool["permissions"])
-                    # Also the lease lifetime: a slower selector must fail
-                    # rather than hand out an expired lease.
                     self.assertEqual(2, pool["timeout-minutes"])
-                    steps = selector_steps(pool)
-                    step = (
-                        next(iter(steps.values()))
-                        if len(steps) == 1
-                        else steps[LEASE_OF[job_id]]
-                    )
+                    step = next(s for s in pool["steps"] if s.get("id") == "select")
                     self.assertEqual("lease", step["with"]["source"])
                     self.assertEqual(
                         "${{ vars.FORGE_POOL_LEASE_CLASS }}",
                         step["with"]["lease-class"],
                     )
-                    ids = [each["id"] for each in steps.values()]
-                    self.assertEqual(len(ids), len(set(ids)))
+                    lease_jobs.append(step["with"]["lease-job"])
+            self.assertEqual(len(lease_jobs), len(set(lease_jobs)))
 
     def test_no_run_asks_for_the_same_lease_twice(self) -> None:
         # The ledger answers a repeated (run, attempt, lease-job) with the lease
@@ -457,23 +405,21 @@ class RoutedJobTests(unittest.TestCase):
             workflow = load(name)
             for job_id in jobs:
                 pool = workflow["jobs"][selector_of(workflow["jobs"][job_id])]
-                for key, step in selector_steps(pool).items():
-                    with self.subTest(workflow=name, job=job_id, lease=key):
-                        self.assertEqual(step["uses"], SELECTOR_SHA)
-                        self.assertTrue(step.get("continue-on-error"))
-                        # A declined lease falls back to the Dell pool; the job
-                        # output default stays hosted for a skipped step.
-                        self.assertEqual(
-                            step["with"]["fallback"], "${{ vars.FORGE_POOL_LABELS }}"
-                        )
-                        self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
-                        self.assertIn(
-                            "head.repo.full_name == github.repository", step["if"]
-                        )
-                if MATRIX_LEASED.get(name) != job_id:
-                    with self.subTest(workflow=name, job=job_id):
-                        for value in pool["outputs"].values():
-                            self.assertIn("ubuntu-", str(value))
+                with self.subTest(workflow=name, job=job_id):
+                    step = next(s for s in pool["steps"] if s.get("id") == "select")
+                    self.assertEqual(step["uses"], SELECTOR_SHA)
+                    self.assertTrue(step.get("continue-on-error"))
+                    # A declined lease falls back to the Dell pool; the job
+                    # output default stays hosted for a skipped selector.
+                    self.assertEqual(
+                        step["with"]["fallback"], "${{ vars.FORGE_POOL_LABELS }}"
+                    )
+                    self.assertIn("vars.FORGE_POOL_LABELS != ''", step["if"])
+                    self.assertIn(
+                        "head.repo.full_name == github.repository", step["if"]
+                    )
+                    if MATRIX_LEASED.get(name) != job_id:
+                        self.assertIn("ubuntu-latest", str(pool["outputs"]["runs-on"]))
 
 
 class QuickRoutingTests(unittest.TestCase):
