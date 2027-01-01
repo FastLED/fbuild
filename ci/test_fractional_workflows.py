@@ -1627,6 +1627,14 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn(
             "github.event_name != 'schedule'", minimal["jobs"]["pr_boards"]["if"]
         )
+        # A merge group has no board plan and so no consumer of the binary:
+        # neither the compile nor its runner lease may start there.
+        self.assertNotIn("merge_group", plan_if)
+        self.assertIn(
+            "needs.board_plan.result == 'success'",
+            minimal["jobs"]["fbuild_bin"]["if"],
+        )
+        self.assertNotIn("merge_group", minimal["jobs"]["pool"]["if"])
         # The decision itself stays a push-only shadow: the writer run is what
         # makes enforcement legal, so it can never skip on its own reuse.
         self.assertEqual(
