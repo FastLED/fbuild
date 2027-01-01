@@ -1290,7 +1290,7 @@ class FractionalWorkflowTests(unittest.TestCase):
         # built on (a real Rust compile, not a board build).
         self.assertEqual(
             {"plan", "pool", "fbuild_bin", "dispatch"}
-            | {"windows", "macos", "native-report", "dispatch-report"},
+            | {"windows", "macos", "cross-lint", "native-report", "dispatch-report"},
             set(nightly["jobs"]),
         )
         self.assertEqual(["main"], nightly[True]["push"]["branches"])

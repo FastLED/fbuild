@@ -186,9 +186,21 @@ jobs:
     secrets: inherit
     with:
       ref: ${{ github.sha }}
+  cross-lint:
+    if: github.event_name != 'push'
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    uses: ./.github/workflows/dylint.yml
+    secrets: inherit
+    with:
+      lane: nightly
+      ref: ${{ github.sha }}
+      all_targets: true
   native-report:
     name: Report native nightly result
-    needs: [windows, macos]
+    needs: [windows, macos, cross-lint]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -201,7 +213,7 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }}
+          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }} cross-lint=${{ needs.cross-lint.result }}
           COMMIT: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 -P ci/report_native_nightly.py

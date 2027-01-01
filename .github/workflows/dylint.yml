@@ -23,6 +23,10 @@ on:
         type: string
         required: false
         default: "standalone"
+      all_targets:
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: dylint.yml-${{ inputs.lane }}-${{ inputs.ref != '' && github.run_id || (github.event_name == 'pull_request' && github.ref || github.run_id) }}

@@ -1695,9 +1695,22 @@ def render_native_nightly() -> str:
     )
     return (
         calls
+        # The non-host targets are linted on no pull request or push.
+        + "  cross-lint:\n"
+        + "    if: github.event_name != 'push'\n"
+        + "    permissions:\n"
+        + "      contents: read\n"
+        + "      actions: write\n"
+        + "      id-token: write\n"
+        + "    uses: ./.github/workflows/dylint.yml\n"
+        + "    secrets: inherit\n"
+        + "    with:\n"
+        + "      lane: nightly\n"
+        + "      ref: ${{ github.sha }}\n"
+        + "      all_targets: true\n"
         + "  native-report:\n"
         + "    name: Report native nightly result\n"
-        + "    needs: [windows, macos]\n"
+        + "    needs: [windows, macos, cross-lint]\n"
         + "    if: always() && github.event_name != 'push'\n"
         + "    runs-on: ubuntu-latest\n"
         + "    timeout-minutes: 5\n"
@@ -1710,7 +1723,7 @@ def render_native_nightly() -> str:
         + "          persist-credentials: false\n"
         + "      - env:\n"
         + "          GH_TOKEN: ${{ github.token }}\n"
-        + "          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }}\n"
+        + "          RESULTS: windows=${{ needs.windows.result }} macos=${{ needs.macos.result }} cross-lint=${{ needs.cross-lint.result }}\n"
         + "          COMMIT: ${{ github.sha }}\n"
         + "          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\n"
         + "        run: python3 -P ci/report_native_nightly.py\n"
