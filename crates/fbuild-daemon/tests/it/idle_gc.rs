@@ -32,6 +32,16 @@ fn seed_stale_install(cache_root: &Path) -> NormalizedPath {
     dir
 }
 
+/// A temp file nothing has touched since 1970, under the daemon's dev root.
+fn seed_old_temp_file(fbuild_dir: &Path) -> NormalizedPath {
+    let path = NormalizedPath::new(fbuild_dir.join("dev/tmp/old-run/leftover"));
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("temp dir");
+    let file = std::fs::File::create(&path).expect("temp file");
+    let long_ago = std::time::SystemTime::UNIX_EPOCH;
+    file.set_modified(long_ago).expect("age the file");
+    path
+}
+
 /// Run a real daemon until it idles out on its own.
 fn run_short_lived_daemon(home: &Path) {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -80,7 +90,9 @@ fn a_short_lived_daemon_still_evicts_and_the_next_one_skips_the_pass() {
         .join("dev/cache");
 
     let first = seed_stale_install(&cache_root);
+    let leftover = seed_old_temp_file(&home.path().join(fbuild_paths::FBUILD_DIR_NAME));
     run_short_lived_daemon(home.path());
+    assert!(!leftover.exists(), "the pass also sweeps unindexed stores");
     assert!(
         !first.exists(),
         "a daemon that idles out must run the overdue GC pass first"

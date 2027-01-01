@@ -209,6 +209,8 @@ def record_wheel_build_source(target: Path, root: Path) -> None:
     text = f"{_dir_key(root)}\n"
     try:
         if stamp.read_text(encoding="utf-8") == text:
+            # A no-op build writes nothing else; this marks the tree as in use.
+            os.utime(stamp)
             return
     except OSError:
         pass
