@@ -101,7 +101,7 @@ jobs:
       - name: GATE-020 Python static lint (pyrighter, ruff check -I, ruff format)
         run: uv run --no-project python ci/check_python_lint.py
   linux:
-    needs: [board_plan]
+    needs: [board_plan, pool]
     if: >-
       ${{ !cancelled()
           && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')))
@@ -111,35 +111,46 @@ jobs:
     with:
       ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       glibc_floor: false
+      runners_selected: true
+      check_runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.check || '' }}
+      facade_runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.facade || '' }}
   dylint:
-    needs: [verify, board_plan]
+    needs: [verify, board_plan, pool]
     if: ${{ !cancelled() && !(needs.verify.result == 'success' && needs.verify.outputs.skip_dylint == 'true') && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full')) && needs.board_plan.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/dylint.yml
     secrets: inherit
     with:
       lane: ci-minimal
       ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      runners_selected: true
+      runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.dylint || '' }}
   glibc_floor:
     name: glibc 2.17 floor
     # Release cross-link: push to main / manual dispatch only, never the
     # PR or merge-queue path. The literal input keeps the job out of the
     # PR replay graph (see the `linux` job's `with:` block).
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [pool]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/check-ubuntu.yml
     secrets: inherit
     with:
       ref: ${{ github.sha }}
       glibc_floor: true
       run_checks: false
+      runners_selected: true
+      glibc_runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.glibc || '' }}
   validate_boards:
     name: Validate Board Definitions
     # Release readiness (FastLED/fbuild#2476): push to main / manual
     # dispatch only; PRs run validate-boards.yml standalone and
     # merge_group stays lean.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [pool]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     uses: ./.github/workflows/validate-boards.yml
     with:
       ref: ${{ github.sha }}
+      runners_selected: true
+      runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.validate || '' }}
   board_plan:
     name: Select boards for changed paths
     if: (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')) || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -175,20 +186,26 @@ jobs:
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
   pool:
     name: Select runner
+    needs: [verify, board_plan]
     if: >-
-      vars.FORGE_POOL_LABELS != ''
-      && (github.event_name == 'schedule'
-          || github.event_name == 'workflow_dispatch')
+      !cancelled() && vars.FORGE_POOL_LABELS != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
     permissions:
       id-token: write
     outputs:
-      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-latest"' }}
+      runs-on: ${{ steps.select-fbuild-bin.outputs.runs-on || '"ubuntu-24.04"' }}
+      check: ${{ steps.select-check.outputs.runs-on || '"ubuntu-24.04"' }}
+      facade: ${{ steps.select-python-facade-tests.outputs.runs-on || '"ubuntu-24.04"' }}
+      glibc: ${{ steps.select-glibc-floor.outputs.runs-on || '"ubuntu-24.04"' }}
+      dylint: ${{ steps.select-dylint.outputs.runs-on || '"ubuntu-24.04"' }}
+      validate: ${{ steps.select-validate-boards.outputs.runs-on || '"ubuntu-24.04"' }}
     steps:
-      - name: Reserve a leased Dell runner or fall back to hosted
-        id: select
-        if: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - name: Reserve a leased Dell runner (fbuild-bin) or fall back to hosted
+        id: select-fbuild-bin
+        if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
         with:
@@ -196,9 +213,61 @@ jobs:
           source: lease
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: fbuild-bin
-          # Forge-ci first: a declined lease falls back to the Dell pool
-          # (legacy JIT, still a Dell), not hosted. Forks and an unset pool
-          # skip this step; the job output default keeps them hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (check) or fall back to hosted
+        id: select-check
+        if: ${{ (needs.board_plan.outputs.docs_only != 'true') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: check
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (python-facade-tests) or fall back to hosted
+        id: select-python-facade-tests
+        if: ${{ (needs.board_plan.outputs.docs_only != 'true') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: python-facade-tests
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (glibc-floor) or fall back to hosted
+        id: select-glibc-floor
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test'))) && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: glibc-floor
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (dylint) or fall back to hosted
+        id: select-dylint
+        if: ${{ (!(needs.verify.result == 'success' && needs.verify.outputs.skip_dylint == 'true') && needs.board_plan.outputs.docs_only != 'true') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: dylint
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
+      - name: Reserve a leased Dell runner (validate-boards) or fall back to hosted
+        id: select-validate-boards
+        if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != '' && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: validate-boards
           fallback: ${{ vars.FORGE_POOL_LABELS }}
   fbuild_bin:
     name: Build fbuild (shared by board jobs)
@@ -300,10 +369,15 @@ jobs:
           --required-job "linux / Python facade tests (ubuntu-latest)"
           --required-job "CI selected coverage"
   test:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')
+    needs: [pool]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full') }}
     uses: ./.github/workflows/ci-test.yml
     with:
       candidate_sha: ${{ github.event.pull_request.head.sha }}
+      runners_selected: true
+      check_runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.check || '' }}
+      facade_runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.facade || '' }}
+      glibc_runs_on: ${{ needs.pool.result == 'success' && needs.pool.outputs.glibc || '' }}
   full:
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-full')
     uses: ./.github/workflows/ci-full.yml

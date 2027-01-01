@@ -4,6 +4,15 @@ on:
   workflow_dispatch: {}
   workflow_call:
     inputs:
+      runners_selected:
+        description: The caller reserved the runners; select none here
+        type: boolean
+        required: false
+        default: false
+      runs_on:
+        type: string
+        required: false
+        default: ""
       ref:
         type: string
         required: false
@@ -50,7 +59,8 @@ jobs:
   pool:
     name: Select runner
     if: >-
-      vars.FORGE_POOL_LABELS != ''
+      !inputs.runners_selected
+      && vars.FORGE_POOL_LABELS != ''
       && (github.event_name == 'push'
           || github.event_name == 'merge_group'
           || github.event_name == 'workflow_dispatch')
@@ -80,7 +90,7 @@ jobs:
     needs: pool
     if: ${{ !cancelled() }}
     name: Validate Board Definitions
-    runs-on: ${{ needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.runs_on != '' && fromJSON(inputs.runs_on) || needs.pool.result == 'success' && fromJSON(needs.pool.outputs.runs-on || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       PLATFORMIO_CORE_VERSION: "6.1.19"
