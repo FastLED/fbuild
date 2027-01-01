@@ -26,6 +26,7 @@ pub mod submodules;
 pub mod unpack_task;
 
 mod ape_perms;
+mod cross_root_link;
 mod install_extract;
 mod install_lock;
 mod shared_seed;
@@ -45,6 +46,7 @@ type BoxedValidate<'a> = Box<dyn FnOnce(&Path) -> fbuild_core::Result<()> + Send
 
 use async_trait::async_trait;
 use fbuild_core::install_status::{self, InstallPhase, InstallRole};
+use fbuild_core::path::NormalizedPath;
 use unpack_task::{InstallWorkspace, UnpackTiming};
 
 /// Recursively compute the total size of a directory in bytes.
@@ -402,6 +404,40 @@ impl PackageBase {
         }
     }
 
+    /// Where this install's twin lives in the other fbuild mode's cache.
+    ///
+    /// The two roots are separate caches by design — one index and one set of
+    /// install locks per mode (FastLED/fbuild#2410) — but a toolchain installed
+    /// in both is stored twice. `None` when this cache has no twin (an
+    /// `FBUILD_CACHE_DIR` override, a CI job cache) or when `install_path` is
+    /// not under it (FastLED/fbuild#2781).
+    fn twin_install_path(&self, install_path: &Path) -> Option<NormalizedPath> {
+        let twin_root = self.cache.twin_cache_root()?;
+        let here = NormalizedPath::new(self.cache.cache_root());
+        let relative = NormalizedPath::new(install_path).relative_to(&here)?;
+        Some(twin_root.join(relative.as_path()))
+    }
+
+    /// Alias the staged tree against the other fbuild root's twin of it.
+    ///
+    /// Runs before the commit, so the links land in the tree that becomes the
+    /// install. A cache with no twin does nothing (FastLED/fbuild#2781).
+    fn alias_staged_against_twin(&self, staging_path: &Path, target_path: &Path) {
+        let Some(twin) = self.twin_install_path(target_path) else {
+            return;
+        };
+        let outcome = cross_root_link::alias_identical_files(staging_path, twin.as_path());
+        if outcome.aliased() > 0 {
+            tracing::info!(
+                "{} v{} shares {} files with the other fbuild root ({})",
+                self.name,
+                self.version,
+                outcome.aliased(),
+                outcome.summary(),
+            );
+        }
+    }
+
     /// Check if already installed in cache.
     ///
     /// Requires both the install directory AND the `.install_complete` sentinel
@@ -561,6 +597,10 @@ impl PackageBase {
 
         self.extract_and_validate(&workspace, slice.as_ref(), validate)
             .await?;
+
+        // A dev and a prod root can each hold this same toolchain; share the
+        // blocks instead of storing it twice (FastLED/fbuild#2781).
+        self.alias_staged_against_twin(&staging_path, &target_path);
 
         // Atomic commit: rename staging → final
         fbuild_core::platform::fs::replace_file(&staging_path, &target_path).map_err(|e| {
@@ -933,6 +973,8 @@ mod toolchain_gcc_ar_tests {
 mod chip_slice_tests;
 #[cfg(test)]
 mod component_id_tests;
+#[cfg(test)]
+mod cross_root_link_tests;
 #[cfg(test)]
 mod install_repair_tests;
 #[cfg(test)]

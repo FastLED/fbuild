@@ -19,6 +19,7 @@
 //! The `hash` is the first 16 chars of SHA256 for uniqueness.
 
 use fbuild_core::BuildProfile;
+use fbuild_core::path::NormalizedPath;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,11 @@ use std::path::{Path, PathBuf};
 pub struct Cache {
     /// Root of the global cache (e.g. ~/.fbuild/prod/cache)
     cache_root: PathBuf,
+    /// The other mode's cache root, when this one is the plain
+    /// `~/.fbuild/{dev|prod}/cache` (FastLED/fbuild#2781). `None` for an
+    /// override with no twin: `FBUILD_CACHE_DIR`, a CI job cache, the Windows
+    /// short-path fallback.
+    twin_cache_root: Option<NormalizedPath>,
     /// Project directory
     project_dir: PathBuf,
 }
@@ -37,16 +43,44 @@ impl Cache {
 
     /// Create a new Cache for the given project directory.
     pub fn new(project_dir: &Path) -> Self {
+        let cache_root = fbuild_paths::get_cache_root();
+        let mode_root = fbuild_paths::get_fbuild_root().join("cache");
+        let twin_cache_root: Option<NormalizedPath> = if cache_root == mode_root {
+            Some(NormalizedPath::new(
+                fbuild_paths::get_other_fbuild_root().join("cache"),
+            ))
+        } else {
+            None
+        };
         Self {
-            cache_root: fbuild_paths::get_cache_root(),
+            cache_root,
+            twin_cache_root,
             project_dir: project_dir.to_path_buf(),
         }
+    }
+
+    /// The other mode's cache root, when this cache has a twin.
+    ///
+    /// An install committed under [`Cache::cache_root`] is mirrored there at
+    /// the same relative path, so its files can share storage instead of being
+    /// stored once per mode (FastLED/fbuild#2781).
+    pub(crate) fn twin_cache_root(&self) -> Option<&NormalizedPath> {
+        self.twin_cache_root.as_ref()
+    }
+
+    /// Declare the twin explicitly, so a test can drive two roots that are not
+    /// `~/.fbuild/{dev|prod}`.
+    #[cfg(test)]
+    pub(crate) fn set_twin_cache_root(&mut self, twin: &Path) -> &mut Self {
+        self.twin_cache_root = Some(NormalizedPath::new(twin));
+        self
     }
 
     /// Create a Cache with a custom cache root (for testing).
     pub fn with_cache_root(project_dir: &Path, cache_root: &Path) -> Self {
         Self {
             cache_root: cache_root.to_path_buf(),
+            twin_cache_root: None,
             project_dir: project_dir.to_path_buf(),
         }
     }
