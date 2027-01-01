@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -14,6 +14,10 @@ pub(crate) fn enable_long_paths() -> std::io::Result<()> {
         std::io::ErrorKind::Unsupported,
         "Windows long-path repair is unavailable on this host",
     ))
+}
+
+pub(crate) fn open_for_time_update(path: &Path) -> std::io::Result<File> {
+    File::open(path)
 }
 
 pub(crate) fn legacy_path_units(path: &Path) -> usize {

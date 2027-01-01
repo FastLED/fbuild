@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
@@ -210,6 +210,17 @@ pub(crate) fn file_identity(path: &Path) -> std::io::Result<same_file::Handle> {
     same_file::Handle::from_path(path)
 }
 
+/// `File::open` cannot open a directory here, so only this host needs the
+/// backup-semantics flag; the handle re-dates the directory itself.
+pub(crate) fn open_for_time_update(path: &Path) -> std::io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
 pub(crate) fn executable_memo_supported() -> bool {
     // the Windows metadata set cannot key the memo.
     false
@@ -415,6 +426,28 @@ pub(crate) fn cancel_blocking_io(worker: &std::thread::JoinHandle<()>) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_handle_can_be_re_dated() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let digest = root.path().join("digest");
+        std::fs::create_dir_all(&digest).expect("digest dir");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+
+        open_for_time_update(&digest)
+            .expect("a directory opens with backup semantics")
+            .set_modified(long_ago)
+            .expect("the directory handle re-dates the directory");
+
+        let modified = std::fs::metadata(&digest)
+            .expect("digest metadata")
+            .modified()
+            .expect("digest mtime");
+        assert!(
+            modified < std::time::SystemTime::now() - std::time::Duration::from_secs(1_800),
+            "the directory itself must carry the past timestamp: {modified:?}"
+        );
+    }
 
     #[cfg(windows)]
     #[test]

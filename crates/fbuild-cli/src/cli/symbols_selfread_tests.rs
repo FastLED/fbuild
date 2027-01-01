@@ -58,9 +58,12 @@ async fn a_stale_nm_path_and_no_nm_at_all_give_the_same_rows() {
     let metadata = NormalizedPath::new(root.path()).join("build_info.json");
     let stale_nm = NormalizedPath::new(root.path()).join("gone/toolchain/n.m");
     let stale = stale_nm.as_path().to_string_lossy().to_string();
+    // A Windows path carries backslashes, which raw JSON cannot hold, so the
+    // hint is serialized instead of pasted into a format string.
+    let hint = serde_json::to_string(&stale).expect("the nm_path is JSON");
     std::fs::write(
         metadata.as_path(),
-        format!(r#"{{"uno":{{"nm_path":"{stale}"}}}}"#),
+        format!(r#"{{"uno":{{"nm_path":{hint}}}}}"#),
     )
     .expect("metadata writes");
     let metadata_path = metadata.as_path().to_string_lossy().to_string();
@@ -80,4 +83,29 @@ async fn a_stale_nm_path_and_no_nm_at_all_give_the_same_rows() {
     let without = report(elf.as_path()).await;
     assert!(!rows(&with_stale).is_empty(), "the fixture carries symbols");
     assert_eq!(rows(&with_stale), rows(&without));
+}
+
+/// A Windows-shaped hint (`C:\gone\toolchain\nm.exe`) is valid metadata once
+/// it is serialized; the fixture that pasted a path into a format string made
+/// this an invalid escape and aborted the report (FastLED/fbuild#2797).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backslash_hint_is_valid_metadata_and_still_only_a_hint() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let elf = unpack_uno(&root);
+    let metadata = NormalizedPath::new(root.path()).join("build_info.json");
+    let hint = serde_json::to_string(r"C:\gone\toolchain\nm.exe").expect("hint is JSON");
+    std::fs::write(
+        metadata.as_path(),
+        format!(r#"{{"uno":{{"nm_path":{hint}}}}}"#),
+    )
+    .expect("metadata writes");
+    let metadata_path = metadata.as_path().to_string_lossy().to_string();
+
+    let (nm, _, _) = resolve_tool_paths_public(elf.as_path(), None, None, Some(&metadata_path))
+        .await
+        .expect("a backslash hint is not a parse error");
+    assert!(
+        nm.is_none(),
+        "a hint that does not exist is no tool: {nm:?}"
+    );
 }

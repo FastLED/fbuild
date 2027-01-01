@@ -54,7 +54,8 @@ fn seed_derived_caches(cache_root: &Path) -> (NormalizedPath, Vec<NormalizedPath
     let file = std::fs::File::create(stale.as_path()).expect("artifact");
     file.set_modified(long_ago).expect("age the artifact");
     // The scan dates a directory by its own mtime, and seeding created it now.
-    std::fs::File::open(stale.as_path().parent().expect("parent"))
+    // A plain opener cannot open a directory on Windows; the facade can.
+    fbuild_core::platform::fs::open_for_time_update(stale.as_path().parent().expect("parent"))
         .expect("digest dir")
         .set_modified(long_ago)
         .expect("age the digest dir");

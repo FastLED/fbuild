@@ -176,6 +176,15 @@ pub fn open_shared_write(path: &Path) -> std::io::Result<File> {
     super::selected::fs::open_shared_write(&mut options, path)
 }
 
+/// Open a file or directory handle that can be re-dated with
+/// [`File::set_modified`].
+///
+/// Windows refuses [`File::open`] on a directory, so the selected host opens it
+/// with backup semantics; nothing else about the handle differs.
+pub fn open_for_time_update(path: &Path) -> std::io::Result<File> {
+    super::selected::fs::open_for_time_update(path)
+}
+
 /// Atomically replace `destination` with `source` on the same filesystem.
 pub fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     super::selected::fs::replace_file(source, destination)
