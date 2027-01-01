@@ -165,6 +165,34 @@ is taken instead, and the stale path is named in the warning
 and `objdump_path` fields (and a PIO-shape `aliases` block mirroring
 them) in `build_info_<env>.json` so step 3 just works.
 
+## How much of the run is narrated: `--quiet` / `--verbose`
+
+The report is the product, so neither flag changes it: the text table, the
+`--json` document and the `--output-dir` files are the same either way. The
+flags decide what the run says *around* it (FastLED/fbuild#2660).
+
+| flag | effect |
+|------|--------|
+| `--quiet` | Hides the run's notices: which `build_info.json` the toolchain hints came from, a stale `cppfilt_path` / `nm_path`, metadata that names no environment, the "using its only one" note, and the `Wrote N symbols to …` summary. The report still prints. |
+| `--verbose` / `-v` | Keeps those notices and adds how the report was resolved, one `symbols: verbose: <fact>: <value>` line per fact on stderr: `input`, `elf`, `environment`, `nm hint`, `c++filt`, `objdump`, `linker map`, `symbols`. |
+| both | Refused by the parser — one run is quiet or verbose, never both. |
+
+`--quiet` never hides an error, and never hides an analysis degradation: a
+degradation says that the numbers below it changed (FastLED/fbuild#2680), which
+is the one thing a quiet run still has to say. Use `--verbose` when a number
+surprises you — "which `nm` did this believe in" is the first question a report
+run against someone else's build directory raises:
+
+```bash
+fbuild symbols .pio/build/esp32s3/firmware.elf --verbose
+# symbols: verbose: elf: .pio/build/esp32s3/firmware.elf
+# symbols: verbose: environment: esp32s3
+# symbols: verbose: nm hint: ~/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-nm
+# symbols: verbose: c++filt: ~/.platformio/packages/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-c++filt
+# symbols: verbose: linker map: .pio/build/esp32s3/firmware.map
+# symbols: verbose: symbols: 1452
+```
+
 ## Example: fbuild-built ESP32-S3
 
 ```bash

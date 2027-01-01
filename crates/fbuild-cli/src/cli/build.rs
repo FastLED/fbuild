@@ -219,7 +219,7 @@ pub async fn run_post_build_bloat(
     project_dir: &str,
     environment: Option<&str>,
 ) -> fbuild_core::Result<()> {
-    let report = super::symbols_cmd::run_bloat_report(
+    let report = super::bloat_dispatch::run_bloat_report(
         Some(project_dir.to_string()),
         environment.map(str::to_string),
     );

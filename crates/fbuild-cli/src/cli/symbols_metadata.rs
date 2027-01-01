@@ -11,6 +11,8 @@ use fbuild_core::path::NormalizedPath;
 use fbuild_core::{FbuildError, Result};
 use serde::Deserialize;
 
+use super::symbols_verbosity::Verbosity;
+
 /// Project only the tool metadata: PlatformIO aliases do not carry all native
 /// BuildInfo fields, and requiring compiler/build flags silently lost graphs.
 #[derive(Default, Deserialize)]
@@ -70,6 +72,7 @@ pub(super) async fn read_tool_metadata(
     path: &Path,
     elf: &Path,
     environment: Option<&str>,
+    verbosity: Verbosity,
 ) -> Result<SymbolToolMetadata> {
     let bytes = fbuild_core::fs::read(path)
         .await
@@ -138,11 +141,11 @@ pub(super) async fn read_tool_metadata(
                     .next()
                     .cloned()
                     .ok_or_else(|| metadata_error(path, "no environments"))?;
-                tracing::info!(
+                verbosity.note(format!(
                     "symbols: {} names no environment for {}; using its only one: {only}",
                     path.display(),
                     elf.display()
-                );
+                ));
                 only
             }
             None => {

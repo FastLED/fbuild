@@ -211,6 +211,17 @@ pub enum Commands {
         /// `prog_path` order alone; the error names the alternatives (#2660).
         #[arg(short = 'e', long)]
         environment: Option<String>,
+        /// Hide the run's notices: the stale tool hints, which metadata the
+        /// toolchain paths came from, and the "Wrote N symbols to …" summary.
+        /// The report, errors and analysis degradations are never hidden
+        /// (FastLED/fbuild#2660).
+        #[arg(long, conflicts_with = "verbose")]
+        quiet: bool,
+        /// Say how the report was resolved: the ELF, the environment, the
+        /// `nm` / `c++filt` / `objdump` hints and the linker map
+        /// (FastLED/fbuild#2660).
+        #[arg(short, long)]
+        verbose: bool,
         #[command(flatten)]
         map: super::map_source::MapSource,
         /// List the symbols with this `nm` (e.g. `xtensa-esp32s3-elf-nm`)

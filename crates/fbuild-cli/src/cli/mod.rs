@@ -73,6 +73,7 @@ mod symbols_cppfilt_tests;
 mod symbols_default_input_tests;
 #[cfg(test)]
 mod symbols_selfread_tests;
+mod symbols_verbosity;
 pub mod sync_cmd;
 pub mod udev;
 pub mod udev_install;
