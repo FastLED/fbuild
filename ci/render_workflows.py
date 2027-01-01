@@ -407,6 +407,10 @@ def execution_boards(boards: list[dict]) -> list[dict]:
 
 FBUILD_BIN_ARTIFACT = "fbuild-bin-linux-debug"
 
+# A sweep asks for one self-hosted slot per board. Other repositories share the
+# pool, so at most this many board runs are alive at once (ci/dispatch_boards.py).
+BOARDS_IN_FLIGHT = 8
+
 # FastLED/fbuild#2413 AC1(b): the python-only aggregators are seconds-long, so
 # offering them the Dell build pool bought nothing but a 5-10 min lease wait per
 # push:main. They ask the forge-quick tier when the repository defines it and
@@ -1625,30 +1629,26 @@ def render_nightly(boards: list[dict]) -> str:
         "    if: ${{ !cancelled() && needs.plan.result == 'success'"
         " && needs.fbuild_bin.result == 'success' }}\n"
         "    runs-on: ubuntu-latest\n"
+        # The job waits between dispatches: a full sweep takes about an hour.
+        "    timeout-minutes: 350\n"
         "    permissions:\n"
+        "      contents: read\n"
         "      actions: write\n"
         "    steps:\n"
+        "      - uses: actions/checkout@v6\n"
+        "        with:\n"
+        "          persist-credentials: false\n"
+        "          filter: blob:none\n"
+        "          sparse-checkout: ci/dispatch_boards.py\n"
+        "          sparse-checkout-cone-mode: false\n"
         "      - env:\n"
         "          GH_TOKEN: ${{ github.token }}\n"
-        "          GH_REPO: ${{ github.repository }}\n"
         "          WORKFLOWS: ${{ needs.plan.outputs.workflows }}\n"
         "        run: |\n"
-        # One failed dispatch (API blip, rate limit) must not strand every
-        # later board's badge: keep going, then fail once at the end.
-        "          failed=()\n"
-        "          for wf in $(echo \"$WORKFLOWS\" | jq -r '.[]'); do\n"
-        '            if gh workflow run "$wf" --ref "$GITHUB_REF_NAME" \\\n'
-        '              -f fbuild-run-id="$GITHUB_RUN_ID" -f checkout_ref="$GITHUB_SHA"; then\n'
-        '              echo "dispatched $wf"\n'
-        "            else\n"
-        '              echo "::error::failed to dispatch $wf"\n'
-        '              failed+=("$wf")\n'
-        "            fi\n"
-        "          done\n"
-        '          if [ "${#failed[@]}" -gt 0 ]; then\n'
-        '            echo "failed to dispatch: ${failed[*]}" >&2\n'
-        "            exit 1\n"
-        "          fi\n"
+        '          python3 -P ci/dispatch_boards.py --repo "$GITHUB_REPOSITORY" \\\n'
+        '            --ref "$GITHUB_REF_NAME" --workflows "$WORKFLOWS" \\\n'
+        '            --fbuild-run-id "$GITHUB_RUN_ID" --checkout-ref "$GITHUB_SHA" \\\n'
+        f"            --max-in-flight {BOARDS_IN_FLIGHT}\n"
     )
     return (
         header

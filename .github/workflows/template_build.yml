@@ -351,8 +351,27 @@ jobs:
         run: |
           soldr cargo build -p fbuild-cli -p fbuild-daemon
 
+      - name: Reuse the fbuild binaries this slot already has
+        id: slot-bin
+        # A self-hosted slot fetched the same 78 MB at under 1 MB/s for every
+        # board: keep the zip on the slot, checked against the artifact digest.
+        # Any failure falls through to the ordinary download below.
+        if: inputs.fbuild-artifact != '' && runner.environment == 'self-hosted' && runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.fbuild-run-id || github.run_id }}
+          ARTIFACT: ${{ inputs.fbuild-artifact }}
+        run: |
+          slot="/var/cache/obs-runner/slots/${FORGE_SLOT_NAME:?this runner has no slot cache}"
+          python3 -P ci/slot_fbuild_bin.py --repo "$GITHUB_REPOSITORY" \
+            --run-id "$RUN_ID" --name "$ARTIFACT" --cache "$slot/fbuild-bin" \
+            --work "$RUNNER_TEMP" --dest target/debug
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
       - name: Download prebuilt fbuild binaries
-        if: inputs.fbuild-artifact != ''
+        if: inputs.fbuild-artifact != '' && steps.slot-bin.outputs.done != 'true'
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.fbuild-artifact }}

@@ -1297,9 +1297,9 @@ class FractionalWorkflowTests(unittest.TestCase):
         self.assertIn("schedule", nightly[True])
         self.assertIn("select_boards.py", nightly["jobs"]["plan"]["steps"][2]["run"])
         self.assertEqual("write", nightly["jobs"]["dispatch"]["permissions"]["actions"])
-        run = nightly["jobs"]["dispatch"]["steps"][0]["run"]
-        self.assertIn("gh workflow run", run)
-        self.assertIn('fbuild-run-id="$GITHUB_RUN_ID"', run)
+        run = nightly["jobs"]["dispatch"]["steps"][1]["run"]
+        self.assertIn("ci/dispatch_boards.py", run)
+        self.assertIn('--fbuild-run-id "$GITHUB_RUN_ID"', run)
 
     def test_board_workflows_reuse_a_dispatched_fbuild_binary(self):
         for board in filter(

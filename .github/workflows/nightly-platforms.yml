@@ -128,28 +128,25 @@ jobs:
     needs: [plan, fbuild_bin]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.fbuild_bin.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     permissions:
+      contents: read
       actions: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: ci/dispatch_boards.py
+          sparse-checkout-cone-mode: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           WORKFLOWS: ${{ needs.plan.outputs.workflows }}
         run: |
-          failed=()
-          for wf in $(echo "$WORKFLOWS" | jq -r '.[]'); do
-            if gh workflow run "$wf" --ref "$GITHUB_REF_NAME" \
-              -f fbuild-run-id="$GITHUB_RUN_ID" -f checkout_ref="$GITHUB_SHA"; then
-              echo "dispatched $wf"
-            else
-              echo "::error::failed to dispatch $wf"
-              failed+=("$wf")
-            fi
-          done
-          if [ "${#failed[@]}" -gt 0 ]; then
-            echo "failed to dispatch: ${failed[*]}" >&2
-            exit 1
-          fi
+          python3 -P ci/dispatch_boards.py --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF_NAME" --workflows "$WORKFLOWS" \
+            --fbuild-run-id "$GITHUB_RUN_ID" --checkout-ref "$GITHUB_SHA" \
+            --max-in-flight 8
   dispatch-report:
     name: Report boards that were not dispatched
     needs: [plan, fbuild_bin, dispatch]
