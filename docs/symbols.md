@@ -20,6 +20,11 @@ Point it at a project directory:
 fbuild symbols .
 ```
 
+The input defaults to the current directory, so from a project root
+`fbuild symbols` alone is the same command, like `fbuild build`
+(FastLED/fbuild#2660). It still fails, naming the directory it searched,
+when that directory holds no ELF.
+
 `fbuild bloat .` is the same report under the `bloat` name (the parent
 `bloat` command runs it when no nested subcommand is given); the full
 flag surface — `--json`, `--output-dir`, the graph options — stays on

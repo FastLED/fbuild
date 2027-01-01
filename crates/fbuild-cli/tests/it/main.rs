@@ -3,6 +3,7 @@
 //! graph separately, so these modules share one link instead.
 
 mod bloat_budget;
+mod bloat_default_input;
 mod bloat_esp32s3_end_to_end;
 mod bloat_json_stdout;
 mod bloat_lookup;
