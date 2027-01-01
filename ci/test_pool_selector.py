@@ -178,6 +178,10 @@ DEFERRED: dict[tuple[str, str], str] = {
     ("nightly-platforms.yml", "plan"): "scheduler that dispatches runs, not a build",
     (
         "nightly-platforms.yml",
+        "native-report",
+    ): "files the native nightly issue with the hosted gh CLI, seconds long",
+    (
+        "nightly-platforms.yml",
         "dispatch",
     ): "scheduler that dispatches runs, not a build",
     (

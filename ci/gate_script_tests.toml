@@ -140,3 +140,6 @@ tests = ["ci/test_validate_boards.py"]
 
 [scripts.wheel_check]
 tests = ["ci/test_wheel_check.py"]
+
+[scripts.report_native_nightly]
+tests = ["ci/test_native_nightly.py"]

@@ -150,3 +150,34 @@ jobs:
             echo "failed to dispatch: ${failed[*]}" >&2
             exit 1
           fi
+  windows:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/check-windows.yml
+    secrets: inherit
+    with:
+      ref: ${{ github.sha }}
+  macos:
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/check-macos.yml
+    secrets: inherit
+    with:
+      ref: ${{ github.sha }}
+  native-report:
+    name: Report native nightly result
+    needs: [windows, macos]
+    if: always() && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS: ${{ needs.windows.result }}
+          MACOS: ${{ needs.macos.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -P ci/report_native_nightly.py

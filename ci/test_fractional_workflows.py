@@ -1272,7 +1272,9 @@ class FractionalWorkflowTests(unittest.TestCase):
         # `pool` is the #2415 lease selector the dispatched fbuild binary is
         # built on (a real Rust compile, not a board build).
         self.assertEqual(
-            {"plan", "pool", "fbuild_bin", "dispatch"}, set(nightly["jobs"])
+            {"plan", "pool", "fbuild_bin", "dispatch"}
+            | {"windows", "macos", "native-report"},
+            set(nightly["jobs"]),
         )
         self.assertEqual(["main"], nightly[True]["push"]["branches"])
         self.assertIn("schedule", nightly[True])

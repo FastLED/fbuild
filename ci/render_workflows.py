@@ -1106,6 +1106,9 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         )
     )
     verified_ref = "${{ needs.verify.outputs.candidate_sha }}"
+    # GEN-047/GEN-050: no label selects a macOS or Windows runner. The nightly
+    # (nightly-platforms.yml), a dispatch and the release run them.
+    native_gate = "    if: github.event_name != 'pull_request'\n"
     verify = (
         "  verify:\n"
         + gate
@@ -1142,14 +1145,14 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
     )
     host = (
         "  windows:\n"
-        + gate
+        + native_gate
         + "    needs: verify\n"
         + "    uses: ./.github/workflows/check-windows.yml\n"
         + "    secrets: inherit\n"
         + "    with:\n"
         + f"      ref: {verified_ref}\n"
         + "  macos:\n"
-        + gate
+        + native_gate
         + "    needs: verify\n"
         + "    uses: ./.github/workflows/check-macos.yml\n"
         + "    with:\n"
@@ -1339,7 +1342,21 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             + "            exit 1\n"
             + "          fi\n"
             + (
-                '          for result in "$VERIFY" "$BOARDS" "$LINUX" "$WINDOWS" "$MACOS" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$VALIDATE_BOARDS" "$CRATE_GATE"; do\n'
+                # A pull request must skip the native suites; every other
+                # event (dispatch, release) must pass them.
+                "          native=success\n"
+                '          if [ "$EVENT_NAME" = pull_request ]; then native=skipped; fi\n'
+                '          for result in "$WINDOWS" "$MACOS"; do\n'
+                '            if [ "$result" != "$native" ]; then\n'
+                '              echo "coverage incomplete: native suite $result, want $native" >&2\n'
+                "              exit 1\n"
+                "            fi\n"
+                "          done\n"
+                if full
+                else ""
+            )
+            + (
+                '          for result in "$VERIFY" "$BOARDS" "$LINUX" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$VALIDATE_BOARDS" "$CRATE_GATE"; do\n'
                 if full
                 else '          for result in "$VERIFY" "$BOARDS" "$LINUX"; do\n'
             )
@@ -1579,6 +1596,47 @@ def render_nightly(boards: list[dict]) -> str:
             pool=True,
         )
         + dispatch
+        + render_native_nightly()
+    )
+
+
+def render_native_nightly() -> str:
+    """The nightly home of the macOS and Windows suites (GEN-050).
+
+    They run on no pull request, merge group or push; release-auto.yml requires
+    them on the exact release commit through ci-full.yml. A run that did not
+    pass, or never got a runner, files an issue.
+    """
+    calls = "".join(
+        f"  {name}:\n"
+        "    if: github.event_name != 'push'\n"
+        f"    uses: ./.github/workflows/check-{name}.yml\n"
+        "    secrets: inherit\n"
+        "    with:\n"
+        "      ref: ${{ github.sha }}\n"
+        for name in ("windows", "macos")
+    )
+    return (
+        calls
+        + "  native-report:\n"
+        + "    name: Report native nightly result\n"
+        + "    needs: [windows, macos]\n"
+        + "    if: always() && github.event_name != 'push'\n"
+        + "    runs-on: ubuntu-latest\n"
+        + "    timeout-minutes: 5\n"
+        + "    permissions:\n"
+        + "      contents: read\n"
+        + "      issues: write\n"
+        + "    steps:\n"
+        + "      - uses: actions/checkout@v6\n"
+        + "        with:\n"
+        + "          persist-credentials: false\n"
+        + "      - env:\n"
+        + "          GH_TOKEN: ${{ github.token }}\n"
+        + "          WINDOWS: ${{ needs.windows.result }}\n"
+        + "          MACOS: ${{ needs.macos.result }}\n"
+        + "          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\n"
+        + "        run: python3 -P ci/report_native_nightly.py\n"
     )
 
 
