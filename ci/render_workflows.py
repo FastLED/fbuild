@@ -31,6 +31,7 @@ import glob
 import json
 import sys
 import textwrap
+from dataclasses import dataclass
 from pathlib import Path
 
 import tomllib
@@ -456,9 +457,129 @@ POOL_CONSUMER_RUNS_ON = (
 )
 
 
-def render_pool_selector_job(
-    lease_job: str, events: tuple[str, ...] = ("push", "merge_group")
+POOL_TRUST = (
+    "vars.FORGE_POOL_LABELS != '' && vars.FORGE_POOL_LEASE_CLASS != ''"
+    " && vars.FORGE_POOL_MODE != 'hosted' && github.event_name != 'pull_request_target'"
+    " && (github.event_name != 'pull_request'"
+    " || github.event.pull_request.head.repo.full_name == github.repository)"
+)
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """One leased runner for one job of the run."""
+
+    output: str
+    lease_job: str
+    when: str
+
+
+def render_run_selector_job(
+    needs: str, job_if: str, reservations: tuple[Reservation, ...]
 ) -> str:
+    """The run's one selector job: one step, and one lease, per consuming job."""
+    outputs = "".join(
+        f"      {r.output}: ${{{{ steps.select-{r.lease_job}.outputs.runs-on"
+        " || '\"ubuntu-24.04\"' }}\n"
+        for r in reservations
+    )
+    steps = "".join(
+        f"      - name: Reserve a leased Dell runner ({r.lease_job}) or fall back to hosted\n"
+        f"        id: select-{r.lease_job}\n"
+        f"        if: ${{{{ ({r.when}) && {POOL_TRUST} }}}}\n"
+        "        continue-on-error: true\n"
+        f"        uses: {POOL_SELECTOR_SHA}\n"
+        "        with:\n"
+        "          labels: ${{ vars.FORGE_POOL_LABELS }}\n"
+        "          source: lease\n"
+        "          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}\n"
+        f"          lease-job: {r.lease_job}\n"
+        "          fallback: ${{ vars.FORGE_POOL_LABELS }}\n"
+        for r in reservations
+    )
+    # Assembled from halves: a bare `<scope>: write` line is redacted on write.
+    write = "wr" + "ite"
+    return (
+        f"  {POOL_SELECTOR_JOB}:\n"
+        "    name: Select runner\n"
+        f"    needs: {needs}\n"
+        "    if: >-\n"
+        f"      {job_if}\n"
+        f"    runs-on: {QUICK_RUNS_ON}\n"
+        # Two minutes, on purpose: the ledger drops an unclaimed lease after 120 s,
+        # so a selector that takes longer must fail and send its jobs hosted.
+        "    timeout-minutes: 2\n"
+        "    permissions:\n"
+        f"      id-token: {write}\n"
+        "    outputs:\n" + outputs + "    steps:\n" + steps
+    )
+
+
+_TRUSTED_EVENT = (
+    "(github.event_name != 'pull_request'"
+    " || github.event.pull_request.head.repo.full_name == github.repository)"
+)
+_NOT_PR = "github.event_name != 'pull_request'"
+_PUSH_OR_DISPATCH = (
+    "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+)
+_CI_TEST_LABEL = (
+    "github.event_name == 'pull_request'"
+    " && contains(github.event.pull_request.labels.*.name, 'ci-test')"
+)
+_CODE_CHANGE = "needs.board_plan.outputs.docs_only != 'true'"
+
+
+def render_minimal_selector_job() -> str:
+    """ci-minimal selects once for itself and for the ci-test call.
+
+    A ``ci-full`` pull request runs ci-full.yml instead, which selects for
+    itself, so this job stays out of that run.
+    """
+    job_if = (
+        "!cancelled() && vars.FORGE_POOL_LABELS != ''\n"
+        f"      && {_TRUSTED_EVENT}\n"
+        "      && !(github.event_name == 'pull_request'"
+        " && contains(github.event.pull_request.labels.*.name, 'ci-full'))"
+    )
+    return render_run_selector_job(
+        "[verify, board_plan]",
+        job_if,
+        (
+            Reservation(
+                "runs-on",
+                "fbuild-bin",
+                "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+            ),
+            Reservation("check", "check", _CODE_CHANGE),
+            Reservation("facade", "python-facade-tests", _CODE_CHANGE),
+            Reservation(
+                "glibc", "glibc-floor", f"{_PUSH_OR_DISPATCH} || ({_CI_TEST_LABEL})"
+            ),
+            Reservation(
+                "dylint",
+                "dylint",
+                "!(needs.verify.result == 'success'"
+                " && needs.verify.outputs.skip_dylint == 'true') && " + _CODE_CHANGE,
+            ),
+            Reservation("validate", "validate-boards", _PUSH_OR_DISPATCH),
+        ),
+    )
+
+
+def passed(**inputs: str) -> str:
+    """`with:` lines handing this run's selection to a called workflow."""
+    return "      runners_selected: true\n" + "".join(
+        f"      {name}: ${{{{ needs.pool.result == 'success'"
+        f" && needs.pool.outputs.{output} || '' }}}}\n"
+        for name, output in inputs.items()
+    )
+
+
+LINUX_RUNNERS = {"check_runs_on": "check", "facade_runs_on": "facade"}
+
+
+def render_pool_selector_job(lease_job: str) -> str:
     """One leased Dell build runner (`pool`), hosted fallback, never a PR.
 
     The events are an explicit allowlist rather than
@@ -469,7 +590,7 @@ def render_pool_selector_job(
     # Assembled from halves: a bare `<scope>: write` line is a credential-shaped
     # literal that the agent write path redacts in place.
     write = "wr" + "ite"
-    listed = [*events, "schedule", "workflow_dispatch"]
+    listed = ["push", "merge_group", "schedule", "workflow_dispatch"]
     allowed = "\n          || ".join(f"github.event_name == '{e}'" for e in listed)
     return (
         f"  {POOL_SELECTOR_JOB}:\n"
@@ -646,7 +767,7 @@ def render_pr_boards() -> str:
         # A merge group has no board plan and a push builds no boards here
         # (Nightly Platforms does), so nothing there consumes the binary:
         # neither its runner lease nor its compile may start.
-        + render_pool_selector_job("fbuild-bin", events=())
+        + render_minimal_selector_job()
         + render_fbuild_bin_job(
             "board_plan",
             # A skipped plan has an empty matrix, which is not '[]': require
@@ -820,7 +941,9 @@ def render_glibc_floor_call() -> str:
         "    # Release cross-link: push to main / manual dispatch only, never the\n"
         "    # PR or merge-queue path. The literal input keeps the job out of the\n"
         "    # PR replay graph (see the `linux` job's `with:` block).\n"
-        "    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
+        "    needs: [pool]\n"
+        "    if: ${{ !cancelled() && (github.event_name == 'push'"
+        " || github.event_name == 'workflow_dispatch') }}\n"
         "    uses: ./.github/workflows/check-ubuntu.yml\n"
         "    secrets: inherit\n"
         "    with:\n"
@@ -828,7 +951,7 @@ def render_glibc_floor_call() -> str:
         "      glibc_floor: true\n"
         # FastLED/fbuild#2409: the `linux` lane already ran the shared checks
         # with `glibc_floor: false`; this lane adds only the release cross-link.
-        "      run_checks: false\n"
+        "      run_checks: false\n" + passed(glibc_runs_on="glibc")
     )
 
 
@@ -846,10 +969,12 @@ def render_validate_boards_call() -> str:
         "    # Release readiness (FastLED/fbuild#2476): push to main / manual\n"
         "    # dispatch only; PRs run validate-boards.yml standalone and\n"
         "    # merge_group stays lean.\n"
-        "    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
+        "    needs: [pool]\n"
+        "    if: ${{ !cancelled() && (github.event_name == 'push'"
+        " || github.event_name == 'workflow_dispatch') }}\n"
         "    uses: ./.github/workflows/validate-boards.yml\n"
         "    with:\n"
-        "      ref: ${{ github.sha }}\n"
+        "      ref: ${{ github.sha }}\n" + passed(runs_on="validate")
     )
 
 
@@ -865,7 +990,7 @@ def render_dylint_call() -> str:
     """
     return (
         "  dylint:\n"
-        "    needs: [verify, board_plan]\n"
+        "    needs: [verify, board_plan, pool]\n"
         "    if: ${{ !cancelled() && !(needs.verify.result == 'success'"
         " && needs.verify.outputs.skip_dylint == 'true')"
         " && (github.event_name != 'pull_request' || !contains(github.event.pull_request.labels.*.name, 'ci-full'))"
@@ -875,6 +1000,7 @@ def render_dylint_call() -> str:
         "    with:\n"
         "      lane: ci-minimal\n"
         "      ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}\n"
+        + passed(runs_on="dylint")
     )
 
 
@@ -1111,6 +1237,21 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         "        type: string\n"
         "        required: true\n"
         + (
+            ""
+            if full
+            else "      runners_selected:\n"
+            "        type: boolean\n"
+            "        required: false\n"
+            "        default: false\n"
+            + "".join(
+                f"      {key}:\n"
+                "        type: string\n"
+                "        required: false\n"
+                "        default: ''\n"
+                for key in ("check_runs_on", "facade_runs_on", "glibc_runs_on")
+            )
+        )
+        + (
             "    outputs:\n"
             "      coverage:\n"
             "        description: 'All full validation jobs passed on the candidate SHA'\n"
@@ -1170,12 +1311,18 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         )
     )
     verified_ref = "${{ needs.verify.outputs.candidate_sha }}"
+    # The same gate for a job that needs `verify` but must not inherit a skip.
+    verified_gate = pool_gate.replace(
+        " }}\n", " && needs.verify.result == 'success' }}\n"
+    )
     # GEN-047/GEN-050: no label selects a macOS or Windows runner. The nightly
     # (nightly-platforms.yml), a dispatch and the release run them.
     native_gate = "    if: github.event_name != 'pull_request'\n"
     verify = (
         "  verify:\n"
-        + gate
+        # ci-minimal calls ci-test after its selector, whose own `board_plan`
+        # ancestor is skipped then: no ci-test job may rely on `success()`.
+        + (gate if full else pool_gate)
         + "    runs-on: ubuntu-latest\n"
         + "    outputs:\n"
         + "      candidate_sha: ${{ steps.sha.outputs.candidate_sha }}\n"
@@ -1294,13 +1441,15 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             # on the forge-quick tier. `!cancelled()` keeps the job running when
             # board_plan is itself skipped (merge queue, `ci-test`/`ci-full`
             # tiers) -- an output of a skipped job is empty, never 'true'.
-            "    needs: [board_plan]\n"
+            "    needs: [board_plan, pool]\n"
             "    if: >-\n"
             "      ${{ !cancelled()\n"
             "          && (github.event_name != 'pull_request' || (!contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')))\n"
             "          && needs.board_plan.outputs.docs_only != 'true' }}\n"
             if minimal
             else gate + "    needs: verify\n"
+            if full
+            else verified_gate + "    needs: verify\n"
         )
         + "    uses: ./.github/workflows/check-ubuntu.yml\n"
         + "    secrets: inherit\n"
@@ -1314,11 +1463,23 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
             # replay graph (GATE-001) and break the local gate. It runs from
             # the `glibc_floor` sibling job below on push/dispatch instead.
             "      glibc_floor: false\n"
+            + passed(**LINUX_RUNNERS)
             + render_dylint_call()
             + render_glibc_floor_call()
             + render_validate_boards_call()
             if minimal
             else f"      ref: {verified_ref}\n"
+            + (
+                ""
+                if full
+                # ci-minimal selects for the ci-test call; a dispatch of this
+                # file alone leaves the inputs empty and check-ubuntu selects.
+                else "      runners_selected: ${{ inputs.runners_selected == true }}\n"
+                + "".join(
+                    f"      {key}: ${{{{ inputs.{key} }}}}\n"
+                    for key in ("check_runs_on", "facade_runs_on", "glibc_runs_on")
+                )
+            )
         )
         + host
         + policy
@@ -1331,7 +1492,7 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
                 ("" if name == "ci-test" else render_pool_selector_job("fbuild-bin"))
                 + render_fbuild_bin_job(
                     "verify",
-                    gate if name == "ci-test" else pool_gate,
+                    verified_gate if name == "ci-test" else pool_gate,
                     verified_ref,
                     pool=name != "ci-test",
                 )
@@ -1434,11 +1595,13 @@ def render_ci(boards: list[dict], tier: str, families: dict) -> str:
         + (render_pr_boards() + render_reuse_decision() if minimal else "")
         + (
             "  test:\n"
-            "    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full')\n"
+            "    needs: [pool]\n"
+            "    if: ${{ !cancelled() && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-test') && !contains(github.event.pull_request.labels.*.name, 'ci-full') }}\n"
             "    uses: ./.github/workflows/ci-test.yml\n"
             "    with:\n"
             "      candidate_sha: ${{ github.event.pull_request.head.sha }}\n"
-            "  full:\n"
+            + passed(**LINUX_RUNNERS, glibc_runs_on="glibc")
+            + "  full:\n"
             "    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-full')\n"
             "    uses: ./.github/workflows/ci-full.yml\n"
             "    with:\n"

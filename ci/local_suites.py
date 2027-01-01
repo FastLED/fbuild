@@ -58,6 +58,7 @@ DRIFT_UNITTEST_MODULES: tuple[str, ...] = (
     "ci.test_merge_bench_history",
     "ci.test_publish_bench_site",
     "ci.test_pool_selector",
+    "ci.test_one_selector_per_run",
     "ci.test_artifact_backend",
     "ci.test_sync_artifact_backend",
     "ci.test_publish_esp_slices",
