@@ -70,6 +70,8 @@ mod symbols_metadata;
 #[cfg(test)]
 mod symbols_cppfilt_tests;
 #[cfg(test)]
+mod symbols_default_input_tests;
+#[cfg(test)]
 mod symbols_selfread_tests;
 pub mod sync_cmd;
 pub mod udev;
