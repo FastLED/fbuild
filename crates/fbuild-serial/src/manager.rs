@@ -7,7 +7,7 @@
 use crate::crash_decoder::CrashDecoder;
 use crate::messages::{SerialClientMetadata, SerialStreamEvent};
 use crate::preemption::PreemptionTracker;
-use crate::session::SerialSession;
+use crate::session::{SerialSession, SharedSerialPort};
 use dashmap::DashMap;
 use line_buffer::SerialLineBuffer;
 use std::collections::VecDeque;
@@ -144,6 +144,9 @@ pub struct SharedSerialManager {
     /// Monotonic per-port generation that invalidates delayed physical closes.
     close_generations: DashMap<String, u64>,
     preemption: Arc<PreemptionTracker>,
+    /// Why the latest `open_port` attempt on a port failed, for a caller whose
+    /// deadline expires before the retry budget does.
+    open_errors: DashMap<String, String>,
     /// Per-port crash decoders for translating crash addresses to source locations.
     crash_decoders: DashMap<String, CrashDecoder>,
     /// Per-port output buffers shared with background reader threads.
@@ -165,6 +168,7 @@ impl SharedSerialManager {
             broadcasters: DashMap::new(),
             close_generations: DashMap::new(),
             preemption: Arc::new(PreemptionTracker::new()),
+            open_errors: DashMap::new(),
             crash_decoders: DashMap::new(),
             output_buffers: DashMap::new(),
             last_resolved_families: Arc::new(DashMap::new()),
@@ -319,6 +323,7 @@ impl SharedSerialManager {
 
         let port_name = port.to_string();
         let mut last_err = String::new();
+        self.open_errors.remove(port);
 
         for attempt in 0..max_retries {
             // serialport::open() and DTR/RTS toggling are synchronous Win32 /
@@ -396,7 +401,7 @@ impl SharedSerialManager {
 
             match open_inner {
                 Ok(serial) => {
-                    let serial_handle = Arc::new(Mutex::new(serial));
+                    let serial_handle = Arc::new(Mutex::new(Some(serial)));
                     let stop_flag = Arc::new(AtomicBool::new(false));
 
                     let (tx, _rx) = broadcast::channel(BROADCAST_CHANNEL_SIZE);
@@ -439,11 +444,13 @@ impl SharedSerialManager {
                         return Err(fbuild_core::FbuildError::SerialError(error.to_string()));
                     }
 
+                    self.open_errors.remove(port);
                     tracing::info!(port, client_id, attempt, "port opened successfully");
                     return Ok(());
                 }
                 Err(e) => {
                     last_err = e.to_string();
+                    self.open_errors.insert(port_name.clone(), last_err.clone());
                     let backoff_idx = attempt.min(backoff_schedule.len() - 1);
                     let backoff_ms = backoff_schedule[backoff_idx];
                     tracing::debug!(
@@ -462,6 +469,12 @@ impl SharedSerialManager {
             "failed to open {} after {} attempts: {}",
             port, max_retries, last_err
         )))
+    }
+
+    /// The error of the latest failed open attempt on `port`, if the most
+    /// recent `open_port` call has not succeeded.
+    pub fn last_open_error(&self, port: &str) -> Option<String> {
+        self.open_errors.get(port).map(|error| error.clone())
     }
 
     /// Write data to a serial port. Caller must hold writer lock.
@@ -508,7 +521,8 @@ impl SharedSerialManager {
         let expected_len = data_owned.len();
         let write_future = tokio::task::spawn_blocking(move || {
             use std::io::Write;
-            let mut serial = handle.blocking_lock();
+            let mut guard = handle.blocking_lock();
+            let serial = guard.as_mut().ok_or("write failed: port disconnected")?;
             serial
                 .write_all(&data_owned)
                 .map_err(|e| format!("write failed: {}", e))?;
@@ -600,7 +614,10 @@ impl SharedSerialManager {
                 "esp_hard_reset: starting DTR/RTS recovery sequence"
             );
             let mut guard = handle.blocking_lock();
-            crate::esp_reset::esp_hard_reset_blocking(&mut **guard)
+            let serial = guard.as_mut().ok_or_else(|| {
+                serialport::Error::new(serialport::ErrorKind::NoDevice, "port disconnected")
+            })?;
+            crate::esp_reset::esp_hard_reset_blocking(&mut **serial)
         });
 
         // 3s budget: two HARD_RESET_PULSE_MS waits of 100ms, plus a few DTR/RTS
@@ -865,9 +882,9 @@ impl SharedSerialManager {
         } else {
             6
         };
-        let serial_handle = Arc::new(Mutex::new(
+        let serial_handle = Arc::new(Mutex::new(Some(
             Self::open_physical_serial(new_port, baud_rate, max_retries).await?,
-        ));
+        )));
 
         self.rebind_port_session_to_handle(&session_key, new_port, serial_handle, reason, serial)
             .await
@@ -877,7 +894,7 @@ impl SharedSerialManager {
         &self,
         session_key: &str,
         new_port: &str,
-        serial_handle: Arc<Mutex<Box<dyn serialport::SerialPort>>>,
+        serial_handle: SharedSerialPort,
         reason: &str,
         serial: Option<String>,
     ) -> fbuild_core::Result<bool> {
@@ -1349,7 +1366,7 @@ impl SharedSerialManager {
 
     fn spawn_reader(
         event_port: String,
-        serial_handle: Arc<Mutex<Box<dyn serialport::SerialPort>>>,
+        serial_handle: SharedSerialPort,
         stop_flag: Arc<AtomicBool>,
         tx: broadcast::Sender<SerialStreamEvent>,
         port_buf: Arc<PortOutputBuffer>,
@@ -1360,7 +1377,10 @@ impl SharedSerialManager {
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let read_result = {
-                    let mut serial = serial_handle.blocking_lock();
+                    let mut guard = serial_handle.blocking_lock();
+                    let Some(serial) = guard.as_mut() else {
+                        break;
+                    };
                     serial.read(&mut buf)
                 };
 
@@ -1396,6 +1416,9 @@ impl SharedSerialManager {
                     Err(e) => {
                         let message = e.to_string();
                         tracing::error!(port = event_port, "serial read error: {}", message);
+                        // Close before telling anyone, so a client that reacts
+                        // finds the port name free (see `SharedSerialPort`).
+                        drop(serial_handle.blocking_lock().take());
                         let _ = tx.send(SerialStreamEvent::PortDisconnected {
                             port: event_port.clone(),
                             reason: "read_error".to_string(),

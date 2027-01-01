@@ -30,6 +30,17 @@ async fn deploy_preemption_notifies_attached_serial_subscribers_before_close() {
 struct FakeSerialPort {
     name: String,
     writes: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// `Some` makes every read fail as a disconnected device does; the flag
+    /// is set when the port (the OS descriptor, for a real one) is dropped.
+    hangup_released: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for FakeSerialPort {
+    fn drop(&mut self) {
+        if let Some(released) = &self.hangup_released {
+            released.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 impl FakeSerialPort {
@@ -39,6 +50,7 @@ impl FakeSerialPort {
             Self {
                 name: name.to_string(),
                 writes: Arc::clone(&writes),
+                hangup_released: None,
             },
             writes,
         )
@@ -47,7 +59,12 @@ impl FakeSerialPort {
 
 impl Read for FakeSerialPort {
     fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no data"))
+        let kind = if self.hangup_released.is_some() {
+            std::io::ErrorKind::BrokenPipe
+        } else {
+            std::io::ErrorKind::TimedOut
+        };
+        Err(std::io::Error::new(kind, "no data"))
     }
 }
 
@@ -467,7 +484,7 @@ async fn stale_deploy_preemption_close_preserves_new_monitor_session() {
             owner_client_id: Some(original_client.to_string()),
             client_metadata: Default::default(),
             elf_path: None,
-            serial_handle: Some(Arc::new(Mutex::new(Box::new(fake)))),
+            serial_handle: Some(Arc::new(Mutex::new(Some(Box::new(fake))))),
             reader_handle: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
         },
@@ -567,7 +584,7 @@ async fn rebind_preserves_session_and_routes_writes_to_new_handle() {
             owner_client_id: Some(writer.to_string()),
             client_metadata: Default::default(),
             elf_path: None,
-            serial_handle: Some(Arc::new(Mutex::new(Box::new(old_fake)))),
+            serial_handle: Some(Arc::new(Mutex::new(Some(Box::new(old_fake))))),
             reader_handle: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
         },
@@ -578,7 +595,7 @@ async fn rebind_preserves_session_and_routes_writes_to_new_handle() {
         mgr.rebind_port_session_to_handle(
             old_port,
             new_port,
-            Arc::new(Mutex::new(Box::new(new_fake))),
+            Arc::new(Mutex::new(Some(Box::new(new_fake)))),
             "tracked_serial_move",
             Some("15821020".to_string()),
         )
@@ -782,7 +799,7 @@ async fn write_to_port_completes_partial_writes_and_reports_full_length() {
             owner_client_id: Some(writer.to_string()),
             client_metadata: Default::default(),
             elf_path: None,
-            serial_handle: Some(Arc::new(Mutex::new(Box::new(fake)))),
+            serial_handle: Some(Arc::new(Mutex::new(Some(Box::new(fake))))),
             reader_handle: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
         },
@@ -981,3 +998,4 @@ async fn stale_session_cleanup_keeps_logical_alias_to_physical_port() {
 mod family;
 mod line_buffer;
 mod preemption_clear;
+mod reader_release;

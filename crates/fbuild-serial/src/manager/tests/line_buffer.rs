@@ -3,6 +3,7 @@
 //! to keep it under the 1000-LOC gate.
 
 use super::super::*;
+use crate::session::SharedSerialPort;
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, StopBits};
 use std::io::{Read, Write};
 
@@ -140,8 +141,7 @@ impl serialport::SerialPort for ChunkedReadSerialPort {
 async fn run_spawn_reader_with_chunks(chunks: Vec<Vec<u8>>) -> (Vec<String>, Vec<String>) {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let port = ChunkedReadSerialPort::new("COM_TEST_UTF8", chunks, Arc::clone(&stop_flag));
-    let serial_handle: Arc<Mutex<Box<dyn serialport::SerialPort>>> =
-        Arc::new(Mutex::new(Box::new(port)));
+    let serial_handle: SharedSerialPort = Arc::new(Mutex::new(Some(Box::new(port))));
     let (tx, mut rx) = broadcast::channel(BROADCAST_CHANNEL_SIZE);
     let port_buf = Arc::new(PortOutputBuffer::new());
 
