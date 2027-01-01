@@ -69,9 +69,22 @@ class NativeRunnerTests(unittest.TestCase):
             self.assertEqual("${{ github.sha }}", jobs[name]["with"]["ref"])
             self.assertNotIn("needs", jobs[name])
         report = jobs["native-report"]
-        self.assertEqual(list(NATIVE), report["needs"])
+        self.assertEqual([*NATIVE, "cross-lint"], report["needs"])
         self.assertEqual("always() && github.event_name != 'push'", report["if"])
         self.assertEqual("write", report["permissions"]["issues"])
+
+    def test_nightly_lints_every_target_and_reports_a_failure(self):
+        jobs = load("nightly-platforms.yml")["jobs"]
+        lint = jobs["cross-lint"]
+        self.assertEqual("./.github/workflows/dylint.yml", lint["uses"])
+        self.assertEqual("github.event_name != 'push'", lint["if"])
+        self.assertIs(True, lint["with"]["all_targets"])
+        self.assertIn(
+            "cross-lint=${{ needs.cross-lint.result }}",
+            jobs["native-report"]["steps"][-1]["env"]["RESULTS"],
+        )
+        inputs = load("dylint.yml")[True]["workflow_call"]["inputs"]
+        self.assertEqual("boolean", inputs["all_targets"]["type"])
 
 
 class ReportTests(unittest.TestCase):
