@@ -493,11 +493,6 @@ impl PackageBase {
             }
         }
         let install_path = self.install_path();
-        // A slice ships one chip, so it installs into its own chip-scoped
-        // directory; a whole archive keeps the shared path every chip uses.
-        let target_path = self
-            .chip_install_path()
-            .map_or_else(|| install_path.clone(), |path| path.into_path_buf());
 
         // A hit requires the `.install_complete` sentinel, exactly as
         // `is_cached()` documents: a directory that merely exists may be a
@@ -518,6 +513,12 @@ impl PackageBase {
             self.touch_disk_cache();
             return Ok(hit.into_path_buf());
         }
+
+        // Decided once, before a directory is picked: what is downloaded
+        // decides where it may land.
+        let slice = self.published_slice().await;
+        let (target, row_version) = self.install_target(slice.as_ref());
+        let target_path = target.into_path_buf();
 
         // Ensure parent directory exists
         if let Some(parent) = install_path.parent() {
@@ -558,7 +559,8 @@ impl PackageBase {
         // Owns the staging tree and the lock from here to the end of the install.
         let workspace = InstallWorkspace::new(staging_path.clone(), install_lock);
 
-        self.extract_and_validate(&workspace, validate).await?;
+        self.extract_and_validate(&workspace, slice.as_ref(), validate)
+            .await?;
 
         // Atomic commit: rename staging → final
         fbuild_core::platform::fs::replace_file(&staging_path, &target_path).map_err(|e| {
@@ -574,7 +576,7 @@ impl PackageBase {
         }
 
         // Best-effort: record in DiskCache index for LRU tracking
-        self.record_install_in_disk_cache(&target_path, &self.effective_version());
+        self.record_install_in_disk_cache(&target_path, &row_version);
 
         install_status::publish_install_status(install_status::status(
             &self.name,
@@ -610,7 +612,7 @@ impl PackageBase {
             .lookup(
                 self.cache_subdir.into(),
                 &self.cache_key,
-                &self.effective_version(),
+                &self.installed_row_version(),
             )
             .ok()??;
         u64::try_from(entry.installed_bytes?).ok()

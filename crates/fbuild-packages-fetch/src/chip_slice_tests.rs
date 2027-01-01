@@ -319,27 +319,36 @@ async fn a_shared_whole_install_still_serves_every_chip() {
     }
 }
 
+/// With no slice published the download is the whole archive, which serves
+/// every chip. Filing it under a chip directory stored one identical copy per
+/// chip (FastLED/fbuild#2781).
 #[tokio::test]
-async fn no_published_slice_falls_back_to_the_whole_archive() {
+async fn no_published_slice_installs_one_shared_tree_for_every_chip() {
     let payload = tar_zst(&[("bin/xtensa-esp-elf-gcc", b"#!/bin/sh\n")]);
     let (url, hits) = serve(vec![("/vendor.tar.zst", payload)]).await;
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let cache_root = tmp.path().join("cache");
-    let base = base_with(tmp.path(), &cache_root, &format!("{url}/vendor.tar.zst"))
-        .with_slice_variant(CHIP);
+    let url = format!("{url}/vendor.tar.zst");
 
-    let installed = base
-        .staged_install(validate_gcc)
-        .await
-        .expect("whole install");
-    assert_eq!(
-        installed.as_path(),
-        base.chip_install_path().expect("chip path").as_path()
-    );
+    for chip in [CHIP, OTHER_CHIP] {
+        let base = base_with(tmp.path(), &cache_root, &url).with_slice_variant(chip);
+        let installed = base
+            .staged_install(validate_gcc)
+            .await
+            .expect("whole install");
+        assert_eq!(installed.as_path(), base.install_path(), "{chip}");
+        assert!(!base.chip_install_path().expect("chip path").exists());
+        assert!(
+            base.get_info().installed_bytes.is_some(),
+            "{chip} must find the shared tree's index row"
+        );
+    }
     assert_eq!(
         hits.lock().expect("hits").clone(),
         vec!["/vendor.tar.zst".to_string()]
     );
+    let cache = disk_cache::DiskCache::open_at(&cache_root).expect("open cache");
+    assert_eq!(cache.stats().expect("stats").entry_count, 1);
 }
 
 #[test]

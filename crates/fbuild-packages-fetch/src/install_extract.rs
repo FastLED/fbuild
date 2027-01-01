@@ -6,18 +6,20 @@ use fbuild_core::install_status::{self, InstallPhase, InstallRole};
 use fbuild_paths::long_paths::current_resolution;
 
 use crate::unpack_task::{self, InstallWorkspace};
+use crate::variants::SliceFetch;
 use crate::{BoxedValidate, PackageBase, ape_perms, downloader, submodules};
 
 impl PackageBase {
     pub(crate) async fn extract_and_validate(
         &self,
         workspace: &Arc<InstallWorkspace>,
+        slice: Option<&SliceFetch>,
         validate: BoxedValidate<'_>,
     ) -> fbuild_core::Result<()> {
         let staging_path = workspace.staging();
         let label = format!("{} {}", self.name, self.version);
         // Download (a published chip slice when one exists) with progress.
-        let (archive_path, from_slice) = self.acquire_archive(staging_path).await?;
+        let (archive_path, from_slice) = self.acquire_archive(slice, staging_path).await?;
 
         // Verify checksum. A slice was already verified against its own
         // published digest; `self.checksum` pins the whole archive, so applying
