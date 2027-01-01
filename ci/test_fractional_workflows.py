@@ -1431,6 +1431,17 @@ class FractionalWorkflowTests(unittest.TestCase):
         declared = self.load("template_build.yml")[True]["workflow_call"]["inputs"]
         self.assertIn("toolchain-cache-hash-files", declared)
 
+        # Somebody has to write the entry PRs restore. Only a hosted run on
+        # main can (a Dell slot has no ~/.fbuild/prod/cache), so a cached board
+        # must not be leased to Dell, or nothing is ever saved.
+        pool = self.load("template_build.yml")["jobs"]["pool"]
+        self.assertIn("!inputs.toolchain-cache", pool["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", save["if"])
+        self.assertIn("runner.environment != 'self-hosted'", save["if"])
+        self.assertIn("steps.toolchain-cache.outputs.cache-hit", save["if"])
+        self.assertEqual("toolchain-cache", restore["id"])
+        self.assertEqual(restore["with"]["path"], save["with"]["path"])
+
         sot = render_workflows.load_sot()
         root = render_workflows.WORKFLOWS_DIR.parents[1]
         pinned = {

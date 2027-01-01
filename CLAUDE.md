@@ -87,7 +87,8 @@ and `timeout-minutes: 2`. A `lease-job` must be unique within a run: the ledger
 answers a repeated key with the same lease, so matrix legs and repeated calls
 would wait for each other. A declined lease falls back to the Dell pool, not to
 a hosted runner (#2276); a job runs hosted only when its selector is skipped
-(forks, or no pool configured) or fails. Never give a heavy job a bare
+(forks, or no pool configured) or fails, or when it is a `toolchain-cache`
+board, whose cache only a hosted run can write (`template_build.yml`). Never give a heavy job a bare
 `[self-hosted, forge-pool]` / `fromJSON(vars.FORGE_POOL_LABELS)` `runs-on`: that is gh-runner's legacy JIT
 path (no lease, `internal` trust, read-only tenant caches, no repo-cache
 snapshot). A reusable workflow's caller must grant `id-token: write`. Cook and
