@@ -13,8 +13,8 @@ use fbuild_core::symbol_analysis::FineGrainedSymbolMap;
 use fbuild_paths::{BUILD_DIR_NAME, FBUILD_DIR_NAME, get_project_build_root};
 
 use super::{
-    ReportGraphFlags, STDOUT_PATH, default_report_dir, report_json, write_report_dir,
-    write_report_json, writes_to_stdout,
+    REPORT_SCHEMA_VERSION, ReportGraphFlags, ReportTools, STDOUT_PATH, default_report_dir,
+    report_json, write_report_dir, write_report_json, writes_to_stdout,
 };
 use crate::cli::symbols_cmd::run_bloat_report;
 
@@ -111,9 +111,15 @@ async fn writing_a_report_creates_the_directory_and_both_files() {
     let root = tempfile::tempdir().expect("tempdir");
     let dir = NormalizedPath::new(root.path()).join("nested/bloat-report");
 
-    let written = write_report_dir(&empty_report(), dir.as_path(), 10, &default_flags())
-        .await
-        .expect("write the report");
+    let written = write_report_dir(
+        &empty_report(),
+        dir.as_path(),
+        10,
+        &default_flags(),
+        &ReportTools::default(),
+    )
+    .await
+    .expect("write the report");
 
     assert_eq!(written.json.as_path(), dir.as_path().join("report.json"));
     assert_eq!(written.markdown.as_path(), dir.as_path().join("report.md"));
@@ -140,7 +146,7 @@ async fn a_json_destination_creates_the_directory_it_names() {
     let root = tempfile::tempdir().expect("tempdir");
     let json = NormalizedPath::new(root.path()).join("fresh/deeper/y.json");
 
-    write_report_json(&empty_report(), &json.to_string())
+    write_report_json(&empty_report(), &json.to_string(), &ReportTools::default())
         .await
         .expect("write the report into a directory that does not exist yet");
 
@@ -205,8 +211,63 @@ fn only_a_bare_dash_names_stdout() {
 #[test]
 fn the_stdout_body_is_the_report_json() {
     let report = empty_report();
-    let body = report_json(&report).expect("the report serializes");
+    let body = report_json(&report, &ReportTools::default()).expect("the report serializes");
     let parsed: FineGrainedSymbolMap = serde_json::from_str(&body).expect("the body is the report");
     assert_eq!(parsed.elf_path, report.elf_path);
     assert_eq!(parsed.symbols.len(), report.symbols.len());
+}
+
+/// `--json` names the report's own schema and the binary that wrote it, so a
+/// consumer can tell two formats apart without guessing (FastLED/fbuild#2660
+/// item 7).
+#[test]
+fn the_document_names_its_schema_version_and_the_binary() {
+    let body = report_json(&empty_report(), &ReportTools::default()).expect("serializes");
+    let document: serde_json::Value = serde_json::from_str(&body).expect("parses");
+    assert_eq!(
+        document["schema_version"],
+        serde_json::json!(REPORT_SCHEMA_VERSION)
+    );
+    let version = document["fbuild_version"]
+        .as_str()
+        .expect("fbuild_version is a string");
+    assert!(
+        !version.is_empty() && version != "unknown",
+        "fbuild_version must name the binary: {version}"
+    );
+    assert!(
+        document["symbols"].is_array(),
+        "the analyzer's own fields stay at the top level: {body}"
+    );
+}
+
+/// A tool that ran is recorded with the path that ran; one that did not is
+/// `null` — the ELF's own symbol table, not a silent fallback (FastLED/fbuild#2660
+/// item 7).
+#[test]
+fn tools_names_the_paths_that_ran_and_nulls_the_rest() {
+    let tools = ReportTools {
+        nm: Some(std::path::Path::new("/toolchain/bin/xtensa-esp32s3-elf-nm")),
+        cppfilt: None,
+        objdump: None,
+    };
+    let body = report_json(&empty_report(), &tools).expect("serializes");
+    let document: serde_json::Value = serde_json::from_str(&body).expect("parses");
+    assert_eq!(
+        document["tools"]["nm"],
+        serde_json::json!("/toolchain/bin/xtensa-esp32s3-elf-nm")
+    );
+    assert!(document["tools"]["cppfilt"].is_null());
+    assert!(document["tools"]["objdump"].is_null());
+    assert_eq!(
+        document.as_object().expect("object").len(),
+        serde_json::from_str::<serde_json::Value>(
+            &report_json(&empty_report(), &ReportTools::default()).expect("serializes")
+        )
+        .expect("parses")
+        .as_object()
+        .expect("object")
+        .len(),
+        "the provenance adds keys, never removes one"
+    );
 }

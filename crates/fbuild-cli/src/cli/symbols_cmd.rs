@@ -46,8 +46,8 @@ use fbuild_core::path::NormalizedPath;
 use super::symbols_metadata::{discover_tool_metadata, read_tool_metadata};
 
 use super::bloat_report_files::{
-    ReportGraphFlags, default_report_dir, report_json, write_report_dir, write_report_json,
-    writes_to_stdout,
+    ReportGraphFlags, ReportTools, default_report_dir, report_json, write_report_dir,
+    write_report_json, writes_to_stdout,
 };
 
 /// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
@@ -132,7 +132,6 @@ pub async fn run_symbols(
     )
     .await?;
     warn_stale_cppfilt(&tool_paths);
-    let cppfilt_path = tool_paths.cppfilt;
     let nm_path = external_nm(nm.as_deref())?;
     if let Some(stale) = &tool_paths.stale_nm {
         output::visible_warning(format!(
@@ -148,10 +147,11 @@ pub async fn run_symbols(
         elf_path: &elf_path,
         map_path: map_path_ref,
         nm_path: nm_path.as_deref(),
-        cppfilt_path: cppfilt_path.as_deref(),
+        cppfilt_path: tool_paths.cppfilt.as_deref(),
         objdump_path: tool_paths.objdump.as_deref(),
     };
 
+    let tools = ReportTools::of(&cfg);
     let report = analyze_elf(cfg).await?;
 
     // A degradation changes the numbers below, so it may not be silent: stderr
@@ -189,9 +189,9 @@ pub async fn run_symbols(
         // The symbol count would pollute that stream, so stdout mode says
         // nothing else.
         if writes_to_stdout(&json_path) {
-            output::result(report_json(&report)?);
+            output::result(report_json(&report, &tools)?);
         } else {
-            write_report_json(&report, &json_path).await?;
+            write_report_json(&report, &json_path, &tools).await?;
             output::result(format!(
                 "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B)",
                 report.symbols.len(),
@@ -219,7 +219,8 @@ pub async fn run_symbols(
     };
 
     if let Some(dir_str) = output_dir {
-        let written = write_report_dir(&report, Path::new(&dir_str), top, &graph_flags).await?;
+        let written =
+            write_report_dir(&report, Path::new(&dir_str), top, &graph_flags, &tools).await?;
         output::result(format!(
             "Wrote {} symbols to {} and {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs",
             report.symbols.len(),
@@ -242,7 +243,7 @@ pub async fn run_symbols(
     // phase 3 of #434 / #439).
     if !wrote_anything {
         let dir = default_report_dir(&input_path, &elf_path, environment.as_deref());
-        let written = write_report_dir(&report, dir.as_path(), top, &graph_flags).await?;
+        let written = write_report_dir(&report, dir.as_path(), top, &graph_flags, &tools).await?;
         output::result(format_text_report(&report, top));
         output::result(format!(
             "Wrote {} symbols to the default report directory (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs\nWritten to:\n  {}\n  {}",
