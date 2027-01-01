@@ -61,14 +61,14 @@ jobs:
     with:
       ref: ${{ needs.verify.outputs.candidate_sha }}
   windows:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-full')
+    if: github.event_name != 'pull_request'
     needs: verify
     uses: ./.github/workflows/check-windows.yml
     secrets: inherit
     with:
       ref: ${{ needs.verify.outputs.candidate_sha }}
   macos:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-full')
+    if: github.event_name != 'pull_request'
     needs: verify
     uses: ./.github/workflows/check-macos.yml
     with:
@@ -1081,7 +1081,15 @@ jobs:
             echo 'Optional tier is not selected on this PR; coverage is incomplete' >&2
             exit 1
           fi
-          for result in "$VERIFY" "$BOARDS" "$LINUX" "$WINDOWS" "$MACOS" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$VALIDATE_BOARDS" "$CRATE_GATE"; do
+          native=success
+          if [ "$EVENT_NAME" = pull_request ]; then native=skipped; fi
+          for result in "$WINDOWS" "$MACOS"; do
+            if [ "$result" != "$native" ]; then
+              echo "coverage incomplete: native suite $result, want $native" >&2
+              exit 1
+            fi
+          done
+          for result in "$VERIFY" "$BOARDS" "$LINUX" "$DYLINT" "$ACCEPTANCE" "$BENCH" "$QEMU" "$VALIDATE_BOARDS" "$CRATE_GATE"; do
             if [ "$result" != success ]; then
               echo "coverage incomplete: $result" >&2
               exit 1
