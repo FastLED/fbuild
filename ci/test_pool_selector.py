@@ -321,7 +321,12 @@ class RoutedJobTests(unittest.TestCase):
             condition = str(pool.get("if", ""))
             with self.subTest(workflow=name):
                 self.assertNotIn("pull_request", condition)
-                for event in ("push", "merge_group", "workflow_dispatch"):
+                events = ["push", "workflow_dispatch"]
+                # ci-minimal's only pool consumer, fbuild_bin, has nothing to
+                # feed in a merge group.
+                if name != "ci-minimal.yml":
+                    events.append("merge_group")
+                for event in events:
                     self.assertIn(event, condition)
                 self.assertIn("vars.FORGE_POOL_LABELS", condition)
 
