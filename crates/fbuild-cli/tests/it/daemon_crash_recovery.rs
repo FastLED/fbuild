@@ -21,6 +21,7 @@
 //!   the test deterministically exercises `ensure_direct_daemon_running`
 //!   (the path traced in #1228) rather than broker adoption.
 
+use fbuild_test_support::daemon_isolation::keep_real_stores;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,7 @@ fn cli_command(args: &[&str], port: u16, cache_dir: &std::path::Path) -> Command
         .env("FBUILD_DAEMON_PORT", port.to_string())
         .env("FBUILD_CACHE_DIR", cache_dir)
         .env("RUNNING_PROCESS_DISABLE", "1");
+    keep_real_stores(&mut command);
     command
 }
 
@@ -452,7 +454,9 @@ fn classify_deploy_output(exit_ok: bool, output: &str) -> ClientOutcome {
 fn run_cli_hil(args: &[&str], port: u16) -> (bool, String) {
     let bin = std::env::var("CARGO_BIN_EXE_fbuild").expect("fbuild binary path");
     // allow-direct-spawn: test driver invoking the fbuild CLI binary under test.
-    let output = std::process::Command::new(bin)
+    let mut command = std::process::Command::new(bin);
+    keep_real_stores(&mut command);
+    let output = command
         .args(args)
         .env("FBUILD_DAEMON_PORT", port.to_string())
         .output()

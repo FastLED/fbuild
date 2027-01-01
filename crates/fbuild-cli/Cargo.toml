@@ -56,6 +56,7 @@ owo-colors = { workspace = true }
 semver = { workspace = true }
 
 [dev-dependencies]
+fbuild-test-support = { path = "../fbuild-test-support" }
 object = { workspace = true }
 # Paused-clock tests for the daemon liveness watchdog.
 tokio = { workspace = true, features = ["test-util"] }

@@ -4,6 +4,7 @@
 //! Real processes against a temp `HOME`: the daemon under test never sees the
 //! caller's `~/.fbuild`.
 
+use fbuild_test_support::daemon_isolation::use_temp_home;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -48,16 +49,12 @@ fn run_short_lived_daemon(home: &Path) {
         .and_then(|listener| listener.local_addr())
         .expect("free port")
         .port();
-    let home_key = if fbuild_core::platform::host::is_windows() {
-        "USERPROFILE"
-    } else {
-        "HOME"
-    };
     let bin = std::env::var("CARGO_BIN_EXE_fbuild-daemon").expect("fbuild-daemon binary path");
     // allow-direct-spawn: the test drives the real daemon binary.
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    use_temp_home(&mut command, home);
+    let mut child = command
         .args(["--port", &port.to_string()])
-        .env(home_key, home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
         .env("FBUILD_DEV_MODE", "1")

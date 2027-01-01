@@ -13,6 +13,7 @@
 //! CLI's error-handling contract without dragging in toolchain/emulator
 //! dependencies.
 
+use fbuild_test_support::daemon_isolation::keep_real_stores;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Output, Stdio};
@@ -240,6 +241,7 @@ fn deploy_output_survives_nonzero_exit() {
 
     // allow-direct-spawn: integration test driver that invokes the compiled fbuild binary.
     let mut cmd = Command::new(bin);
+    keep_real_stores(&mut cmd);
     cmd.args([
         "deploy",
         project.path().to_str().expect("utf-8 path"),
@@ -299,6 +301,7 @@ fn test_emu_exits_non_zero_when_daemon_returns_failure() {
     // broker adoption so the failure is supplied by this test server.
     // allow-direct-spawn: integration test driver that invokes the compiled fbuild binary.
     let mut cmd = Command::new(bin);
+    keep_real_stores(&mut cmd);
     cmd.args([
         "test-emu",
         project.path().to_str().expect("utf-8 path"),

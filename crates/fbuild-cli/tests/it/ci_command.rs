@@ -5,6 +5,7 @@
 //! produces usage errors. The inline parse tests in `main.rs::ci_tests`
 //! cover positive-parse + mutual-exclusion contracts at unit-test speed.
 
+use fbuild_test_support::daemon_isolation::keep_real_stores;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -133,7 +134,9 @@ fn batch_commands_compile_both_stages() {
             .unwrap();
         }
         // allow-direct-spawn: real production CLI with a developer daemon.
-        let output = Command::new(env!("CARGO_BIN_EXE_fbuild"))
+        let mut fbuild = Command::new(env!("CARGO_BIN_EXE_fbuild"));
+        keep_real_stores(&mut fbuild);
+        let output = fbuild
             .env("FBUILD_DEV_MODE", "1")
             .current_dir(root.path())
             .args([command, "--board", "uno", first, second])
