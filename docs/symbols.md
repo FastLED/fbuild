@@ -156,7 +156,10 @@ $ fbuild symbols .
 ```
 
 Pass `--output-dir <dir>` to drop both `report.json` and `report.md`
-into the directory side-by-side. Pass `--json <path>` for JSON only.
+into the directory side-by-side, created when missing. Pass `--json <path>`
+for JSON only; `<path>`'s parent is created too, so the two destination flags
+are equally forgiving about a directory you have not made yet
+(FastLED/fbuild#2660 item 6).
 
 `--json -` writes that same JSON document to **stdout** instead of a file,
 and nothing else: `fbuild symbols <elf> --json - | jq .symbols` parses
@@ -167,7 +170,10 @@ Unless `--no-graph` is passed, each report also writes one `.dot` sidecar per
 graph-eligible symbol under `<dir>/graphs/`. Reusing an `--output-dir` reuses
 that directory too, so its previous run's `*.dot` files are cleared first —
 `graphs/` always describes the report that is on disk (FastLED/fbuild#2660
-item 6). Other files you keep in `graphs/` are left alone.
+item 6). Other files you keep in `graphs/` are left alone. `report.json`,
+`report.md`, every sidecar `.dot` and `fbuild bloat graph -o <path>` are
+written atomically (temp file + rename), so an interrupted run never leaves a
+truncated file where a finished one used to be.
 
 Pass neither and the report still lands on disk, in the default
 directory: `<project>/.fbuild/build/<env>/bloat-report/` (the `-e`

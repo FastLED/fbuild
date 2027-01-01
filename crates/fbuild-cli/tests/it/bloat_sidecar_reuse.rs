@@ -78,6 +78,24 @@ fn a_second_report_into_the_same_dir_leaves_no_stale_graph() {
         "the first run writes graphs: {:?}",
         after_first
     );
+    // Atomic writers rename a finished temp file into place, so nothing
+    // half-written survives them (FastLED/fbuild#2660 item 6).
+    let leftovers: Vec<String> = std::fs::read_dir(out.join("graphs"))
+        .expect("graphs/ exists")
+        .map(|entry| {
+            entry
+                .expect("readable entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a sidecar write left a temp file behind: {:?}",
+        leftovers
+    );
 
     // Run 2: a threshold no symbol clears, so it writes none of its own.
     let no_symbol = format!("{}", 1u64 << 40);

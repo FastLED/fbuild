@@ -109,9 +109,13 @@ pub async fn run_bloat_graph(
 
     match output {
         Some(path) => {
-            std::fs::write(&path, &dot).map_err(|e| {
-                FbuildError::Io(std::io::Error::new(e.kind(), format!("write {path}: {e}")))
-            })?;
+            // Atomic: a `.dot` a later run has to trust must not be truncated
+            // by an interrupted write (FastLED/fbuild#2660 item 6).
+            fbuild_core::fs::write_atomic(&path, &dot)
+                .await
+                .map_err(|e| {
+                    FbuildError::Io(std::io::Error::new(e.kind(), format!("write {path}: {e}")))
+                })?;
             cli_output::result(format!(
                 "Wrote back-reference graph for {symbol} to {path} ({} nodes, {} edges)",
                 graph.nodes.len(),

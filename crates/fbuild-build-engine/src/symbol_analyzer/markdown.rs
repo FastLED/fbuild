@@ -542,7 +542,11 @@ pub fn write_sidecar_dot_files(
         let path = graphs_dir.join(format!("{rank:04}_{stem}.dot"));
         let graph = BackrefGraph::build_for_symbol_with_index(map, &index, s, &options.config);
         let dot = graph.to_dot();
-        if let Err(e) = std::fs::write(&path, dot) {
+        // Atomic, like `report.md` beside it: a reader must never find a
+        // half-written `.dot` where a finished graph used to be, and an
+        // interrupted run must not truncate the previous one
+        // (FastLED/fbuild#2660 item 6).
+        if let Err(e) = fbuild_core::fs::write_atomic_sync(&path, dot.as_bytes()) {
             tracing::warn!(
                 "sidecar graph {}: write failed ({e}); skipping",
                 path.display()
