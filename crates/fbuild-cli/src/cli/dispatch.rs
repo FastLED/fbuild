@@ -42,6 +42,7 @@ use super::reset::run_reset;
 use super::serial_probe::run_serial;
 use super::show::run_show;
 use super::symbols_cmd::run_symbols;
+use super::symbols_verbosity::Verbosity;
 use super::sync_cmd::run_sync_cmd;
 use super::usb_recovery::run_hidden_helper;
 
@@ -152,6 +153,8 @@ pub async fn async_main() {
         Some(Commands::Symbols {
             input,
             environment,
+            quiet,
+            verbose,
             map,
             nm,
             cppfilt,
@@ -190,6 +193,7 @@ pub async fn async_main() {
                 graph_exclude_archive,
                 max_image_flash,
                 max_image_ram,
+                Verbosity::from_flags(quiet, verbose),
             )
             .await
         }

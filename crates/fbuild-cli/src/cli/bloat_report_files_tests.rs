@@ -16,7 +16,7 @@ use super::{
     REPORT_SCHEMA_VERSION, ReportGraphFlags, ReportTools, STDOUT_PATH, default_report_dir,
     report_json, write_report_dir, write_report_json, writes_to_stdout,
 };
-use crate::cli::symbols_cmd::run_bloat_report;
+use crate::cli::bloat_dispatch::run_bloat_report;
 
 /// The graph flags `fbuild bloat <input>` uses: the `fbuild symbols`
 /// defaults, no `--no-graph`.

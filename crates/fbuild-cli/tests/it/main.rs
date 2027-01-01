@@ -16,5 +16,6 @@ mod daemon_crash_recovery;
 mod kernal_spawn_helper_role;
 mod lib_select;
 mod ota;
+mod symbols_verbosity;
 mod test_emu_exit_code;
 mod windows_long_paths;

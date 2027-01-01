@@ -33,62 +33,18 @@ use fbuild_build::symbol_analyzer::{
 };
 use fbuild_core::{FbuildError, Result};
 
-use super::args::{
-    BLOAT_SUBCOMMANDS, SYMBOLS_GRAPH_COLLAPSE_DEFAULT, SYMBOLS_GRAPH_DEPTH_DEFAULT,
-    SYMBOLS_GRAPH_EXCLUDE_DEFAULT, SYMBOLS_GRAPH_FAN_OUT_DEFAULT, SYMBOLS_GRAPH_MIN_BYTES_DEFAULT,
-    SYMBOLS_GRAPH_TOP_DEFAULT, SYMBOLS_TOP_DEFAULT,
-};
 use super::bloat_budget::check_budgets;
 use super::map_source::MapSource;
 
 use fbuild_core::path::NormalizedPath;
 
 use super::symbols_metadata::{discover_tool_metadata, read_tool_metadata};
+use super::symbols_verbosity::{Verbosity, describe_optional, describe_path};
 
 use super::bloat_report_files::{
     ReportGraphFlags, ReportTools, default_report_dir, report_json, write_report_dir,
     write_report_json, writes_to_stdout,
 };
-
-/// `fbuild bloat <input>` — the report shorthand (FastLED/fbuild#2654).
-///
-/// `docs/symbols.md` calls `fbuild bloat .` the sanctioned command for a
-/// bloat audit, so the parent command has to run the report with no nested
-/// subcommand, not just `graph` / `lookup`. The defaults are the very
-/// constants `fbuild symbols` declares as its clap defaults; the richer
-/// flag surface (`--json`, `--output-dir`, the graph options) stays on
-/// `fbuild symbols`.
-pub async fn run_bloat_report(input: Option<String>, environment: Option<String>) -> Result<()> {
-    let input = input.ok_or_else(|| {
-        FbuildError::BuildFailed(format!(
-            "fbuild bloat: pass an ELF file or project directory (`fbuild bloat .`), \
-             or one of the subcommands: {}",
-            BLOAT_SUBCOMMANDS.join(", ")
-        ))
-    })?;
-    run_symbols(
-        input,
-        environment,
-        MapSource::default(),
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        SYMBOLS_TOP_DEFAULT,
-        false,
-        SYMBOLS_GRAPH_TOP_DEFAULT,
-        SYMBOLS_GRAPH_MIN_BYTES_DEFAULT,
-        SYMBOLS_GRAPH_DEPTH_DEFAULT.to_string(),
-        SYMBOLS_GRAPH_FAN_OUT_DEFAULT,
-        SYMBOLS_GRAPH_COLLAPSE_DEFAULT.to_string(),
-        SYMBOLS_GRAPH_EXCLUDE_DEFAULT.to_string(),
-        None,
-        None,
-    )
-    .await
-}
 
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
@@ -112,6 +68,7 @@ pub async fn run_symbols(
     graph_exclude_archive: String,
     max_image_flash: Option<u64>,
     max_image_ram: Option<u64>,
+    verbosity: Verbosity,
 ) -> Result<()> {
     let input_path = PathBuf::from(&input);
     if !input_path.exists() {
@@ -129,12 +86,16 @@ pub async fn run_symbols(
         cppfilt.as_deref(),
         build_info.as_deref(),
         environment.as_deref(),
+        verbosity,
     )
     .await?;
-    warn_stale_cppfilt(&tool_paths);
+    verbosity.stale_cppfilt_notice(
+        tool_paths.stale_cppfilt.as_deref(),
+        tool_paths.cppfilt.as_deref(),
+    );
     let nm_path = external_nm(nm.as_deref())?;
     if let Some(stale) = &tool_paths.stale_nm {
-        output::visible_warning(format!(
+        verbosity.notice(format!(
             "symbols: build_info nm_path {} does not exist; the symbol table is read from the ELF, so nothing was run (pass --nm to run one)",
             stale.display()
         ));
@@ -159,6 +120,25 @@ pub async fn run_symbols(
     for warning in &report.warnings {
         output::visible_warning(warning);
     }
+
+    // `--verbose` says how the report was resolved: `fbuild symbols` is usually
+    // pointed at someone else's build directory, so "which toolchain did this
+    // believe in" is the first question a surprising number raises (#2660).
+    verbosity.describe(&[
+        ("input", input.clone()),
+        ("elf", describe_path(&elf_path)),
+        (
+            "environment",
+            environment
+                .clone()
+                .unwrap_or_else(|| "read from the ELF path".to_string()),
+        ),
+        ("nm hint", describe_path(&tool_paths.nm)),
+        ("c++filt", describe_optional(tool_paths.cppfilt.as_deref())),
+        ("objdump", describe_optional(tool_paths.objdump.as_deref())),
+        ("linker map", describe_optional(map_path_ref)),
+        ("symbols", report.symbols.len().to_string()),
+    ]);
 
     // A budget that has nothing to measure is an error here, before any work
     // is spent printing a report nobody can trust (#2661).
@@ -192,7 +172,7 @@ pub async fn run_symbols(
             output::result(report_json(&report, &tools)?);
         } else {
             write_report_json(&report, &json_path, &tools).await?;
-            output::result(format!(
+            verbosity.summary(format!(
                 "Wrote {} symbols to {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B)",
                 report.symbols.len(),
                 json_path,
@@ -221,7 +201,7 @@ pub async fn run_symbols(
     if let Some(dir_str) = output_dir {
         let written =
             write_report_dir(&report, Path::new(&dir_str), top, &graph_flags, &tools).await?;
-        output::result(format!(
+        verbosity.summary(format!(
             "Wrote {} symbols to {} and {} (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs",
             report.symbols.len(),
             written.json,
@@ -245,7 +225,7 @@ pub async fn run_symbols(
         let dir = default_report_dir(&input_path, &elf_path, environment.as_deref());
         let written = write_report_dir(&report, dir.as_path(), top, &graph_flags, &tools).await?;
         output::result(format_text_report(&report, top));
-        output::result(format!(
+        verbosity.summary(format!(
             "Wrote {} symbols to the default report directory (flash={} B attributed, image_flash={} B, ram={} B, static_ram={} B); {} sidecar graphs\nWritten to:\n  {}\n  {}",
             report.symbols.len(),
             report.total_flash,
@@ -330,11 +310,7 @@ fn find_nm_on_path() -> PathBuf {
 /// Resolved toolchain paths for the symbol analyzer.
 struct ToolPaths {
     /// Names the directory and prefix of the toolchain. It is not run, and may
-    /// not exist.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "tests check which toolchain won")
-    )]
+    /// not exist — `--verbose` reports it.
     nm: PathBuf,
     cppfilt: Option<PathBuf>,
     /// The `nm_path` build metadata named that is not on disk. It is a hint
@@ -363,6 +339,7 @@ impl ToolPaths {
         cppfilt: Option<&str>,
         build_info_arg: Option<&str>,
         environment: Option<&str>,
+        verbosity: Verbosity,
     ) -> Result<Self> {
         let build_info_path = match build_info_arg {
             Some(path) => Some(NormalizedPath::new(path)),
@@ -371,11 +348,12 @@ impl ToolPaths {
         };
         let (bi_nm, bi_cppfilt, bi_objdump) = match build_info_path {
             Some(path) => {
-                let info = read_tool_metadata(path.as_path(), elf_path, environment).await?;
-                tracing::info!(
+                let info =
+                    read_tool_metadata(path.as_path(), elf_path, environment, verbosity).await?;
+                verbosity.note(format!(
                     "symbols: read toolchain paths from {}",
                     path.as_path().display()
-                );
+                ));
                 (
                     info.tool("nm", &info.nm_path),
                     info.tool("c++filt", &info.cppfilt_path),
@@ -436,22 +414,6 @@ impl ToolPaths {
     }
 }
 
-/// Says that a `cppfilt_path` build metadata holds is not on disk, and what
-/// demangled the names instead (FastLED/fbuild#2660 item 4).
-fn warn_stale_cppfilt(tools: &ToolPaths) {
-    let Some(stale) = tools.stale_cppfilt.as_ref() else {
-        return;
-    };
-    let used = match tools.cppfilt.as_ref() {
-        Some(path) => format!("using {} instead", path.display()),
-        None => "names come from the built-in demangler (pass --cppfilt to run one)".to_string(),
-    };
-    output::visible_warning(format!(
-        "symbols: build_info cppfilt_path {} does not exist; {used}",
-        stale.display()
-    ));
-}
-
 /// Replace the `nm` suffix on the file stem with `target` (e.g.
 /// `arm-none-eabi-nm` → `arm-none-eabi-objdump`). Returns `None`
 /// when the result doesn't exist on disk — caller treats absent as
@@ -497,8 +459,19 @@ pub async fn resolve_tool_paths_public(
     cppfilt: Option<&str>,
     build_info_arg: Option<&str>,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)> {
-    let resolved = ToolPaths::resolve(elf_path, nm, cppfilt, build_info_arg, None).await?;
-    warn_stale_cppfilt(&resolved);
+    let resolved = ToolPaths::resolve(
+        elf_path,
+        nm,
+        cppfilt,
+        build_info_arg,
+        None,
+        Verbosity::Normal,
+    )
+    .await?;
+    Verbosity::Normal.stale_cppfilt_notice(
+        resolved.stale_cppfilt.as_deref(),
+        resolved.cppfilt.as_deref(),
+    );
     Ok((external_nm(nm)?, resolved.cppfilt, resolved.objdump))
 }
 
@@ -507,6 +480,19 @@ mod tests {
     use super::*;
     use crate::cli::symbols_metadata::elf_environment;
     use fbuild_build::build_info::{BuildInfo, emit_build_info};
+
+    /// `ToolPaths::resolve` at the default verbosity: these tests judge the
+    /// resolver, and the notices `--quiet` / `--verbose` gate are not part of
+    /// what they assert.
+    async fn resolve_tools(
+        elf: &Path,
+        nm: Option<&str>,
+        cppfilt: Option<&str>,
+        build_info: Option<&str>,
+        environment: Option<&str>,
+    ) -> Result<ToolPaths> {
+        ToolPaths::resolve(elf, nm, cppfilt, build_info, environment, Verbosity::Normal).await
+    }
 
     fn dummy_build_info(nm: &str, cppfilt: &str) -> BuildInfo {
         // size_path drives the four derived tool paths; pretend size has
@@ -552,9 +538,7 @@ mod tests {
         let info = dummy_build_info(&nm_file.to_string_lossy(), "");
         emit_build_info(project, "uno", &info).unwrap();
 
-        let tools = ToolPaths::resolve(&elf, None, None, None, None)
-            .await
-            .unwrap();
+        let tools = resolve_tools(&elf, None, None, None, None).await.unwrap();
         assert_eq!(tools.nm, nm_file);
     }
 
@@ -576,7 +560,7 @@ mod tests {
         let cli_nm = project.join("from-cli");
         std::fs::write(&cli_nm, b"x").unwrap();
 
-        let tools = ToolPaths::resolve(&elf, Some(cli_nm.to_str().unwrap()), None, None, None)
+        let tools = resolve_tools(&elf, Some(cli_nm.to_str().unwrap()), None, None, None)
             .await
             .unwrap();
         assert_eq!(tools.nm, cli_nm);
@@ -598,7 +582,7 @@ mod tests {
         emit_build_info(&bi_dir, "uno", &info).unwrap();
 
         let bi_path = bi_dir.join("build_info.json");
-        let tools = ToolPaths::resolve(&elf, None, None, Some(bi_path.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(bi_path.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, nm_file);
@@ -624,7 +608,7 @@ mod tests {
             br#"{"uno":{"aliases":{"objdump":"/target/avr-objdump"}}}"#,
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert!(tools.stale_nm.is_none());
@@ -642,9 +626,7 @@ mod tests {
         let info = dummy_build_info(&stale.to_string_lossy(), "");
         emit_build_info(tmp.path(), "uno", &info).unwrap();
 
-        let tools = ToolPaths::resolve(&elf, None, None, None, None)
-            .await
-            .unwrap();
+        let tools = resolve_tools(&elf, None, None, None, None).await.unwrap();
         assert_eq!(tools.nm, stale);
         assert_eq!(tools.stale_nm, Some(stale));
     }
@@ -658,7 +640,7 @@ mod tests {
             "uno": {"aliases": {"nm": "/target/avr-nm", "c++filt": "/target/avr-c++filt", "objdump": "/target/avr-objdump"}},
             "esp": {"aliases": {"nm": "/target/xtensa-nm"}}
         })).unwrap()).unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("/target/avr-nm"));
@@ -672,7 +654,7 @@ mod tests {
         // matching `<env>` segment (FastLED/fbuild#2660 item 1): use it and
         // say so, rather than rejecting the only answer the file offers.
         std::fs::write(&metadata, br#"{"esp":{"aliases":{"nm":"xtensa-nm"}}}"#).unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("xtensa-nm"));
@@ -692,7 +674,7 @@ mod tests {
             br#"{"esp":{"aliases":{"nm":"xtensa-nm"}},"uno":{"aliases":{"nm":"avr-nm"}}}"#,
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -721,7 +703,7 @@ mod tests {
         };
 
         write(serde_json::json!({"uno": uno}));
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -733,7 +715,7 @@ mod tests {
                 "aliases": {"nm": "xtensa-nm"}
             }
         }));
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -753,7 +735,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -767,7 +749,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
@@ -798,7 +780,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -815,13 +797,13 @@ mod tests {
         )
         .unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
         std::fs::write(&metadata, b"invalid json").unwrap();
         assert!(
-            ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+            resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
                 .await
                 .is_err()
         );
@@ -829,7 +811,7 @@ mod tests {
         // process, so the resolution succeeds with no toolchain at all
         // (FastLED/fbuild#2686).
         std::fs::write(&metadata, br#"{"uno":{"aliases":{}}}"#).unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .expect("metadata without tools still resolves");
         assert!(tools.stale_nm.is_none());
@@ -847,7 +829,7 @@ mod tests {
         for path in [&nm, &objdump, &cppfilt] {
             std::fs::write(path, b"x").unwrap();
         }
-        let tools = ToolPaths::resolve(
+        let tools = resolve_tools(
             &elf,
             Some(nm.to_str().unwrap()),
             None,
@@ -879,9 +861,7 @@ mod tests {
             br#"{"uno":{"aliases":{"nm":"avr-nm"}}}"#,
         )
         .unwrap();
-        let tools = ToolPaths::resolve(&elf, None, None, None, None)
-            .await
-            .unwrap();
+        let tools = resolve_tools(&elf, None, None, None, None).await.unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
     }
 
@@ -907,7 +887,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(elf_environment(&elf), None, "`release` is a profile");
-        let tools = ToolPaths::resolve(&elf, None, None, Some(metadata.to_str().unwrap()), None)
+        let tools = resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None)
             .await
             .unwrap();
         assert_eq!(tools.nm, PathBuf::from("avr-nm"));
@@ -930,7 +910,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let tools = ToolPaths::resolve(
+        let tools = resolve_tools(
             &elf,
             None,
             None,
@@ -942,7 +922,7 @@ mod tests {
         assert_eq!(tools.nm, PathBuf::from("xtensa-nm"));
 
         // An environment the metadata does not carry is refused by name.
-        let error = match ToolPaths::resolve(
+        let error = match resolve_tools(
             &elf,
             None,
             None,
@@ -979,18 +959,11 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let error = match ToolPaths::resolve(
-            &elf,
-            None,
-            None,
-            Some(metadata.to_str().unwrap()),
-            None,
-        )
-        .await
-        {
-            Ok(_) => panic!("an unmatched ELF must not resolve"),
-            Err(error) => error,
-        };
+        let error =
+            match resolve_tools(&elf, None, None, Some(metadata.to_str().unwrap()), None).await {
+                Ok(_) => panic!("an unmatched ELF must not resolve"),
+                Err(error) => error,
+            };
         let message = error.to_string();
         for expected in ["uno ->", "esp ->", "--environment", "--build-info"] {
             assert!(message.contains(expected), "missing {expected}: {message}");
