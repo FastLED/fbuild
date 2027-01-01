@@ -47,6 +47,21 @@ impl PackageBase {
         }
     }
 
+    /// Record the install's current size, after a step that added files to it.
+    /// Best-effort, like the other index writes.
+    pub fn remeasure_install(&self) {
+        let Some(ref dc) = self.disk_cache else {
+            return;
+        };
+        let kind = self.cache_subdir.into();
+        let version = self.installed_row_version();
+        if let Ok(Some(entry)) = dc.lookup(kind, &self.cache_key, &version) {
+            if let Err(error) = dc.remeasure(&entry) {
+                tracing::warn!("could not re-measure {}: {error}", self.name);
+            }
+        }
+    }
+
     /// The index version of the tree that is actually on disk: the plain
     /// version for the shared install, the chip-scoped one for a slice.
     ///

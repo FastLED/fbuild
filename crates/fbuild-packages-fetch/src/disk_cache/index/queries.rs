@@ -138,6 +138,46 @@ impl CacheIndex {
         )
     }
 
+    /// Correct a recorded install size without touching its recency. A row
+    /// that moved to another path meanwhile is left alone.
+    pub(crate) fn set_installed_bytes(
+        &self,
+        entry_id: i64,
+        installed_path: &str,
+        bytes: i64,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "UPDATE entries SET installed_bytes = ?1 WHERE id = ?2 AND installed_path = ?3",
+            params![bytes, entry_id, installed_path],
+        )?;
+        Ok(())
+    }
+
+    /// Read one `cache_meta` value.
+    pub(crate) fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        match conn.query_row(
+            "SELECT value FROM cache_meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        ) {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Write one `cache_meta` value.
+    pub(crate) fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO cache_meta (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     /// Bump LRU timestamp and use count for an entry.
     pub fn touch(&self, entry_id: i64) -> rusqlite::Result<()> {
         let now = Self::now_epoch();

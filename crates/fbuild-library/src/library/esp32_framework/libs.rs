@@ -432,8 +432,13 @@ impl Esp32Framework {
         missing_sdk_variants(&tools_dir, &required_sdk_variants(mcu, sdk_variant)).is_empty()
     }
 
+    /// The libs landed inside the framework tree, so its recorded size is stale.
+    fn sdk_libs_merged(&self, what: &str) {
+        self.base.remeasure_install();
+        tracing::info!("{what} SDK libs installed");
+    }
+
     /// Ensure the SDK libs are downloaded and extracted into the framework's `tools/` dir.
-    #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
     pub async fn ensure_libs(
         &self,
         libs_url: &str,
@@ -495,7 +500,7 @@ impl Esp32Framework {
             tracing::warn!("{variant} SDK is still incomplete after installing the SDK libs");
         }
 
-        tracing::info!("ESP32 SDK libs installed");
+        self.sdk_libs_merged("ESP32");
         Ok(())
     }
 
@@ -505,7 +510,6 @@ impl Esp32Framework {
     /// skeleton package rather than the main `framework-arduinoespressif32-libs`.
     /// This merges the skeleton into the existing `tools/` directory without
     /// clobbering other MCU subdirs.
-    #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
     pub async fn ensure_mcu_libs(&self, libs_url: &str, mcu: &str) -> fbuild_core::Result<()> {
         let root = self.resolved_dir();
         let tools_dir = root.join("tools");
@@ -552,7 +556,7 @@ impl Esp32Framework {
         for mcu_dir in mcu_sdk_dir_candidates(&tools_dir, mcu) {
             if mcu_sdk_complete(&mcu_dir) || merged_skeleton {
                 patch_unless_stamped(&mcu_dir, mcu)?;
-                tracing::info!("{} skeleton libs installed", mcu);
+                self.sdk_libs_merged(mcu);
                 return Ok(());
             }
         }

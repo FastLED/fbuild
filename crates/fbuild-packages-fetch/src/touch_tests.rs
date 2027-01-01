@@ -55,3 +55,27 @@ fn a_claim_expires_so_a_long_lived_daemon_keeps_touching() {
     assert!(!claim_touch(key(), start + TOUCH_INTERVAL / 2));
     assert!(claim_touch(key(), start + TOUCH_INTERVAL));
 }
+
+#[test]
+fn remeasure_install_records_files_merged_after_registration() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let pkg = PackageBase::with_cache_root(
+        "framework",
+        "4.0.0",
+        "https://example.com/framework.zip",
+        "https://example.com/framework.zip",
+        None,
+        CacheSubdir::Platforms,
+        tmp.path(),
+        tmp.path(),
+    );
+    let dir = pkg.install_path();
+    std::fs::create_dir_all(dir.join("tools")).unwrap();
+    std::fs::write(disk_cache::paths::install_complete_sentinel(&dir), b"").unwrap();
+    pkg.record_install_in_disk_cache(&dir, "4.0.0");
+
+    std::fs::write(dir.join("tools/libs.a"), [0u8; 5000]).unwrap();
+    pkg.remeasure_install();
+
+    assert_eq!(pkg.get_info().installed_bytes, Some(5000));
+}
