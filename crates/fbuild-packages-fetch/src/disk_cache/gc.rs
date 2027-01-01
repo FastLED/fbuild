@@ -89,6 +89,10 @@ pub struct GcReport {
     pub leases_reaped: usize,
     pub orphan_files_removed: usize,
     pub orphan_rows_cleaned: usize,
+    /// Trees under `toolchains/` and `platforms/` with no index row. Reported
+    /// only: several installers there never write one, so absence of a row
+    /// does not mean a tree is dead.
+    pub unindexed_dirs: usize,
 }
 
 impl GcReport {
@@ -102,7 +106,7 @@ impl std::fmt::Display for GcReport {
         write!(
             f,
             "GC: freed {} installed ({} bytes), {} archives ({} bytes), \
-             reaped {} leases, {} orphan files, {} orphan rows",
+             reaped {} leases, {} orphan files, {} orphan rows, {} unindexed",
             self.installed_evicted,
             self.installed_bytes_freed,
             self.archives_evicted,
@@ -110,6 +114,7 @@ impl std::fmt::Display for GcReport {
             self.leases_reaped,
             self.orphan_files_removed,
             self.orphan_rows_cleaned,
+            self.unindexed_dirs,
         )
     }
 }
@@ -287,6 +292,9 @@ pub(crate) fn reconcile_with_grace(
         remove_orphan_entries(phase_root, &preserved, &mut report, grace);
     }
     remove_compact_staging(&cache_root, &mut report);
+    for root in super::paths::package_roots(&cache_root) {
+        report_unindexed(&root, &preserved, &mut report);
+    }
 
     Ok(report)
 }
@@ -404,6 +412,30 @@ fn remove_orphan_entries(
             }
         } else if !in_flight(&path, grace) && remove_orphan_leaf(&path, &meta).is_ok() {
             report.orphan_files_removed += 1;
+        }
+    }
+}
+
+/// Count and log the topmost directories under `dir` that no row covers.
+/// Deletes nothing (see [`GcReport::unindexed_dirs`]).
+fn report_unindexed(dir: &Path, preserved: &PreservedPaths, report: &mut GcReport) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let key = fbuild_core::path::normalize_for_key(&path);
+        if preserved.roots.contains(&key) {
+            continue;
+        }
+        if preserved.ancestors.contains(&key) {
+            report_unindexed(&path, preserved, report);
+        } else {
+            tracing::info!("reconcile: no index entry for {}", path.display());
+            report.unindexed_dirs += 1;
         }
     }
 }

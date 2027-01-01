@@ -22,6 +22,7 @@ pub mod index;
 pub mod lease;
 pub mod paths;
 pub mod reclaim;
+mod remeasure;
 
 pub use budget::CacheBudget;
 pub use gc::{BACKGROUND_GC_IDLE_FLOOR, GcPolicy, GcReport};
@@ -122,10 +123,16 @@ impl DiskCache {
         self.index.touch(entry.id)
     }
 
+    /// Store the on-disk size of an entry whose tree has grown or shrunk.
+    pub fn remeasure(&self, entry: &CacheEntry) -> rusqlite::Result<()> {
+        remeasure::remeasure_entry(&self.index, entry)
+    }
+
     /// Run a full GC pass.
     /// Recomputes budgets from current disk space so long-lived processes
     /// don't enforce stale watermarks.
     pub fn run_gc(&self) -> rusqlite::Result<GcReport> {
+        remeasure::remeasure_all(&self.index, &|| true)?;
         let budget = CacheBudget::compute(&self.cache_root);
         gc::run_gc(&self.index, &budget, &GcPolicy::EXPLICIT)
     }
@@ -135,6 +142,7 @@ impl DiskCache {
     /// It never evicts an entry used inside [`BACKGROUND_GC_IDLE_FLOOR`], and
     /// stops before the next eviction once `keep_going` returns `false`.
     pub fn run_background_gc(&self, keep_going: &dyn Fn() -> bool) -> rusqlite::Result<GcReport> {
+        remeasure::remeasure_if_due(&self.index, keep_going)?;
         let budget = CacheBudget::compute(&self.cache_root);
         let policy = GcPolicy {
             idle_floor: BACKGROUND_GC_IDLE_FLOOR,
@@ -474,3 +482,6 @@ mod tests {
 #[cfg(test)]
 #[path = "concurrency_tests.rs"]
 mod concurrency_tests;
+
+#[cfg(test)]
+mod remeasure_tests;

@@ -135,6 +135,11 @@ pub fn evicting_root(cache_root: &Path) -> PathBuf {
     installed_root(cache_root).join(".evicting")
 }
 
+/// The package managers' own install roots, outside the two phase directories.
+pub fn package_roots(cache_root: &Path) -> [PathBuf; 2] {
+    [cache_root.join("toolchains"), cache_root.join("platforms")]
+}
+
 /// Path to the SQLite index: `{cache_root}/index.sqlite`
 pub fn index_path(cache_root: &Path) -> PathBuf {
     cache_root.join("index.sqlite")
