@@ -118,10 +118,15 @@ jobs:
   # no lease, trust `internal`, read-only tenant caches, no repo-cache
   # snapshot. The lease carries trust and the snapshot; hosted fallback is
   # unchanged. Needs GitHub OIDC (id-token: write) for the ledger call.
+  # A `toolchain-cache` board stays hosted on every event: only a hosted run on
+  # main can save the cache that hosted PR runs restore. A Dell slot keeps its
+  # toolchains elsewhere, so its save found no path and no entry ever existed.
+  # (Dell also downloaded these archives at about 1 MB/s.)
   pool:
     name: Select runner
     if: >-
       vars.FORGE_POOL_LABELS != ''
+      && !inputs.toolchain-cache
       && (github.event_name == 'push'
           || github.event_name == 'merge_group'
           || github.event_name == 'workflow_dispatch')
@@ -277,6 +282,7 @@ jobs:
           echo "persistent fbuild cache: $root/cache (zccache $zccache)"
 
       - name: Restore fbuild toolchains
+        id: toolchain-cache
         # A self-hosted slot already has the persistent root: a GHA
         # ~1GB ~/.fbuild/prod/cache restore only warms a directory the
         # build no longer reads (#2410 item 3).
@@ -425,7 +431,10 @@ jobs:
 
       - name: Save fbuild toolchains
         # Default branch only -- see the setup-soldr save-cache note above.
-        if: always() && inputs.toolchain-cache && github.ref == 'refs/heads/main'
+        if: >-
+          always() && inputs.toolchain-cache && github.ref == 'refs/heads/main'
+          && runner.environment != 'self-hosted'
+          && steps.toolchain-cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         uses: actions/cache/save@v5
         with:
