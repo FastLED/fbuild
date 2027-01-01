@@ -73,7 +73,6 @@ class NativeRunnerTests(unittest.TestCase):
         self.assertEqual("always() && github.event_name != 'push'", report["if"])
         self.assertEqual("write", report["permissions"]["issues"])
 
-
     def test_nightly_lints_every_target_and_reports_a_failure(self):
         jobs = load("nightly-platforms.yml")["jobs"]
         lint = jobs["cross-lint"]
