@@ -54,7 +54,7 @@ fn derived_cache_root() -> Option<NormalizedPath> {
     if let Some(resolution) = crate::long_paths::current_resolution() {
         return Some(resolution.cache_root.clone());
     }
-    if let Ok(dir) = std::env::var(crate::CACHE_DIR_ENV) {
+    if let Ok(dir) = std::env::var(crate::running_process::FBUILD_CACHE_DIR_ENV) {
         return Some(NormalizedPath::new(dir));
     }
     crate::try_get_fbuild_root().map(|root| NormalizedPath::new(root.join("cache")))
