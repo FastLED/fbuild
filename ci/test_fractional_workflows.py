@@ -1197,57 +1197,42 @@ class FractionalWorkflowTests(unittest.TestCase):
                     any(fnmatch.fnmatch(name, pattern) for pattern in paths),
                     f"OWNED_FILE {name} is outside the paths filter",
                 )
-        # This bounds the trigger, not the coverage: both hosts must stay
-        # reachable so a dispatch still measures the cross-host union. They are
-        # separate jobs, not matrix legs, so the Windows leg can leave the PR
-        # path (test_platform_boundary_research_windows_leg_leaves_the_pr_path).
-        jobs = workflow["jobs"]
-        self.assertEqual({"inventory", "inventory-windows"}, set(jobs))
-        self.assertEqual(
-            {"linux", "windows"},
-            {job["name"].rsplit("(", 1)[-1].rstrip(")") for job in jobs.values()},
-        )
+        self.assertEqual({"inventory"}, set(workflow["jobs"]))
 
     def test_platform_boundary_research_windows_leg_leaves_the_pr_path(self):
-        # FastLED/fbuild#2413 proposal 1 (windows leg): the matrix ran the same
-        # inventory on a hosted Windows runner (~2m 40s, cold setup-soldr) for
-        # every surface-touching PR, while the Linux leg had already re-derived
-        # it. Split the hosts into separate jobs so the Windows leg can be
-        # bound to the scheduled / dispatched path; the Linux leg keeps the PR
-        # path, and a dispatch still measures the cross-host union.
-        workflow = self.load("platform-boundary-research.yml")
-        trigger = workflow[True]
-        self.assertIn("schedule", trigger)
-        self.assertIn("workflow_dispatch", trigger)
-        jobs = workflow["jobs"]
-        linux, windows = jobs["inventory"], jobs["inventory-windows"]
+        # GEN-050: the PR-triggered workflow names no Windows runner. The
+        # Windows inventory runs inside check-windows.yml, which the nightly,
+        # a dispatch and the release (through ci-full.yml) all reach.
+        linux_workflow = self.load("platform-boundary-research.yml")
+        self.assertIn("schedule", linux_workflow[True])
+        linux = linux_workflow["jobs"]["inventory"]
         self.assertEqual("ubuntu-latest", linux["runs-on"])
-        self.assertEqual("windows-latest", windows["runs-on"])
-        # The PR path must stay un-gated (it is already bounded by `paths:`)
-        # and must not be a matrix, whose legs cannot be gated individually.
         self.assertNotIn("if", linux)
-        self.assertNotIn("strategy", linux)
-        self.assertIn("github.event_name != 'pull_request'", windows["if"])
-
-        # One step source: a bounded leg that drifts from the PR leg would
-        # silently stop proving what the PR leg proves.
-        def normalised(job):
-            dump = yaml.safe_dump(job["steps"], sort_keys=False)
-            for host in ("windows", "linux"):
-                dump = dump.replace(host, "<host>")
-            return dump
-
-        self.assertEqual(normalised(linux), normalised(windows))
-        # Each leg must still ask the walker for ITS host's inventory (the
-        # placeholder survived the normalisation above).
-        self.assertIn("--host-label", normalised(linux))
-        self.assertIn("<host>", normalised(linux))
-        run_step = next(
-            step
-            for step in windows["steps"]
-            if step.get("name") == "Check deterministic inventory"
+        windows_workflow = self.load("check-windows.yml")
+        self.assertEqual(
+            {"workflow_call", "workflow_dispatch"}, set(windows_workflow[True])
         )
-        self.assertIn("--host-label windows", run_step["run"])
+        windows = windows_workflow["jobs"]["inventory"]
+        self.assertEqual("windows-latest", windows["runs-on"])
+        self.assertNotIn("if", windows)
+        self.assertEqual(
+            "./.github/workflows/check-windows.yml",
+            self.load("nightly-platforms.yml")["jobs"]["windows"]["uses"],
+        )
+
+        # The two hosts must keep proving the same thing.
+        def commands(job):
+            return [
+                step["run"].replace("windows", "<host>").replace("linux", "<host>")
+                for step in job["steps"]
+                if "run" in step
+            ]
+
+        self.assertEqual(commands(linux), commands(windows))
+        self.assertIn(
+            "--host-label windows",
+            "\n".join(s.get("run", "") for s in windows["steps"]),
+        )
 
     def test_fast_matrix_matches_selected_boards(self):
         selected = [
