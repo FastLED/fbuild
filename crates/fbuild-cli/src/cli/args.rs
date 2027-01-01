@@ -200,7 +200,11 @@ pub enum Commands {
     ///   * `--output-dir <dir>`: BOTH `report.json` (machine) and
     ///     `report.md` (human, GitHub-friendly tables) side by side
     Symbols {
-        /// ELF file OR project directory.
+        /// ELF file OR project directory. Defaults to the current
+        /// directory, so `fbuild symbols` with no argument reports on
+        /// the project you are standing in, like `fbuild build`
+        /// (FastLED/fbuild#2660).
+        #[arg(value_name = "INPUT", default_value = ".")]
         input: String,
         /// Pick this environment from `build_info.json` and its `<env>` build
         /// subdirectory. Without it a copied project can resolve an ELF by
