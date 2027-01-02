@@ -395,7 +395,7 @@ fn format_days(days: f64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Scan {
     pub(crate) newest: SystemTime,
-    bytes: u64,
+    pub(crate) bytes: u64,
 }
 
 /// [`idle_days`] as a `Duration`, saturating so an absurd gate cannot panic.
