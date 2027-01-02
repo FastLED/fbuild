@@ -66,6 +66,7 @@ if [[ $build_rc -ne 0 ]]; then
     # Full-parallel rustc with debuginfo=2 can OOM small Docker VMs;
     # a -j2 resume finishes the survivors instead of aborting the run.
     log "fbuild build failed (rc=$build_rc), retrying with -j2"
+    # soldr-lint-ci: allow managed-build-defaults -- retry after a small Docker VM ran out of memory
     soldr cargo build --release -j 2 -p fbuild-cli -p fbuild-daemon 2>&1 | tail -20
     build_rc=${PIPESTATUS[0]}
 fi
