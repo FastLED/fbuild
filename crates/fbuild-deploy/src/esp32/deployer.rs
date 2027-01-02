@@ -8,6 +8,7 @@ use fbuild_core::path::NormalizedPath;
 use fbuild_core::Result;
 use fbuild_core::subprocess::run_command;
 
+use super::board_port::{BoardPort, PortHost};
 #[cfg(feature = "espflash-native")]
 use super::parse::parse_hex_offset_u32;
 use super::verify::{
@@ -100,6 +101,9 @@ pub struct Esp32Deployer {
     /// Boots the application after a write that attached with
     /// `--before no-reset`. A field so tests can observe it without a port.
     pub(super) app_reset: super::write_step::AppReset,
+    /// Port enumeration behind [`BoardPort`]. A field so tests can replay a
+    /// USB re-enumeration.
+    pub(super) port_host: PortHost,
 }
 
 /// Default external `esptool write-flash` budget: a full 4 MB flash on a
@@ -166,6 +170,7 @@ impl Esp32Deployer {
             flash_timeout: DEFAULT_FLASH_TIMEOUT,
             skip_flash_size_preflight: false,
             app_reset: std::sync::Arc::new(super::write_step::boot_application),
+            port_host: PortHost::live(),
         }
     }
 
@@ -864,7 +869,8 @@ impl Esp32Deployer {
             ));
         }
 
-        let handover = self.ensure_flash_size_fits(port).await?;
+        let mut board = BoardPort::identify(self.port_host.clone(), port).await?;
+        let handover = self.ensure_flash_size_fits(board.port()).await?;
 
         // Fail loudly if the caller asked for a region whose file isn't
         // on disk. Without this check `build_write_flash_args` would
@@ -889,6 +895,8 @@ impl Esp32Deployer {
 
         #[cfg(feature = "espflash-native")]
         if self.use_native_write {
+            board.follow().await?;
+            let port = board.port();
             let native = self
                 .try_deploy_regions_native(firmware_path, port, regions)
                 .await;
@@ -900,8 +908,9 @@ impl Esp32Deployer {
         }
 
         let result = self
-            .run_write_flash(firmware_path, port, Some(regions), handover)
+            .run_write_flash(firmware_path, &mut board, Some(regions), handover)
             .await?;
+        let port = board.port();
 
         if result.success() {
             Ok(DeploymentResult {
@@ -948,10 +957,13 @@ impl Deployer for Esp32Deployer {
             )
         })?;
 
-        let handover = self.ensure_flash_size_fits(port).await?;
+        let mut board = BoardPort::identify(self.port_host.clone(), port).await?;
+        let handover = self.ensure_flash_size_fits(board.port()).await?;
 
         #[cfg(feature = "espflash-native")]
         if self.use_native_write {
+            board.follow().await?;
+            let port = board.port();
             let native = self.try_deploy_native(firmware_path, port).await;
             if let Some(result) = native_write_or_fallback_outcome(port, "write-flash", native)? {
                 return Ok(result);
@@ -959,8 +971,9 @@ impl Deployer for Esp32Deployer {
         }
 
         let result = self
-            .run_write_flash(firmware_path, port, None, handover)
+            .run_write_flash(firmware_path, &mut board, None, handover)
             .await?;
+        let port = board.port();
 
         if result.success() {
             Ok(DeploymentResult {

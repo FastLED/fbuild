@@ -17,7 +17,7 @@ use serialport::SerialPortType;
 
 /// How long the chip gets to drop the TinyUSB port and re-enumerate
 /// in ROM download mode after the 1200-bps touch.
-const REENUMERATION_DEADLINE: Duration = Duration::from_secs(10);
+pub(super) const REENUMERATION_DEADLINE: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The USB facts of one enumerated serial port that matter here.
@@ -36,6 +36,13 @@ pub(super) fn normalize_usb_serial(serial: &str) -> String {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_uppercase())
         .collect()
+}
+
+/// `serial` normalized, when it is the MAC address Espressif native USB uses
+/// as its serial number.
+pub(super) fn mac_serial(serial: &str) -> Option<String> {
+    let n = normalize_usb_serial(serial);
+    (n.len() == 12 && n.chars().all(|c| c.is_ascii_hexdigit())).then_some(n)
 }
 
 /// The ROM / HWCDC USB-Serial-JTAG peripheral — esptool resets it itself.
@@ -67,10 +74,7 @@ pub(super) fn needs_tinyusb_bootloader_touch(
     if is_usb_serial_jtag_product(product) {
         return false;
     }
-    port.serial.as_deref().is_some_and(|s| {
-        let n = normalize_usb_serial(s);
-        n.len() == 12 && n.chars().all(|c| c.is_ascii_hexdigit())
-    })
+    port.serial.as_deref().and_then(mac_serial).is_some()
 }
 
 /// Pick the port the chip re-enumerated as after the touch: same

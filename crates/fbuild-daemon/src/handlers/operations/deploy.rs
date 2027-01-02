@@ -537,11 +537,12 @@ pub async fn deploy(
         const DEPLOY_PIPELINE_HARD_DEADLINE: std::time::Duration =
             std::time::Duration::from_secs(10 * 60);
         let deploy_pipeline_fut = async {
-            // Populated by the Espressif32 arm with (image_hash, port).
+            // Populated by the Espressif32 arm with (image_hash, requested
+            // port, port the verify ran on).
             // The tail of the closure consults it after `deployer.deploy`
             // returns to record or invalidate the daemon's trusted-hash
             // cache. Other platforms leave it `None`.
-            let mut trusted_hash_update: Option<([u8; 32], String)> = None;
+            let mut trusted_hash_update: Option<([u8; 32], String, Option<String>)> = None;
             // Set by the Espressif32 arm when a TinyUSB bootloader touch moved
             // flashing to a different ROM port: the app comes back on the
             // requested runtime port, so report that one for monitoring.
@@ -734,10 +735,16 @@ pub async fn deploy(
                         }
                         deploy_port = Some(resolved);
                     }
+                    let verify_port = deploy_port.clone();
                     let mut selective_regions: Option<Vec<fbuild_deploy::esp32::FlashRegion>> =
                         None;
-                    if let Some(port) = deploy_port.as_deref() {
-                        match deployer.try_verify_deployment(&deploy_fw, port).await {
+                    if let Some(port) = deploy_port.clone().as_deref() {
+                        // The board can re-enumerate during the verify; the
+                        // write goes to the port it has afterwards.
+                        let (verified, port_now) =
+                            deployer.verify_and_follow(&deploy_fw, port).await?;
+                        deploy_port = Some(port_now);
+                        match verified {
                             Ok(fbuild_deploy::esp32::VerifyOutcome::Match { stdout, stderr }) => {
                                 tracing::info!(
                                     port,
@@ -808,7 +815,7 @@ pub async fn deploy(
                         if let (Some(hash), Some(trust_port)) = (image_hash, trust_port.as_deref())
                         {
                             match &result {
-                                Ok(r) if r.success => {
+                                Ok(r) if r.success && r.port == verify_port => {
                                     ctx_for_deploy
                                         .device_manager
                                         .set_trusted_firmware_hash(trust_port, hash);
@@ -840,7 +847,9 @@ pub async fn deploy(
                     // Stored here so the common tail after the `match`
                     // can reach it without re-threading every arm.
                     // (AVR / other arms leave it `None` → no-op.)
-                    trusted_hash_update = image_hash.zip(trust_port);
+                    trusted_hash_update = image_hash
+                        .zip(trust_port)
+                        .map(|(hash, port)| (hash, port, verify_port));
 
                     Box::new(deployer)
                 }
@@ -1082,9 +1091,11 @@ pub async fn deploy(
             // `trusted_hash_update` as `None` and this block no-ops.
             // Failed or partial deploys clear the cache so the next
             // warm run falls back to the verify-flash path.
-            if let Some((hash, port)) = trusted_hash_update {
+            // So does one that ended on another port: the requested name is no
+            // longer this board's.
+            if let Some((hash, port, verify_port)) = trusted_hash_update {
                 match &result {
-                    Ok(r) if r.success => {
+                    Ok(r) if r.success && r.port == verify_port => {
                         ctx_for_deploy
                             .device_manager
                             .set_trusted_firmware_hash(&port, hash);
@@ -1142,14 +1153,20 @@ pub async fn deploy(
         let port_discovery_owned = deployer_for_recovery
             .as_ref()
             .is_some_and(|deployer| deployer.owns_post_flash_port_discovery());
-        let recovery_port = resolve_recovery_port(
-            port_discovery_owned,
-            deploy_port_str.clone(),
-            deploy_result
-                .as_ref()
-                .ok()
-                .and_then(|result| result.port.clone()),
-        );
+        let deployer_port = deploy_result
+            .as_ref()
+            .ok()
+            .and_then(|result| result.port.clone());
+        // The ESP32 deployer follows a board that renumbers mid-deploy, so the
+        // port it reports is the board's; the requested name may by now belong
+        // to another one.
+        let requested_port = if platform == fbuild_core::Platform::Espressif32 {
+            deployer_port.clone().or(deploy_port_str.clone())
+        } else {
+            deploy_port_str.clone()
+        };
+        let recovery_port =
+            resolve_recovery_port(port_discovery_owned, requested_port, deployer_port);
         if let Some(ref p) = recovery_port {
             // Keep the per-port lease held through recovery. The deployer's probe
             // talks to the OS directly, while WebSocket attach must remain paused
