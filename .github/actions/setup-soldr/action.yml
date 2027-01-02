@@ -102,8 +102,8 @@ inputs:
   cargo-dylint-version:
     description: >
       cargo-dylint version materialized by Soldr in Dylint mode. Empty
-      (default) follows the release the installed soldr ships (6.6.0 for
-      soldr 0.9.68 and later, 6.2.0 before). A hardcoded pin diverges the
+      (default) follows the release the installed soldr ships (6.8.0 for
+      soldr 0.9.72 and later). A hardcoded pin diverges the
       moment the fleet soldr moves, and setup-soldr then refuses to run a
       Dylint the installed soldr cannot materialize (FastLED/fbuild#2530).
     required: false
@@ -111,8 +111,8 @@ inputs:
   dylint-link-version:
     description: >
       dylint-link version materialized by Soldr in Dylint mode. Empty
-      (default) follows the release the installed soldr ships (6.6.0 for
-      soldr 0.9.68 and later, 6.2.0 before).
+      (default) follows the release the installed soldr ships (6.8.0 for
+      soldr 0.9.72 and later).
     required: false
     default: ""
 

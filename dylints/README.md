@@ -11,7 +11,7 @@ module directory under `fbuild_dylints/src/`, with its own README, and any
 
 Run `uv run --script lint` for the full local check. It now includes the real
 workspace Dylint pass after formatting and Clippy; its first run installs the
-pinned Dylint 6.6.0 tools and nightly driver in Soldr’s cache. A single-file
+pinned Dylint 6.8.0 tools and nightly driver in Soldr’s cache. A single-file
 `./lint` invocation runs every custom Dylint on that file's crate (not its
 dependents); a full invocation checks the entire workspace. Local Dylint
 checks the host platform; ordinary PR CI runs the same workspace lints
@@ -215,6 +215,6 @@ libraries = [{ path = "dylints/fbuild_dylints" }]
 ```
 
 so `soldr dylint --all` picks every dylint up automatically. Soldr resolves
-Dylint 6.6.0, `dylint-link`, and the driver for `nightly-2026-11-13` from
+Dylint 6.8.0, `dylint-link`, and the driver for `nightly-2026-11-13` from
 the verified prebuilt catalogue. An absent asset fails preparation instead
 of compiling a tool or driver during CI.

@@ -58,7 +58,7 @@ PIN_FILE_CHANNEL = re.compile(rf"^\s*channel\s*=\s*[\"']?{SELECTOR}", re.IGNOREC
 # Soldr derives the Dylint release from the installed binary; the lint
 # library must track it, or `dylint prepare` installs `rustc-dev` and
 # builds the driver from source (FastLED/fbuild#2530 follow-up).
-DYLINT_RELEASE = "6.6.0"
+DYLINT_RELEASE = "6.8.0"
 DYLINT_CRATE = "dylints/fbuild_dylints/Cargo.toml"
 NIGHTLY_ANY = re.compile(r"\bnightly-\d{4}-\d{2}-\d{2}\b")
 DYLINT_DEP_VERSION = re.compile(

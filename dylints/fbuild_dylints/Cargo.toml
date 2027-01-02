@@ -23,10 +23,10 @@ crate-type = ["cdylib"]
 # function and drops its per-lint `dylint_library!`, so `src/lib.rs` can own
 # the single exported entry point and call every lint's registration.
 # Keep the library and test harness on the repository-wide Dylint release.
-dylint_linting = { version = "=6.6.0", features = ["constituent"] }
+dylint_linting = { version = "=6.8.0", features = ["constituent"] }
 
 [dev-dependencies]
-dylint_testing = "=6.6.0"
+dylint_testing = "=6.8.0"
 # Linked into the UI fixtures of the lints that match these crates' items, with
 # the major versions the workspace uses.
 reqwest = { version = "0.12", default-features = false, features = ["blocking"] }

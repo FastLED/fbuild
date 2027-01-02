@@ -95,7 +95,7 @@ Two harness traps the numbers exposed:
 
 * `soldr cargo test --manifest-path Cargo.toml` also builds the `ui` harness,
   which needs `DYLINT_DRIVER_PATH`; without it the run dies after ~25 s in
-  `failed to run custom build command for dylint_driver v6.6.0`. Export the
+  `failed to run custom build command for dylint_driver v6.8.0`. Export the
   variable (as above) for *any* crate-level `cargo test`, not just `--test ui`.
 * `--manifest-path` is resolved against the caller's cwd, so the README recipe
   only works from inside `dylints/fbuild_dylints`; from the repository root pass
