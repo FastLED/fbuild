@@ -309,10 +309,11 @@ implies `buildfs`) unless `--no-build` asks for the existing file as-is, and an
 image larger than the partition is refused before the flasher runs.
 
 The flash goes through the same `esptool` deployer `fbuild deploy` uses, with
-the board's own flash mode/frequency/size and the esptool the build resolved. A
-running daemon is asked to preempt the port first, so a monitor session does not
-turn the flash into a "port busy" failure. With no `--port`, the only detected
-serial port is used; several ports is an error naming them, never a guess.
+the board's own flash mode/frequency/size and the esptool the build resolved. The
+board is leased from a running daemon until the command exits. A board another
+workflow has leased is refused; pass `--lease-id <id>` if the lease is yours.
+With no `--port`, the only detected serial port is used; several ports is an
+error naming them, never a guess.
 
 `--verify` reads the region back with `esptool verify-flash` after writing, so
 success means the device holds exactly this image rather than only that esptool
@@ -371,7 +372,7 @@ known limitations.
 | `fbuild device list` | List connected devices. |
 | `fbuild device status <port>` | Show detailed device status. |
 | `fbuild device lease <port>` | Acquire a device lease. |
-| `fbuild device release <port>` | Release a device lease. |
+| `fbuild device release <port>` | Release your leases on a device; `--lease-id <id>` for one lease, `--force` for everyone's. |
 | `fbuild device take <port> --reason <text>` | Preempt the current holder. |
 | `fbuild daemon status` | Show daemon status, including the daemon's resident memory and peak (`Memory:` line; omitted on hosts that cannot report it — FastLED/fbuild#1785). |
 | `fbuild daemon stop` | Stop the daemon gracefully. |
@@ -417,10 +418,31 @@ lease follows the USB serial number across port renumbering: a queued
 longer exists, and a caller still naming the pre-renumber port is told the new
 one (with the lease holder) rather than being admitted past the lease.
 
-Exclusive leases survive daemon restarts within the same cache root. Use
-`fbuild device release <port> --lease-id <id>` to release the original lease,
-even while the board is unplugged. Add `--ttl-seconds <seconds>` at acquisition
-to set an automatic expiration for the reservation.
+Every exclusive lease records an owner: a process id with its start time, the
+directory the command ran in, and an optional `--owner-label`. The daemon refuses
+a lease or takeover without a running owner process. `fbuild device lease` exits
+at once, so its own pid would be useless; it names the nearest parent process
+that is not a shell or a launcher such as `uv`, and prints which one it chose.
+Pass `--owner-pid <pid>` to name another. `fbuild device list` shows the owner,
+description and expiry of every exclusive lease.
+
+**A lease ends when its owner process exits**, when `--ttl-seconds` runs out, or
+when it is released, whichever comes first. The start time keeps a reused pid
+from holding a board. A script that leases a board for work that outlives it
+must therefore pass the `--owner-pid` of a process that lives long enough.
+
+`fbuild device release <port>` releases only the leases of the calling owner: the
+same process and the same `--owner-label`. Agents that share one process must use
+labels to be told apart. The command fails if someone else holds the board, unless
+`--force` is given. To release one lease, even while the board is unplugged, use
+`fbuild device release <port> --lease-id <id>`. `device take` accepts
+`--description` and `--ttl-seconds`, and prints the new lease id and the owner it
+took the board from. `lease`, `release` and `take` exit non-zero when refused.
+
+Exclusive leases survive daemon restarts within the same cache root, and the same
+rule then decides whether they still hold. A lease saved by an fbuild that did not
+record owners has none, and lasts until it is released or expires. A CLI that old
+cannot lease or take a board from a newer daemon; the refusal says to upgrade.
 
 Fail-fast is the default. `fbuild deploy --lease-wait <seconds>` instead joins a
 per-port FIFO queue: the deploy waits for the holder to release, then proceeds in

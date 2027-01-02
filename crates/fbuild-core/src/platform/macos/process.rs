@@ -157,6 +157,50 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
 }
 
+/// Facts from `proc_pidinfo(PROC_PIDTBSDINFO)`.
+pub(crate) fn process_info(pid: u32) -> Option<crate::platform::process::ProcessInfo> {
+    // `sys/proc.h`: awaiting collection by its parent.
+    const SZOMB: u32 = 5;
+    let native_pid = i32::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is `size` bytes and the kernel writes at most that
+    // many. The argument `1` asks for uncollected processes too.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            native_pid,
+            libc::PROC_PIDTBSDINFO,
+            1,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: a full-size reply initializes the whole struct.
+    let info = unsafe { info.assume_init() };
+    let text = |chars: &[libc::c_char]| {
+        let bytes: Vec<u8> = chars
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    // `pbi_name` is the longer form and is empty for some processes.
+    let name = Some(text(&info.pbi_name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| text(&info.pbi_comm));
+    Some(crate::platform::process::ProcessInfo {
+        pid,
+        parent_pid: (info.pbi_ppid != 0).then_some(info.pbi_ppid),
+        name,
+        start_stamp: format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec),
+        exited: info.pbi_status == SZOMB,
+    })
+}
+
 pub(crate) fn pid_executable_path(pid: u32) -> Option<NormalizedPath> {
     // allow-direct-spawn: selected process implementation querying native PID image metadata.
     let output = std::process::Command::new("/bin/ps")

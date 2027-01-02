@@ -16,6 +16,7 @@ fn args() -> UploadfsArgs {
         no_build: false,
         port: None,
         baud: None,
+        lease_id: None,
         verify: false,
         json: false,
     }
@@ -217,4 +218,32 @@ fn esp8266_region_argv_targets_the_chip_and_strips_the_mapping() {
         !argv.iter().any(|a| a.starts_with("0x40")),
         "the CPU-mapped address leaked into esptool argv: {argv:?}"
     );
+}
+
+/// `uploadfs` opens the port itself, so a board leased by another workflow has
+/// to stop it here. It used to take the lease from the holder without a word
+/// (FastLED/fbuild#2817).
+#[test]
+fn a_board_leased_by_another_workflow_is_refused() {
+    let response = serde_json::from_value(serde_json::json!({
+        "success": false,
+        "lease_id": null,
+        "lease_type": null,
+        "message": "device 'COM3' already has exclusive lease held by pid 42",
+        "conflict": {
+            "port": "COM3", "device_id": "1234:5678", "description": "board",
+            "holder": {
+                "lease_id": "theirs", "client_id": "c", "lease_type": "exclusive",
+                "description": "pin test", "acquired_at": 1.0
+            }
+        }
+    }))
+    .unwrap();
+    let message = check_reservation("COM3", &response, None)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("pid 42"), "{message}");
+    assert!(message.contains("--lease-id"), "{message}");
+    assert!(check_reservation("COM3", &response, Some("other")).is_err());
+    assert!(check_reservation("COM3", &response, Some("theirs")).is_ok());
 }

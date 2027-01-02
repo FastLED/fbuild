@@ -33,6 +33,11 @@ while traversing. The volume root is validated without changing its ACL.
 Callers retain layout policy and must not use this operation to claim foreign
 or explicitly configured cache directories.
 
+`process` owns process identity facts: `process_info(pid)` reports the parent,
+name and an opaque start stamp, and `process_is_gone(pid, stamp)` uses the
+stamp so a reused pid is not mistaken for the recorded process. Which process
+owns something, and what happens when it exits, stay with the callers.
+
 `process` also owns resident-memory facts: `resident_memory(pid)` returns the
 current resident set and, where the host tracks one, the peak. Linux reads
 `VmRSS`/`VmHWM` from `/proc/<pid>/status`, macOS asks `proc_pidinfo` and takes

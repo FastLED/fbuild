@@ -1,7 +1,9 @@
 //! Device discovery and management handlers.
 
 use crate::context::DaemonContext;
-use crate::device_manager::{DeviceLease, DeviceLeaseError, DeviceState, LeaseType};
+use crate::device_manager::{
+    DeviceLease, DeviceLeaseError, DeviceState, ExclusiveGrant, LeaseOwner, LeaseType,
+};
 use crate::models::{
     DeviceInfo, DeviceLeaseConflict, DeviceLeaseInfo, DeviceLeaseRequest, DeviceLeaseResponse,
     DeviceListResponse, DevicePreemptRequest, DevicePreemptResponse, DeviceReleaseRequest,
@@ -114,21 +116,33 @@ pub async fn device_lease(
     // Ensure devices are refreshed
     state.refresh_devices_and_broadcast_serial_moves().await;
 
+    let owner = LeaseOwner::from_claim(req.owner.as_ref());
     let result = match req.lease_type.as_str() {
-        "exclusive" => state.device_manager.acquire_exclusive_with_ttl(
-            &port,
-            &client_id,
-            &req.description,
-            req.track_serial,
-            req.ttl_seconds,
-        ),
+        "exclusive" => owner.and_then(|owner| {
+            state.device_manager.acquire_exclusive_for(
+                &port,
+                ExclusiveGrant {
+                    client_id: &client_id,
+                    description: &req.description,
+                    track_serial: req.track_serial,
+                    ttl_seconds: req.ttl_seconds,
+                    owner,
+                },
+            )
+        }),
         "monitor" if req.ttl_seconds.is_some() => Err(DeviceLeaseError::TtlRequiresExclusive),
-        "monitor" => state.device_manager.acquire_monitor(
-            &port,
-            &client_id,
-            &req.description,
-            req.track_serial,
-        ),
+        // A monitor lease reserves nothing, so it may stay anonymous; an
+        // owner that is named must still be a running process.
+        "monitor" => match (owner, &req.owner) {
+            (Err(error), Some(_)) => Err(error),
+            (owner, _) => state.device_manager.acquire_monitor(
+                &port,
+                &client_id,
+                &req.description,
+                req.track_serial,
+                owner.ok(),
+            ),
+        },
         other => Err(DeviceLeaseError::InvalidLeaseType {
             lease_type: other.to_string(),
         }),
@@ -167,7 +181,12 @@ pub async fn device_release(
             .release_lease(&lease_id)
             .map(|()| 1usize)
     } else {
-        state.device_manager.release_device_leases(&port)
+        // A caller that names no running process owns none of the leases, so
+        // only expired ones (or, with `force`, all of them) go.
+        let caller = LeaseOwner::from_claim(req.owner.as_ref()).ok();
+        state
+            .device_manager
+            .release_device_leases(&port, caller.as_ref(), req.force)
     };
 
     match result {
@@ -195,20 +214,37 @@ pub async fn device_preempt(
     // Refresh first
     state.refresh_devices_and_broadcast_serial_moves().await;
 
-    match state
-        .device_manager
-        .preempt_device(&port, &client_id, &req.reason)
-    {
-        Ok((lease, preempted_client_id)) => Json(DevicePreemptResponse {
+    let default_description = format!("preempted: {}", req.reason);
+    let result = LeaseOwner::from_claim(req.owner.as_ref()).and_then(|owner| {
+        state.device_manager.preempt_device(
+            &port,
+            &req.reason,
+            ExclusiveGrant {
+                client_id: &client_id,
+                description: if req.description.is_empty() {
+                    &default_description
+                } else {
+                    &req.description
+                },
+                track_serial: false,
+                ttl_seconds: req.ttl_seconds,
+                owner,
+            },
+        )
+    });
+    match result {
+        Ok((lease, preempted)) => Json(DevicePreemptResponse {
             success: true,
             lease_id: Some(lease.lease_id),
-            preempted_client_id,
+            preempted_client_id: preempted.as_ref().map(|lease| lease.client_id.clone()),
+            preempted: preempted.as_ref().map(lease_info),
             message: format!("device '{}' preempted: {}", port, req.reason),
         }),
         Err(msg) => Json(DevicePreemptResponse {
             success: false,
             lease_id: None,
             preempted_client_id: None,
+            preempted: None,
             message: msg.message(),
         }),
     }
@@ -225,6 +261,8 @@ fn lease_info(lease: &DeviceLease) -> DeviceLeaseInfo {
         description: lease.description.clone(),
         acquired_at: lease.acquired_at,
         track_serial: lease.track_serial,
+        expires_at: lease.expires_at,
+        owner: lease.owner.clone(),
     }
 }
 
@@ -258,7 +296,7 @@ mod tests {
             .acquire_exclusive("COM3", "pid 100 alice", "deploy", true)
             .unwrap();
         manager
-            .acquire_monitor("COM3", "pid 200 bob", "monitor", false)
+            .acquire_monitor("COM3", "pid 200 bob", "monitor", false, None)
             .unwrap();
 
         let state = manager.get_device_status("COM3").unwrap();
@@ -313,5 +351,46 @@ mod tests {
         assert_eq!(conflict.holder.client_id, "pid 400 dave");
         assert_eq!(conflict.holder.description, "first deploy");
         assert_eq!(conflict.holder.lease_type, "exclusive");
+    }
+
+    /// Bodies sent by an fbuild CLI that predates lease owners.
+    #[tokio::test]
+    async fn a_client_that_names_no_owner_cannot_lease_or_take_a_board() {
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(DaemonContext::new(0, shutdown_tx, "unknown".to_string()));
+        let lease = serde_json::json!({
+            "lease_type": "exclusive", "description": "d", "track_serial": false,
+            "ttl_seconds": null
+        });
+        let Json(response) = device_lease(
+            State(Arc::clone(&ctx)),
+            Path("COM-TEST".to_string()),
+            Json(serde_json::from_value(lease).unwrap()),
+        )
+        .await;
+        assert!(!response.success);
+        assert!(
+            response.message.contains("must be upgraded"),
+            "{}",
+            response.message
+        );
+
+        let take = serde_json::json!({"reason": "r"});
+        let Json(response) = device_preempt(
+            State(Arc::clone(&ctx)),
+            Path("COM-TEST".to_string()),
+            Json(serde_json::from_value(take).unwrap()),
+        )
+        .await;
+        assert!(!response.success);
+        assert!(
+            response.message.contains("owner.pid"),
+            "{}",
+            response.message
+        );
+
+        // The same body still decodes for release, without `force`.
+        let release: DeviceReleaseRequest = serde_json::from_str("{}").unwrap();
+        assert!(!release.force && release.owner.is_none());
     }
 }
