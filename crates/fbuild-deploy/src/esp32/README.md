@@ -9,6 +9,9 @@ Module layout:
   implementation.
 - `deployer.rs` — esptool/native-flasher invocation, stub upload, reset-after-
   flash handshake.
+- `board_port.rs` — keeps a deploy on the same board when its native USB port
+  re-enumerates between two esptool runs: looks the board up by USB serial
+  before each run and waits (bounded) for it to return.
 - `image.rs` — bootloader / partition-table / firmware region layout helpers
   (offsets, padding, MD5 derivation).
 - `qemu.rs` — QEMU flash-image assembly path (`fbuild test-emu` against the

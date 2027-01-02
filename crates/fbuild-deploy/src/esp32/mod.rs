@@ -11,6 +11,8 @@
 //!
 //! * `deployer` — [`Esp32Deployer`], [`EsptoolParams`], esptool argv,
 //!   verify/write paths, and the [`crate::Deployer`] impl.
+//! * `board_port` — follows the board by USB serial from one esptool run to
+//!   the next, across a re-enumeration.
 //! * `verify`   — `FlashRegion`, `RegionVerifyResult`, `VerifyOutcome`,
 //!   and the `parse_verify_regions` helper.
 //! * `region`   — single file-at-offset flash/verify for `fbuild uploadfs`
@@ -33,6 +35,9 @@
 //! All submodules are private; only the types re-exported below form
 //! the public API.
 
+mod board_port;
+#[cfg(test)]
+mod board_port_tests;
 mod deployer;
 #[cfg(test)]
 mod deployer_containment_tests;

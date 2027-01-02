@@ -28,6 +28,7 @@ use std::time::Duration;
 use fbuild_core::Result;
 use fbuild_core::subprocess::{ToolOutput, run_command};
 
+use super::board_port::BoardPort;
 use super::deployer::Esp32Deployer;
 use super::flash_size::ProbeHandover;
 use super::verify::FlashRegion;
@@ -50,28 +51,30 @@ impl Esp32Deployer {
     pub(super) async fn run_write_flash(
         &self,
         firmware_path: &Path,
-        port: &str,
+        board: &mut BoardPort,
         regions: Option<&[FlashRegion]>,
         handover: ProbeHandover,
     ) -> Result<ToolOutput> {
+        board.follow().await?;
         let before = handover.before_reset(&self.before_reset).to_string();
         let result = self
-            .exec_write_flash(firmware_path, port, regions, &before)
+            .exec_write_flash(firmware_path, board.port(), regions, &before)
             .await?;
         if before == self.before_reset {
             return Ok(result);
         }
         if result.success() {
-            return Ok(self.boot_after_handover(port, result).await);
+            return Ok(self.boot_after_handover(board.port(), result).await);
         }
         tracing::warn!(
-            port,
+            port = board.port(),
             "write-flash could not attach to the flash-id handover (exit {}); \
              retrying with --before {}",
             result.exit_code,
             self.before_reset
         );
-        self.exec_write_flash(firmware_path, port, regions, &self.before_reset)
+        board.follow().await?;
+        self.exec_write_flash(firmware_path, board.port(), regions, &self.before_reset)
             .await
     }
 
