@@ -54,9 +54,11 @@ fn is_one_of(process: &ProcessInfo, names: &[&str]) -> bool {
 
 /// Pick the owner from `ancestors`, nearest first.
 fn choose_ancestor(ancestors: &[ProcessInfo]) -> Option<&ProcessInfo> {
+    /// The kernel's first process, which is pid 1 in a container too.
+    const FIRST_PROCESS: u32 = 1;
     let below_root = ancestors
         .iter()
-        .position(|process| process.pid == 1 || is_one_of(process, ROOTS))
+        .position(|process| process.pid == FIRST_PROCESS || is_one_of(process, ROOTS))
         .map_or(ancestors, |root| &ancestors[..root]);
     below_root
         .iter()
