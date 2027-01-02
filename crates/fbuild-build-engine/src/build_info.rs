@@ -219,22 +219,8 @@ impl BuildInfo {
 /// stem doesn't end in `size` (rare — bare `size` on PATH), returns
 /// `<parent>/<target>` preserving any extension.
 pub fn derive_gcc_tool_path(size_path: &Path, target: &str) -> PathBuf {
-    let parent = size_path.parent().unwrap_or(Path::new("."));
-    let stem = size_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let new_stem = if let Some(prefix) = stem.strip_suffix("size") {
-        format!("{prefix}{target}")
-    } else {
-        target.to_string()
-    };
-    match size_path.extension() {
-        Some(ext) if !ext.is_empty() => {
-            parent.join(format!("{new_stem}.{}", ext.to_string_lossy()))
-        }
-        _ => parent.join(new_stem),
-    }
+    fbuild_core::platform::executable::tool_sibling_or_rename(size_path, "size", target)
+        .into_path_buf()
 }
 
 /// Build the PIO-shape `aliases` block. Keys match PlatformIO's

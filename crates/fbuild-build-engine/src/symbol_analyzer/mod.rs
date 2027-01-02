@@ -138,25 +138,8 @@ pub fn read_defined_symbol_names(elf_path: &Path) -> Result<std::collections::BT
 /// an `nm` binary. e.g. `xtensa-esp32s3-elf-nm` → prefix
 /// `xtensa-esp32s3-elf-`, so `xtensa-esp32s3-elf-c++filt` can be derived.
 pub fn derive_cppfilt_path(nm_path: &Path) -> PathBuf {
-    let parent = nm_path.parent().unwrap_or(Path::new("."));
-    let stem = nm_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let ext = nm_path
-        .extension()
-        .map(|e| e.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let cppfilt_stem = if let Some(prefix) = stem.strip_suffix("nm") {
-        format!("{prefix}c++filt")
-    } else {
-        "c++filt".to_string()
-    };
-    if ext.is_empty() {
-        parent.join(cppfilt_stem)
-    } else {
-        parent.join(format!("{cppfilt_stem}.{ext}"))
-    }
+    fbuild_core::platform::executable::tool_sibling_or_rename(nm_path, "nm", "c++filt")
+        .into_path_buf()
 }
 
 /// Find the map file that matches an ELF. PlatformIO writes

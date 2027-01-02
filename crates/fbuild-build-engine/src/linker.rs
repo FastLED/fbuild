@@ -727,19 +727,8 @@ impl LinkerBase {
     /// All GCC cross-toolchains use the same prefix convention:
     /// `arm-none-eabi-size` → `arm-none-eabi-nm`, `avr-size` → `avr-nm`.
     pub fn nm_path_from_size_path(size_path: &Path) -> PathBuf {
-        let stem = size_path.file_stem().unwrap_or_default().to_string_lossy();
-        let nm_stem = if let Some(prefix) = stem.strip_suffix("size") {
-            format!("{prefix}nm")
-        } else {
-            "nm".to_string()
-        };
-        let parent = size_path.parent().unwrap_or(Path::new("."));
-        let ext = size_path.extension().unwrap_or_default();
-        if ext.is_empty() {
-            parent.join(&nm_stem)
-        } else {
-            parent.join(format!("{nm_stem}.{}", ext.to_string_lossy()))
-        }
+        fbuild_core::platform::executable::tool_sibling_or_rename(size_path, "size", "nm")
+            .into_path_buf()
     }
 
     /// Convert ELF to firmware using objcopy (shared by AVR and Teensy).

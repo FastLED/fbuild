@@ -162,6 +162,48 @@ pub fn split_tool_suffix(file_name: &str) -> (&str, &str) {
     (file_name, "")
 }
 
+/// Replace the tool-name suffix on `anchor`'s file stem with `target`,
+/// keeping the directory and the executable suffix.
+///
+/// GCC cross-toolchains name every tool with one prefix, so
+/// `arm-none-eabi-nm` and `arm-none-eabi-objdump` sit side by side, and an
+/// APE tool keeps its spelling (`...-nm.com` -> `...-objdump.com`). This is
+/// the one spelling of that derivation: the build-info writer, the linker,
+/// the symbol analyzer and the CLI ask here instead of each carrying its own
+/// copy (FastLED/fbuild#2671).
+///
+/// `None` when the stem does not end in `anchor_suffix` -- callers that have
+/// a fallback say what it is, so a bare `size` can still map to `nm`.
+#[must_use]
+pub fn tool_sibling(anchor: &Path, anchor_suffix: &str, target: &str) -> Option<NormalizedPath> {
+    let stem = anchor
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prefix = stem.strip_suffix(anchor_suffix)?;
+    Some(tool_with_stem(anchor, format!("{prefix}{target}")))
+}
+
+/// [`tool_sibling`] with the fallback every caller uses: an anchor whose stem
+/// does not carry `anchor_suffix` still yields `target` in the same
+/// directory (`/usr/bin/size` -> `/usr/bin/nm`).
+#[must_use]
+pub fn tool_sibling_or_rename(anchor: &Path, anchor_suffix: &str, target: &str) -> NormalizedPath {
+    tool_sibling(anchor, anchor_suffix, target)
+        .unwrap_or_else(|| tool_with_stem(anchor, target.to_owned()))
+}
+
+/// `anchor`'s directory plus `stem`, keeping `anchor`'s executable suffix.
+fn tool_with_stem(anchor: &Path, stem: String) -> NormalizedPath {
+    let parent = anchor.parent().unwrap_or_else(|| Path::new("."));
+    match anchor.extension() {
+        Some(ext) if !ext.is_empty() => {
+            NormalizedPath::new(parent.join(format!("{stem}.{}", ext.to_string_lossy())))
+        }
+        _ => NormalizedPath::new(parent.join(stem)),
+    }
+}
+
 /// Return a path that still names the loaded image after the launch path is
 /// replaced, when this host exposes one.
 ///
@@ -375,5 +417,58 @@ mod tests {
             let error = super::current_image_sibling(invalid).expect_err("reject non-sibling path");
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn tool_sibling_replaces_the_tool_name_on_the_file_stem() {
+        assert_eq!(
+            super::tool_sibling(std::path::Path::new("/t/bin/avr-size"), "size", "nm"),
+            Some(NormalizedPath::new("/t/bin/avr-nm"))
+        );
+        assert_eq!(
+            super::tool_sibling(
+                std::path::Path::new("/t/bin/xtensa-esp32s3-elf-nm"),
+                "nm",
+                "c++filt"
+            ),
+            Some(NormalizedPath::new("/t/bin/xtensa-esp32s3-elf-c++filt"))
+        );
+        // A bare tool name carries an empty prefix, not a broken one.
+        assert_eq!(
+            super::tool_sibling(std::path::Path::new("/usr/bin/size"), "size", "nm"),
+            Some(NormalizedPath::new("/usr/bin/nm"))
+        );
+    }
+
+    #[test]
+    fn tool_sibling_keeps_the_executable_suffix() {
+        assert_eq!(
+            super::tool_sibling(
+                std::path::Path::new("/t/bin/xtensa-esp32s3-elf-size.com"),
+                "size",
+                "objdump"
+            ),
+            Some(NormalizedPath::new("/t/bin/xtensa-esp32s3-elf-objdump.com"))
+        );
+        assert_eq!(
+            super::tool_sibling(
+                std::path::Path::new("t/xtensa-esp32s3-elf-nm.exe"),
+                "nm",
+                "objdump"
+            ),
+            Some(NormalizedPath::new("t/xtensa-esp32s3-elf-objdump.exe"))
+        );
+    }
+
+    #[test]
+    fn tool_sibling_declines_an_anchor_naming_another_tool() {
+        assert_eq!(
+            super::tool_sibling(std::path::Path::new("/t/bin/avr-gcc"), "size", "nm"),
+            None
+        );
+        assert_eq!(
+            super::tool_sibling_or_rename(std::path::Path::new("/t/bin/avr-gcc"), "size", "nm"),
+            NormalizedPath::new("/t/bin/nm")
+        );
     }
 }
