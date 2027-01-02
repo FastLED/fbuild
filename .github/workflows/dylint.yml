@@ -149,7 +149,7 @@ jobs:
           ci-tests: true
           dylint-toolchain: nightly-2026-11-13
           # Leave the Dylint release unpinned: setup-soldr derives it from
-          # the installed soldr (6.6.0 for soldr >= 0.9.68) and refuses a
+          # the installed soldr (6.8.0 for soldr >= 0.9.72) and refuses a
           # stale pin the installed soldr cannot materialize
           # (FastLED/fbuild#2530).
           linker: platform-default

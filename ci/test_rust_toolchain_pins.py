@@ -111,7 +111,7 @@ class RustToolchainPinTests(unittest.TestCase):
     def test_stale_dylint_nightly_in_a_readme_is_rejected(self) -> None:
         failures = check_rust_toolchain_pins.validate_discovered_pins(
             "dylints/fbuild_dylints/src/example/README.md",
-            "Pinned to `nightly-2026-08-15` and Dylint 6.6.0.\n",
+            "Pinned to `nightly-2026-08-15` and Dylint 6.8.0.\n",
         )
 
         self.assertEqual(
@@ -139,7 +139,7 @@ class RustToolchainPinTests(unittest.TestCase):
         self.assertEqual(
             failures,
             [
-                "lint library Dylint release 6.2.0 != 6.6.0 in "
+                "lint library Dylint release 6.2.0 != 6.8.0 in "
                 "dylints/fbuild_dylints/Cargo.toml:1"
             ],
         )

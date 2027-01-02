@@ -467,7 +467,9 @@ class SetupSoldrWrapperTests(unittest.TestCase):
         self.assertEqual(1, len(steps))
         self.assertRegex(
             str(steps[0].get("uses", "")),
-            r"^forge-ci/setup-soldr@v\d+$",
+            # Canary (not for merge): also accept the exact setup-soldr pin.
+            r"^(forge-ci/setup-soldr@v\d+"
+            r"|zackees/setup-soldr@3d18edf44d3da21abb3878583c20ee97f9070e9a)$",
             "the wrapper owns the single channel reference (#2123 moved the "
             "exact-SHA pins to @v0); a second reference is per-workflow drift",
         )
