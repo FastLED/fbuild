@@ -20,6 +20,7 @@ use regex::Regex;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use tree_sitter::{Node, Parser};
 use walkdir::WalkDir;
@@ -1000,12 +1001,29 @@ fn prototype_from_function_definition(
         .filter(|parent| parent.kind() == "template_declaration")
         .unwrap_or(node);
     let body = node.child_by_field_name("body")?;
-    let signature_start = signature_node.start_byte();
-    let signature = source.get(signature_start..body.start_byte())?;
     let parameter_list = find_descendant_kind(node, "parameter_list")?;
-    let params_start = parameter_list.start_byte().checked_sub(signature_start)?;
-    let params_end = parameter_list.end_byte().checked_sub(signature_start)?;
-    let signature = strip_default_arguments(signature, params_start, params_end);
+    let params = parameter_list.byte_range();
+    // Comments go first: the signature is joined onto one line below, where a
+    // `//` would swallow the rest of it, and the default-argument scan would
+    // read a comment's commas, brackets and quotes as code.
+    let mut signature = text_without_comments(
+        signature_node,
+        source,
+        signature_node.start_byte()..params.start,
+    )?;
+    let params_start = signature.len();
+    signature.push_str(&text_without_comments(
+        signature_node,
+        source,
+        params.clone(),
+    )?);
+    let params_end = signature.len();
+    signature.push_str(&text_without_comments(
+        signature_node,
+        source,
+        params.end..body.start_byte(),
+    )?);
+    let signature = strip_default_arguments(&signature, params_start, params_end);
     let signature = normalize_signature(&signature)?;
 
     if signature.contains("::") || signature.starts_with('#') {
@@ -1016,6 +1034,39 @@ fn prototype_from_function_definition(
     }
 
     Some(signature)
+}
+
+/// The `range` of `source`, each comment under `root` replaced by one space (as
+/// the C++ translation phases do, so the tokens around it stay apart). Uses the
+/// parse tree, so comment markers inside literals are left alone.
+fn text_without_comments(root: Node<'_>, source: &str, range: Range<usize>) -> Option<String> {
+    let mut comments = Vec::new();
+    collect_comment_ranges(root, &range, &mut comments);
+
+    let mut text = String::new();
+    let mut copied_to = range.start;
+    for comment in comments {
+        text.push_str(source.get(copied_to..comment.start)?);
+        text.push(' ');
+        copied_to = comment.end;
+    }
+    text.push_str(source.get(copied_to..range.end)?);
+    Some(text)
+}
+
+/// Comments that lie inside `range`, in source order.
+fn collect_comment_ranges(node: Node<'_>, range: &Range<usize>, out: &mut Vec<Range<usize>>) {
+    if node.end_byte() <= range.start || node.start_byte() >= range.end {
+        return;
+    }
+    if node.kind() == "comment" {
+        out.push(node.byte_range());
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_comment_ranges(child, range, out);
+    }
 }
 
 fn is_arduino_entry_point_signature(signature: &str) -> bool {
@@ -1201,3 +1252,6 @@ mod tests;
 
 #[cfg(test)]
 mod tests_include_hoisting;
+
+#[cfg(test)]
+mod tests_prototype_comments;
