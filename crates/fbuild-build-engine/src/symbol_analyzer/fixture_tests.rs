@@ -414,3 +414,34 @@ async fn the_checker_names_what_is_wrong() {
     report.symbols[0].output_section = Some(".gone".to_string());
     assert!(check_report(&report)[0].contains("not an allocated section"));
 }
+
+/// The report names what produced the rows (FastLED/fbuild#2680): an
+/// in-process ELF parse says so in the header and in every row, and the
+/// markdown sidecar repeats it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_report_names_the_symbol_table_it_was_read_from() {
+    let report = report("uno", false).await;
+    assert_eq!(
+        report.symbol_source.as_deref(),
+        Some(fbuild_core::symbol_analysis::SYMBOL_SOURCE_ELF)
+    );
+    assert!(!report.symbols.is_empty());
+    assert!(
+        report
+            .symbols
+            .iter()
+            .all(|s| s.source == "elf" || s.source == "map-derived"),
+        "rows: {:?}",
+        report.symbols.iter().map(|s| &s.source).collect::<Vec<_>>()
+    );
+    assert!(
+        format_text_report(&report, 5).contains("Symbols from: elf"),
+        "{}",
+        format_text_report(&report, 5)
+    );
+    assert!(
+        format_markdown_report(&report, 5).contains("- **Symbols from**: `elf`"),
+        "{}",
+        format_markdown_report(&report, 5)
+    );
+}

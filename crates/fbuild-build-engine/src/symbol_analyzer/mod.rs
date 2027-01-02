@@ -269,6 +269,11 @@ pub async fn analyze_elf(cfg: AnalyzeConfig<'_>) -> Result<FineGrainedSymbolMap>
     );
 
     map.demangler = Some(demangler);
+    // Which tool produced the rows, on the report itself (FastLED/fbuild#2680):
+    // `--nm` parses an external `nm`, otherwise the ELF's own symbol table is
+    // read, and the two are not interchangeable.
+    let nm_named = cfg.nm_path.map(|p| p.to_string_lossy().into_owned());
+    map.name_symbol_source(nm_named.as_deref());
     for symbol in &mut map.symbols {
         if inferred.get(&(symbol.address, symbol.mangled.clone())) == Some(&symbol.size) {
             symbol.size_inferred = true;
@@ -579,6 +584,9 @@ pub fn format_text_report(map: &FineGrainedSymbolMap, top_n: usize) -> String {
     ));
     if let Some(ref m) = map.map_path {
         lines.push(format!("Map file: {m}"));
+    }
+    if let Some(ref source) = map.symbol_source {
+        lines.push(format!("Symbols from: {source}"));
     }
     if lacks_cross_reference_table(map) {
         lines.push(NO_CREF_TABLE_NOTICE.to_string());

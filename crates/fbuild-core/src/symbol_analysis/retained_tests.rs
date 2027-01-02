@@ -62,6 +62,7 @@ fn map_with(
     roots: Vec<RetentionRoot>,
 ) -> FineGrainedSymbolMap {
     FineGrainedSymbolMap {
+        symbol_source: None,
         warnings: Vec::new(),
         reference_analysis: ReferenceAnalysis {
             schema: 1,
