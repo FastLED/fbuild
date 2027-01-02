@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::device_manager::{LeaseOwner, LeaseOwnerClaim};
 pub use crate::lock_models::{
     ClearLocksRequest, ClearLocksResponse, LockStatusResponse, PendingSerialAttachLockInfo,
     PortLockInfo, ProjectLockInfo, SerialClientLockInfo,
@@ -470,6 +471,10 @@ pub struct DeviceLeaseRequest {
     pub track_serial: bool,
     /// Optional lifetime for an exclusive lease, in seconds.
     pub ttl_seconds: Option<std::num::NonZeroU32>,
+    /// The process the lease belongs to. Required for an exclusive lease; the
+    /// lease ends when this process exits (FastLED/fbuild#2817).
+    #[serde(default)]
+    pub owner: Option<LeaseOwnerClaim>,
 }
 
 fn default_exclusive() -> String {
@@ -498,6 +503,11 @@ pub struct DeviceLeaseInfo {
     pub description: String,
     pub acquired_at: f64,
     pub track_serial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<f64>,
+    /// Absent on a lease granted before leases recorded their owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<LeaseOwner>,
 }
 
 /// Structured details for an exclusive lease conflict.
@@ -512,8 +522,15 @@ pub struct DeviceLeaseConflict {
 /// POST /api/devices/{port}/release request.
 #[derive(Debug, Deserialize)]
 pub struct DeviceReleaseRequest {
-    /// Specific lease ID to release. If omitted, releases all leases on the device.
+    /// Specific lease ID to release, whoever owns it. If omitted, releases the
+    /// leases on the device that belong to `owner`.
     pub lease_id: Option<String>,
+    /// The process whose leases to release.
+    #[serde(default)]
+    pub owner: Option<LeaseOwnerClaim>,
+    /// Without a lease ID, also release leases that belong to other owners.
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// POST /api/devices/{port}/release response.
@@ -531,6 +548,14 @@ pub struct DevicePreemptRequest {
     pub reason: String,
     /// Client identifier (auto-generated if omitted)
     pub client_id: Option<String>,
+    /// Description of the new lease (the reason if omitted).
+    #[serde(default)]
+    pub description: String,
+    /// Optional lifetime of the new lease, in seconds.
+    pub ttl_seconds: Option<std::num::NonZeroU32>,
+    /// The process the new lease belongs to (required).
+    #[serde(default)]
+    pub owner: Option<LeaseOwnerClaim>,
 }
 
 /// POST /api/devices/{port}/preempt response.
@@ -541,6 +566,9 @@ pub struct DevicePreemptResponse {
     pub lease_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preempted_client_id: Option<String>,
+    /// The lease that was taken over, so the caller can tell its holder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preempted: Option<DeviceLeaseInfo>,
     pub message: String,
 }
 

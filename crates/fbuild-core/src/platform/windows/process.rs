@@ -247,6 +247,92 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
     ok != 0 && code == STILL_ACTIVE
 }
 
+/// Creation time of `pid` in 100 ns ticks. It identifies a process for as long
+/// as the host keeps its pid, and differs for whatever reuses the pid later.
+fn creation_time(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    // SAFETY: OpenProcess accepts a numeric PID and returns an owned handle.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: `handle` is live and all four out-pointers are writable locals.
+    let ok = unsafe {
+        windows_sys::Win32::System::Threading::GetProcessTimes(
+            handle,
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    // SAFETY: close the owned handle exactly once after its final use.
+    unsafe { CloseHandle(handle) };
+    (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// Parent pid and image name from a process snapshot.
+fn snapshot_entry(pid: u32) -> Option<(u32, String)> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: the call takes no pointers and returns an owned handle.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: an all-zero PROCESSENTRY32W is a valid value of plain integers.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: the snapshot is live and `entry` carries its own size.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    let mut found = None;
+    while more {
+        if entry.th32ProcessID == pid {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let image = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            found = Some((entry.th32ParentProcessID, image));
+            break;
+        }
+        // SAFETY: as for the first call.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: close the owned handle exactly once after its final use.
+    unsafe { CloseHandle(snapshot) };
+    found
+}
+
+/// Windows never clears a recorded parent pid, so the parent is reported only
+/// when the process now holding that pid was created no later than the child.
+pub(crate) fn process_info(pid: u32) -> Option<crate::platform::process::ProcessInfo> {
+    let created = creation_time(pid)?;
+    let (parent, image) = snapshot_entry(pid)?;
+    let parent_pid = (parent != 0 && creation_time(parent).is_some_and(|time| time <= created))
+        .then_some(parent);
+    Some(crate::platform::process::ProcessInfo {
+        pid,
+        parent_pid,
+        name: image
+            .strip_suffix(".exe")
+            .or_else(|| image.strip_suffix(".EXE"))
+            .unwrap_or(&image)
+            .to_string(),
+        start_stamp: created.to_string(),
+        exited: !pid_is_alive(pid),
+    })
+}
+
 pub(crate) fn pid_executable_path(pid: u32) -> Option<NormalizedPath> {
     // SAFETY: OpenProcess accepts a numeric PID and returns an owned handle.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };

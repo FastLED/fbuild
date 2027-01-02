@@ -1,11 +1,16 @@
 //! `fbuild device` subcommand: list / status / lease / release / take.
+//!
+//! A refused lease, release or take is an error, so the command exits non-zero
+//! and a script cannot carry on as if it held the board (FastLED/fbuild#2817).
 
 use crate::daemon_client::{
-    self, DaemonClient, DeviceLeaseConflictResponse, DeviceLeaseInfoResponse,
+    self, DaemonClient, DeviceLeaseConflictResponse, DeviceLeaseInfoResponse, DeviceLeaseRequest,
+    DevicePreemptRequest, DeviceReleaseRequest, LeaseOwnerResponse,
 };
 use crate::output;
 
 use super::args::DeviceAction;
+use super::lease_owner;
 
 #[expect(
     clippy::cognitive_complexity,
@@ -31,11 +36,7 @@ pub async fn run_device(action: DeviceAction) -> fbuild_core::Result<()> {
             for dev in &resp.devices {
                 let id = dev.device_id.as_deref().unwrap_or("-");
                 let lease = lease_summary(dev.exclusive_lease.as_ref(), dev.monitor_count);
-                let holder = dev
-                    .exclusive_lease
-                    .as_ref()
-                    .map(|l| l.client_id.as_str())
-                    .unwrap_or("-");
+                let holder = dev.exclusive_lease.as_ref().map_or("-", lease_title);
                 // Prefer the resolver-derived "vendor product (VID:PID)"
                 // display over the raw daemon `description`. When no
                 // vendor/product was resolved (non-USB ports, or daemon
@@ -51,6 +52,9 @@ pub async fn run_device(action: DeviceAction) -> fbuild_core::Result<()> {
                     holder,
                     device_description(&pretty, dev.previous_port.as_deref())
                 ));
+                if let Some(lease) = &dev.exclusive_lease {
+                    output::result(format!("    leased by {}", holder_line(lease, now_unix())));
+                }
             }
             output::result(format!("\n{} device(s) found", resp.devices.len()));
         }
@@ -95,7 +99,9 @@ pub async fn run_device(action: DeviceAction) -> fbuild_core::Result<()> {
                     "no"
                 }
             ));
-            if let Some(ref holder) = resp.exclusive_holder {
+            if let Some(owner) = resp.exclusive_lease.as_ref().and_then(|l| l.owner.as_ref()) {
+                output::result(format!("    Exclusive holder: {}", owner_line(owner)));
+            } else if let Some(ref holder) = resp.exclusive_holder {
                 output::result(format!("    Exclusive holder: {}", holder));
             }
             if let Some(ref lease) = resp.exclusive_lease {
@@ -114,40 +120,161 @@ pub async fn run_device(action: DeviceAction) -> fbuild_core::Result<()> {
             description,
             track_serial,
             ttl_seconds,
+            owner_pid,
+            owner_label,
         } => {
+            let owner = lease_owner::resolve(owner_pid, owner_label)?;
             let resp = client
-                .device_lease(&port, &lease_type, &description, track_serial, ttl_seconds)
+                .device_lease(
+                    &port,
+                    &DeviceLeaseRequest {
+                        lease_type: &lease_type,
+                        description: &description,
+                        track_serial,
+                        ttl_seconds,
+                        owner: &owner,
+                    },
+                )
                 .await?;
-            if resp.success {
-                output::result(format!("lease acquired on '{}'", port));
-                if let Some(ref id) = resp.lease_id {
-                    output::result(format!("  lease_id: {}", id));
-                }
-            } else {
-                output::error(&resp.message);
+            if !resp.success {
                 if let Some(ref conflict) = resp.conflict {
                     print_conflict(conflict);
                 }
+                return Err(refused(resp.message));
             }
-        }
-        DeviceAction::Release { port, lease_id } => {
-            let resp = client.device_release(&port, lease_id.as_deref()).await?;
-            if resp.success {
-                output::result(&resp.message);
-            } else {
-                output::error(&resp.message);
+            output::result(format!("lease acquired on '{}'", port));
+            if let Some(ref id) = resp.lease_id {
+                output::result(format!("  lease_id: {}", id));
             }
+            output::result(lease_owner::explain(&owner, owner_pid.is_some()));
         }
-        DeviceAction::Take { port, reason } => {
-            let resp = client.device_preempt(&port, &reason).await?;
-            if resp.success {
-                output::result(&resp.message);
-            } else {
-                output::error(&resp.message);
+        DeviceAction::Release {
+            port,
+            lease_id,
+            owner_pid,
+            owner_label,
+            force,
+        } => {
+            // Releasing by id or with --force does not depend on the owner.
+            let owner = match lease_owner::resolve(owner_pid, owner_label) {
+                Ok(owner) => Some(owner),
+                Err(_) if lease_id.is_some() || force => None,
+                Err(error) => return Err(error),
+            };
+            let resp = client
+                .device_release(
+                    &port,
+                    &DeviceReleaseRequest {
+                        lease_id: lease_id.as_deref(),
+                        owner: owner.as_ref(),
+                        force,
+                    },
+                )
+                .await?;
+            if !resp.success {
+                return Err(refused(resp.message));
+            }
+            output::result(&resp.message);
+        }
+        DeviceAction::Take {
+            port,
+            reason,
+            description,
+            ttl_seconds,
+            owner_pid,
+            owner_label,
+        } => {
+            let owner = lease_owner::resolve(owner_pid, owner_label)?;
+            let resp = client
+                .device_preempt(
+                    &port,
+                    &DevicePreemptRequest {
+                        reason: &reason,
+                        description: &description,
+                        ttl_seconds,
+                        owner: &owner,
+                    },
+                )
+                .await?;
+            if !resp.success {
+                return Err(refused(resp.message));
+            }
+            output::result(&resp.message);
+            if let Some(ref id) = resp.lease_id {
+                output::result(format!("  lease_id: {}", id));
+            }
+            output::result(lease_owner::explain(&owner, owner_pid.is_some()));
+            match &resp.preempted {
+                Some(lease) => output::result(format!(
+                    "  taken from: {} ({})",
+                    holder_line(lease, now_unix()),
+                    empty_dash(&lease.description)
+                )),
+                None => output::result("  taken from: nobody (the device had no exclusive lease)"),
             }
         }
     }
     Ok(())
+}
+
+fn refused(message: String) -> fbuild_core::FbuildError {
+    fbuild_core::FbuildError::DaemonError(message)
+}
+
+fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+/// What the HOLDER column says: what the lease is for, else who has it.
+fn lease_title(lease: &DeviceLeaseInfoResponse) -> &str {
+    if !lease.description.is_empty() {
+        return &lease.description;
+    }
+    lease
+        .owner
+        .as_ref()
+        .and_then(|owner| owner.label.as_deref())
+        .unwrap_or(&lease.client_id)
+}
+
+fn owner_line(owner: &LeaseOwnerResponse) -> String {
+    let label = owner.label.as_ref().map(|label| format!("{label}, "));
+    let process = owner.process.as_ref().map(|name| format!(" ({name})"));
+    format!(
+        "{}pid {}{} in {}",
+        label.unwrap_or_default(),
+        owner.pid,
+        process.unwrap_or_default(),
+        owner.cwd
+    )
+}
+
+fn expiry_line(lease: &DeviceLeaseInfoResponse, now: f64) -> String {
+    match (lease.expires_at, &lease.owner) {
+        (Some(deadline), _) => {
+            let left = (deadline - now).max(0.0) as u64;
+            format!(
+                "in {}h {:02}m {:02}s",
+                left / 3600,
+                left % 3600 / 60,
+                left % 60
+            )
+        }
+        (None, Some(_)) => "when its owner exits".to_string(),
+        (None, None) => "only when released".to_string(),
+    }
+}
+
+/// Owner and expiry on one line, for the device list and refusals.
+fn holder_line(lease: &DeviceLeaseInfoResponse, now: f64) -> String {
+    let who = lease.owner.as_ref().map_or_else(
+        || format!("client {} (no owner recorded)", lease.client_id),
+        owner_line,
+    );
+    format!("{who}; ends {}", expiry_line(lease, now))
 }
 
 fn lease_summary(exclusive: Option<&DeviceLeaseInfoResponse>, monitor_count: usize) -> String {
@@ -168,14 +295,22 @@ fn print_lease(label: &str, lease: &DeviceLeaseInfoResponse) {
         "      description: {}",
         empty_dash(&lease.description)
     ));
+    match &lease.owner {
+        Some(owner) => output::result(format!("      owner: {}", owner_line(owner))),
+        None => output::result("      owner: not recorded"),
+    }
     output::result(format!("      acquired_at: {:.3}", lease.acquired_at));
+    if let Some(deadline) = lease.expires_at {
+        output::result(format!("      expires_at: {deadline:.3}"));
+    }
+    output::result(format!("      ends: {}", expiry_line(lease, now_unix())));
     output::result(format!("      track_serial: {}", lease.track_serial));
 }
 
 fn print_conflict(conflict: &DeviceLeaseConflictResponse) {
     output::error(format!(
         "  holder: {} ({})",
-        conflict.holder.client_id,
+        holder_line(&conflict.holder, now_unix()),
         empty_dash(&conflict.holder.description)
     ));
     output::error(format!("  lease_id: {}", conflict.holder.lease_id));
@@ -238,6 +373,37 @@ fn device_pretty_name(dev: &crate::daemon_client::DeviceInfoResponse) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lease(description: &str, owner: serde_json::Value) -> DeviceLeaseInfoResponse {
+        serde_json::from_value(serde_json::json!({
+            "lease_id": "lease-1",
+            "client_id": "random-id",
+            "lease_type": "exclusive",
+            "description": description,
+            "acquired_at": 1.0,
+            "expires_at": 3_800.0,
+            "owner": owner,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_list_says_who_holds_a_lease_and_until_when() {
+        let owner = serde_json::json!({
+            "pid": 42, "process": "agent", "cwd": "/work", "label": "bench"
+        });
+        let described = lease("pin test", owner.clone());
+        assert_eq!(lease_title(&described), "pin test");
+        assert_eq!(
+            holder_line(&described, 100.0),
+            "bench, pid 42 (agent) in /work; ends in 1h 01m 40s"
+        );
+        assert_eq!(lease_title(&lease("", owner)), "bench");
+
+        let old = lease("", serde_json::Value::Null);
+        assert_eq!(lease_title(&old), "random-id");
+        assert!(holder_line(&old, 5_000.0).contains("ends in 0h 00m 00s"));
+    }
 
     #[test]
     fn cdc_suffix_only_applies_to_usb_devices() {

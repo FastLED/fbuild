@@ -11,11 +11,17 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 mod lease_store;
 mod leases;
+mod owner;
+#[cfg(test)]
+mod owner_tests;
 #[cfg(test)]
 mod restart_tests;
 mod wait_queue;
 
 use lease_store::LeaseStore;
+
+pub use leases::ExclusiveGrant;
+pub use owner::{LeaseOwner, LeaseOwnerClaim};
 
 pub use wait_queue::{AdmissionPoll, QueueGuard, QueueTicket};
 
@@ -38,12 +44,31 @@ pub struct DeviceLease {
     pub track_serial: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<f64>,
+    /// Required for every exclusive lease granted now. `None` on records
+    /// written before owners existed and on monitor leases without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<LeaseOwner>,
 }
 
 impl DeviceLease {
+    /// Neither expired nor left behind by an owner process that has exited.
     fn is_active(&self) -> bool {
         self.expires_at
             .is_none_or(|deadline| DeviceManager::now_unix() < deadline)
+            && !self.owner.as_ref().is_some_and(LeaseOwner::is_gone)
+    }
+
+    /// Who to ask about this lease, for refusals and logs.
+    pub(crate) fn holder(&self) -> String {
+        let who = match &self.owner {
+            Some(owner) => owner.to_string(),
+            None => format!("client '{}'", self.client_id),
+        };
+        if self.description.is_empty() {
+            who
+        } else {
+            format!("{who} ({})", self.description)
+        }
     }
 }
 
@@ -71,6 +96,10 @@ pub enum DeviceLeaseError {
     ForeignLeaseHeld {
         port: String,
         holder: Box<DeviceLease>,
+    },
+    /// The request does not name a running owner process and its directory.
+    InvalidOwner {
+        message: String,
     },
     InvalidPreemption {
         message: String,
@@ -103,8 +132,9 @@ impl DeviceLeaseError {
             Self::NotFound { port } => format!("device '{}' not found", port),
             Self::Disconnected { port } => format!("device '{}' is disconnected", port),
             Self::ExclusiveConflict { port, holder, .. } => format!(
-                "device '{}' already has exclusive lease held by client '{}' ({})",
-                port, holder.client_id, holder.description
+                "device '{}' already has exclusive lease held by {}",
+                port,
+                holder.holder()
             ),
             Self::InvalidLeaseType { lease_type } => format!(
                 "invalid lease_type '{}', must be 'exclusive' or 'monitor'",
@@ -112,18 +142,19 @@ impl DeviceLeaseError {
             ),
             Self::TtlRequiresExclusive => "TTL requires an exclusive device lease".to_string(),
             Self::ForeignLeaseHeld { port, holder } => format!(
-                "device '{}' is reserved by exclusive lease '{}' held by client '{}' ({}); \
-                 pass --lease-id {} to operate under that lease, or release it with \
+                "device '{}' is reserved by exclusive lease '{}' held by {}; \
+                 if that is your lease, pass --lease-id {} or release it with \
                  `fbuild device release {} --lease-id {}`",
                 port,
                 holder.lease_id,
-                holder.client_id,
-                holder.description,
+                holder.holder(),
                 holder.lease_id,
                 port,
                 holder.lease_id
             ),
-            Self::InvalidPreemption { message } | Self::Persistence { message } => message.clone(),
+            Self::InvalidOwner { message }
+            | Self::InvalidPreemption { message }
+            | Self::Persistence { message } => message.clone(),
             Self::LeaseWaitTimedOut {
                 port,
                 waited_ms,
@@ -132,8 +163,9 @@ impl DeviceLeaseError {
             } => {
                 let reserved_by = match holder.as_deref() {
                     Some(held) => format!(
-                        "exclusive lease '{}' held by client '{}' ({})",
-                        held.lease_id, held.client_id, held.description
+                        "exclusive lease '{}' held by {}",
+                        held.lease_id,
+                        held.holder()
                     ),
                     None => "an earlier workflow in the admission queue".to_string(),
                 };
@@ -161,8 +193,9 @@ impl DeviceLeaseError {
             } => {
                 let reserved_by = match holder.as_deref() {
                     Some(held) => format!(
-                        " and is reserved by exclusive lease '{}' held by client '{}' ({})",
-                        held.lease_id, held.client_id, held.description
+                        " and is reserved by exclusive lease '{}' held by {}",
+                        held.lease_id,
+                        held.holder()
                     ),
                     None => String::new(),
                 };
@@ -502,6 +535,9 @@ impl DeviceManager {
             .map(|device| device.port.clone())
             .collect();
         self.refresh_inventory(devices, discovered, &present_ports);
+        for state in devices.values_mut() {
+            state.monitor_leases.retain(|_, lease| lease.is_active());
+        }
         if let Some(store) = lease_store {
             let moves = store.restore(devices);
             let moves = moves.into_iter().filter(|movement| {
@@ -798,6 +834,27 @@ impl DeviceManager {
             devices.remove(&key);
         }
         count
+    }
+
+    /// An exclusive lease owned by the test process.
+    #[cfg(test)]
+    pub(crate) fn acquire_exclusive(
+        &self,
+        port: &str,
+        client_id: &str,
+        description: &str,
+        track_serial: bool,
+    ) -> Result<DeviceLease, DeviceLeaseError> {
+        self.acquire_exclusive_for(
+            port,
+            ExclusiveGrant {
+                client_id,
+                description,
+                track_serial,
+                ttl_seconds: None,
+                owner: LeaseOwner::this_process(),
+            },
+        )
     }
 
     #[cfg(test)]

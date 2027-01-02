@@ -13,7 +13,7 @@ async fn tracked_exclusive_lease_survives_manager_restart() {
         .acquire_exclusive("COM3", "holder", "test workflow", true)
         .unwrap();
     manager
-        .acquire_monitor("COM3", "monitor", "test stream", true)
+        .acquire_monitor("COM3", "monitor", "test stream", true, None)
         .unwrap();
     drop(manager);
 
@@ -132,7 +132,14 @@ async fn expired_exclusive_lease_does_not_restore_after_restart() {
     let manager = DeviceManager::with_lease_store(&path).await.unwrap();
     manager.refresh_from_discovered(vec![usb_device("COM3")]);
     let lease = manager
-        .acquire_exclusive_with_ttl("COM3", "holder", "", true, std::num::NonZeroU32::new(60))
+        .acquire_exclusive_for(
+            "COM3",
+            ExclusiveGrant {
+                track_serial: true,
+                ttl_seconds: std::num::NonZeroU32::new(60),
+                ..grant("holder")
+            },
+        )
         .unwrap();
     assert_eq!(lease.expires_at, Some(lease.acquired_at + 60.0));
     drop(manager);
@@ -182,7 +189,7 @@ async fn failed_exclusive_lease_write_preserves_current_owner() {
     assert!(manager.release_lease(&lease.lease_id).is_err());
     assert!(
         manager
-            .preempt_device("COM3", "competitor", "take")
+            .preempt_device("COM3", "take", grant("competitor"))
             .is_err()
     );
     assert!(
@@ -203,7 +210,7 @@ async fn exclusive_takeover_and_release_all_persist_across_restart() {
         .acquire_exclusive("COM3", "original", "", true)
         .unwrap();
     let (replacement, _) = manager
-        .preempt_device("COM3", "replacement", "take")
+        .preempt_device("COM3", "take", grant("replacement"))
         .unwrap();
     drop(manager);
 
@@ -220,7 +227,10 @@ async fn exclusive_takeover_and_release_all_persist_across_restart() {
             .admit_operation("COM3", Some(&replacement.lease_id))
             .is_ok()
     );
-    assert_eq!(manager.release_device_leases("COM3").unwrap(), 1);
+    assert_eq!(
+        manager.release_device_leases("COM3", None, true).unwrap(),
+        1
+    );
     drop(manager);
 
     let manager = DeviceManager::with_lease_store(&path).await.unwrap();
@@ -231,6 +241,16 @@ async fn exclusive_takeover_and_release_all_persist_across_restart() {
             .unwrap()
             .is_available_for_exclusive()
     );
+}
+
+fn grant(client_id: &str) -> ExclusiveGrant<'_> {
+    ExclusiveGrant {
+        client_id,
+        description: "taken",
+        track_serial: false,
+        ttl_seconds: None,
+        owner: LeaseOwner::this_process(),
+    }
 }
 
 fn usb_device(port: &str) -> DiscoveredDevice {
