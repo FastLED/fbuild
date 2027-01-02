@@ -469,6 +469,7 @@ fn retain_loaded_symbols_drops_boundary_markers() {
         sample_symbol(0x00026100, u64::MAX, MemoryRegion::Flash, "overflow"),
     ];
     let mut map = FineGrainedSymbolMap {
+        symbol_source: None,
         warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,
@@ -672,6 +673,7 @@ fn retain_loaded_symbols_no_op_when_regions_empty() {
     // Defensive: if the caller couldn't probe PT_LOAD (corrupt ELF,
     // non-ELF input), leave the map untouched rather than empty it.
     let mut map = FineGrainedSymbolMap {
+        symbol_source: None,
         warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,

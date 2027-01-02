@@ -45,6 +45,7 @@ pub(super) fn refr(archive: Option<&str>, object: &str) -> SymbolReference {
 
 pub(super) fn map(symbols: Vec<FineGrainedSymbol>) -> FineGrainedSymbolMap {
     FineGrainedSymbolMap {
+        symbol_source: None,
         warnings: Vec::new(),
         reference_analysis: Default::default(),
         demangler: None,

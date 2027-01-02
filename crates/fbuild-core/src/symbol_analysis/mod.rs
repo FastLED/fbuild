@@ -248,6 +248,14 @@ pub struct FineGrainedSymbolMap {
     /// rows in `symbols` (FastLED/fbuild#2655).
     #[serde(default)]
     pub rollups: Rollups,
+    /// What produced the symbol rows (FastLED/fbuild#2680): the `nm` path a
+    /// caller parsed, or [`SYMBOL_SOURCE_ELF`] when they came from the ELF's
+    /// own symbol table. The two paths do not give the same rows for the same
+    /// image, so a report that names neither cannot say which toolchain
+    /// measured it. `None` on a report built without saying, and omitted from
+    /// JSON so an unnamed report serialises byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol_source: Option<String>,
     /// Degradations that changed the numbers below (FastLED/fbuild#2680): a
     /// probe that failed and was worked around, or rows the report had to
     /// drop. `fbuild symbols`\/`bloat` print each on stderr and echo them in
@@ -303,7 +311,31 @@ impl LoadedRegion {
     }
 }
 
+/// `symbols[].source` for rows read from the ELF's own symbol table rather
+/// than from `nm` output (FastLED/fbuild#2680).
+pub const SYMBOL_SOURCE_ELF: &str = "elf";
+
 impl FineGrainedSymbolMap {
+    /// Name where the symbol rows came from, and relabel them to match
+    /// (FastLED/fbuild#2680): `nm` is the path of an `nm` whose output was
+    /// parsed, `None` means the rows were read from the ELF's own symbol
+    /// table. The rows carry the same distinction in their `source` field,
+    /// so a JSON reader does not have to infer a toolchain from the header.
+    pub fn name_symbol_source(&mut self, nm: Option<&str>) {
+        // The header names the tool (its path, or the ELF it was read from);
+        // a row only says which of the two it is.
+        let row_source = match nm {
+            Some(_) => "nm",
+            None => SYMBOL_SOURCE_ELF,
+        };
+        self.symbol_source = Some(nm.unwrap_or(SYMBOL_SOURCE_ELF).to_string());
+        for symbol in &mut self.symbols {
+            if symbol.source == "nm" || symbol.source == SYMBOL_SOURCE_ELF {
+                symbol.source = row_source.to_string();
+            }
+        }
+    }
+
     /// Drop symbols that did not land in any loaded region of the final
     /// binary, then recompute `total_flash` / `total_ram` from the
     /// surviving rows.
@@ -659,6 +691,7 @@ pub fn build_fine_grained_map_with_synth(
         output_sections: check::section_evidence(table.to_report(), &ranges, &fills),
         rollups: Rollups::default(),
         warnings: Vec::new(),
+        symbol_source: None,
         symbols,
         sections,
     };
@@ -770,6 +803,8 @@ pub fn collect_map_derived_owners(
 mod merged_pool_tests;
 #[cfg(test)]
 mod retained_tests;
+#[cfg(test)]
+mod symbol_source_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -79,6 +79,9 @@ pub fn format_markdown_report_with_graphs(
     if let Some(ref m) = map.map_path {
         let _ = writeln!(out, "- **Map file**: `{m}`");
     }
+    if let Some(source) = &map.symbol_source {
+        let _ = writeln!(out, "- **Symbols from**: `{source}`");
+    }
     if super::lacks_cross_reference_table(map) {
         let _ = writeln!(out, "- {}", super::NO_CREF_TABLE_NOTICE);
     }
