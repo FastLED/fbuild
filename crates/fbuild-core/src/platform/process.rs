@@ -352,6 +352,44 @@ pub fn pid_exe_stem_matches(pid: u32, expected_stem: &str) -> bool {
     super::selected::process::exe_stem_matches(stem, expected_stem)
 }
 
+/// One process as the host describes it now.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    /// The live parent. `None` at the top of the tree, and when the recorded
+    /// parent has exited and its pid may belong to something else.
+    pub parent_pid: Option<u32>,
+    /// Host process name: an executable stem or the kernel's short name.
+    pub name: String,
+    /// Opaque start stamp. A pid with a different stamp is a different
+    /// process, also across a host reboot. Only equality is meaningful.
+    pub start_stamp: String,
+    /// The process has exited but its parent has not collected it yet.
+    pub exited: bool,
+}
+
+/// Describe `pid`, or `None` when it does not exist or cannot be inspected.
+pub fn process_info(pid: u32) -> Option<ProcessInfo> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    super::selected::process::process_info(pid)
+}
+
+/// Whether the process that was `pid` with `start_stamp` is gone: the pid is
+/// free, is an uncollected exit, or now belongs to another process.
+///
+/// When the host cannot describe a live pid the answer is `false`: a caller
+/// must not reclaim something from a process that may still be running.
+pub fn process_is_gone(pid: u32, start_stamp: Option<&str>) -> bool {
+    if !pid_is_alive(pid) {
+        return true;
+    }
+    process_info(pid).is_some_and(|now| {
+        now.exited || start_stamp.is_some_and(|recorded| recorded != now.start_stamp)
+    })
+}
+
 /// Resident memory reported by the host for one process.
 ///
 /// `resident_bytes` is the physical memory the process currently holds;
@@ -520,7 +558,62 @@ mod tests {
     }
 
     #[test]
+    fn process_info_describes_this_process_and_its_parent() {
+        let pid = std::process::id();
+        let info = process_info(pid).expect("current process info");
+        assert_eq!(info.pid, pid);
+        assert!(!info.name.is_empty());
+        assert!(!info.exited);
+        assert_eq!(
+            process_info(pid).expect("second look").start_stamp,
+            info.start_stamp,
+            "the start stamp must not drift"
+        );
+        let parent = info.parent_pid.expect("the test runner is the parent");
+        assert!(pid_is_alive(parent));
+        assert_ne!(
+            process_info(parent).expect("parent info").start_stamp,
+            info.start_stamp
+        );
+    }
+
+    #[test]
+    fn a_process_is_gone_when_its_start_stamp_no_longer_matches() {
+        let pid = std::process::id();
+        let info = process_info(pid).expect("current process info");
+        assert!(!process_is_gone(pid, None));
+        assert!(!process_is_gone(pid, Some(&info.start_stamp)));
+        assert!(
+            process_is_gone(pid, Some("an earlier process with this pid")),
+            "a reused pid is not the recorded process"
+        );
+    }
+
+    #[test]
+    fn a_collected_child_is_gone() {
+        let image = crate::platform::executable::current_image().expect("test image");
+        let mut list_tests = command(image);
+        list_tests.arg("--list");
+        let mut child = spawn_contained(
+            &mut list_tests,
+            ContainedStdio {
+                stdin: StdioSource::Null,
+                stdout: StdioSource::Null,
+                stderr: StdioSource::Null,
+            },
+        )
+        .expect("child starts");
+        let pid = child.id();
+        child.wait().expect("child exits");
+        assert!(process_is_gone(pid, None));
+    }
+
+    #[test]
     fn invalid_pids_fail_closed() {
+        assert!(process_info(0).is_none());
+        assert!(process_info(u32::MAX).is_none());
+        assert!(process_is_gone(0, None));
+        assert!(process_is_gone(u32::MAX, None));
         assert!(!pid_is_alive(0));
         assert!(pid_executable_path(0).is_none());
         assert!(!pid_exe_stem_matches(0, "fbuild-daemon"));

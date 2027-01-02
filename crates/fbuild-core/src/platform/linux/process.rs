@@ -195,6 +195,26 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
 }
 
+/// Facts from `/proc/<pid>/stat`. The start stamp pairs the kernel's start
+/// tick with the boot id: ticks restart at every boot, and wall-clock start
+/// times shift whenever the clock is corrected.
+pub(crate) fn process_info(pid: u32) -> Option<crate::platform::process::ProcessInfo> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name is in parentheses and may itself contain spaces or `)`.
+    let (head, tail) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    let parent: u32 = fields.get(1)?.parse().ok()?;
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    Some(crate::platform::process::ProcessInfo {
+        pid,
+        parent_pid: (parent != 0).then_some(parent),
+        name: name.to_string(),
+        start_stamp: format!("{}:{}", boot.trim(), fields.get(19)?),
+        exited: matches!(*fields.first()?, "Z" | "X" | "x"),
+    })
+}
+
 pub(crate) fn pid_executable_path(pid: u32) -> Option<NormalizedPath> {
     std::fs::read_link(format!("/proc/{pid}/exe"))
         .ok()

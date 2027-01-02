@@ -672,10 +672,7 @@ impl DaemonClient {
     pub async fn device_lease(
         &self,
         port: &str,
-        lease_type: &str,
-        description: &str,
-        track_serial: bool,
-        ttl_seconds: Option<std::num::NonZeroU32>,
+        request: &DeviceLeaseRequest<'_>,
     ) -> fbuild_core::Result<DeviceLeaseResponse> {
         let resp = self
             .client
@@ -684,12 +681,7 @@ impl DaemonClient {
                 self.base_url,
                 encode_port(port)
             ))
-            .json(&serde_json::json!({
-                "lease_type": lease_type,
-                "description": description,
-                "track_serial": track_serial,
-                "ttl_seconds": ttl_seconds,
-            }))
+            .json(request)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -704,12 +696,8 @@ impl DaemonClient {
     pub async fn device_release(
         &self,
         port: &str,
-        lease_id: Option<&str>,
+        request: &DeviceReleaseRequest<'_>,
     ) -> fbuild_core::Result<DeviceReleaseResponse> {
-        let body = match lease_id {
-            Some(id) => serde_json::json!({"lease_id": id}),
-            None => serde_json::json!({}),
-        };
         let resp = self
             .client
             .post(format!(
@@ -717,7 +705,7 @@ impl DaemonClient {
                 self.base_url,
                 encode_port(port)
             ))
-            .json(&body)
+            .json(request)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -732,7 +720,7 @@ impl DaemonClient {
     pub async fn device_preempt(
         &self,
         port: &str,
-        reason: &str,
+        request: &DevicePreemptRequest<'_>,
     ) -> fbuild_core::Result<DevicePreemptResponse> {
         let resp = self
             .client
@@ -741,7 +729,7 @@ impl DaemonClient {
                 self.base_url,
                 encode_port(port)
             ))
-            .json(&serde_json::json!({"reason": reason}))
+            .json(request)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await

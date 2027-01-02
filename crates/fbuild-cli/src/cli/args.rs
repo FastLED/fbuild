@@ -1253,14 +1253,32 @@ pub enum DeviceAction {
         /// Expire an exclusive lease after this many seconds
         #[arg(long)]
         ttl_seconds: Option<std::num::NonZeroU32>,
+        /// Process the lease belongs to; the lease ends when it exits
+        /// (default: the nearest parent that is not a shell or launcher)
+        #[arg(long)]
+        owner_pid: Option<u32>,
+        /// Name of the agent or job, shown to others next to the owner process.
+        /// Needed to tell apart several agents that run in one process
+        #[arg(long)]
+        owner_label: Option<String>,
     },
     /// Release a lease on a device
     Release {
         /// Serial port (e.g. COM3, /dev/ttyUSB0)
         port: String,
-        /// Specific lease ID to release (releases all if omitted)
+        /// Specific lease ID to release (releases your own leases if omitted)
         #[arg(long)]
         lease_id: Option<String>,
+        /// Without --lease-id, release the leases of this process
+        /// (default: the nearest parent that is not a shell or launcher)
+        #[arg(long)]
+        owner_pid: Option<u32>,
+        /// Label the lease was taken with, if it has one
+        #[arg(long)]
+        owner_label: Option<String>,
+        /// Also release leases that belong to other owners
+        #[arg(long, conflicts_with = "lease_id")]
+        force: bool,
     },
     /// Forcibly take a device from the current holder
     Take {
@@ -1269,6 +1287,20 @@ pub enum DeviceAction {
         /// Mandatory reason for preemption
         #[arg(short, long)]
         reason: String,
+        /// Description for the new lease (the reason if omitted)
+        #[arg(short, long, default_value = "")]
+        description: String,
+        /// Expire the new lease after this many seconds
+        #[arg(long)]
+        ttl_seconds: Option<std::num::NonZeroU32>,
+        /// Process the lease belongs to; the lease ends when it exits
+        /// (default: the nearest parent that is not a shell or launcher)
+        #[arg(long)]
+        owner_pid: Option<u32>,
+        /// Name of the agent or job, shown to others next to the owner process.
+        /// Needed to tell apart several agents that run in one process
+        #[arg(long)]
+        owner_label: Option<String>,
     },
 }
 

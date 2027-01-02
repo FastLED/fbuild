@@ -9,6 +9,16 @@ fn make_manager_with_device(port: &str) -> DeviceManager {
     mgr
 }
 
+fn grant(client_id: &str) -> ExclusiveGrant<'_> {
+    ExclusiveGrant {
+        client_id,
+        description: "taken",
+        track_serial: false,
+        ttl_seconds: None,
+        owner: LeaseOwner::this_process(),
+    }
+}
+
 #[test]
 fn new_manager_has_no_devices() {
     let mgr = DeviceManager::new();
@@ -51,7 +61,7 @@ fn acquire_exclusive_twice_fails() {
 fn acquire_monitor_succeeds() {
     let mgr = make_manager_with_device("COM3");
     let lease = mgr
-        .acquire_monitor("COM3", "client-1", "monitoring", false)
+        .acquire_monitor("COM3", "client-1", "monitoring", false, None)
         .unwrap();
     assert_eq!(lease.lease_type, LeaseType::Monitor);
 }
@@ -59,9 +69,9 @@ fn acquire_monitor_succeeds() {
 #[test]
 fn multiple_monitor_leases_allowed() {
     let mgr = make_manager_with_device("COM3");
-    mgr.acquire_monitor("COM3", "client-1", "m1", false)
+    mgr.acquire_monitor("COM3", "client-1", "m1", false, None)
         .unwrap();
-    mgr.acquire_monitor("COM3", "client-2", "m2", false)
+    mgr.acquire_monitor("COM3", "client-2", "m2", false, None)
         .unwrap();
     let state = mgr.get_device_status("COM3").unwrap();
     assert_eq!(state.monitor_count(), 2);
@@ -88,8 +98,9 @@ fn release_nonexistent_lease_fails() {
 fn release_device_leases_clears_all() {
     let mgr = make_manager_with_device("COM3");
     mgr.acquire_exclusive("COM3", "c1", "exc", false).unwrap();
-    mgr.acquire_monitor("COM3", "c2", "mon", false).unwrap();
-    let count = mgr.release_device_leases("COM3").unwrap();
+    mgr.acquire_monitor("COM3", "c2", "mon", false, None)
+        .unwrap();
+    let count = mgr.release_device_leases("COM3", None, true).unwrap();
     assert_eq!(count, 2); // 1 exclusive + 1 monitor
     let state = mgr.get_device_status("COM3").unwrap();
     assert!(state.exclusive_lease.is_none());
@@ -101,7 +112,7 @@ fn preempt_requires_reason() {
     let mgr = make_manager_with_device("COM3");
     mgr.acquire_exclusive("COM3", "c1", "holder", false)
         .unwrap();
-    let result = mgr.preempt_device("COM3", "c2", "");
+    let result = mgr.preempt_device("COM3", "", grant("c2"));
     assert!(result.is_err());
     assert!(result.unwrap_err().message().contains("reason is required"));
 }
@@ -111,10 +122,12 @@ fn preempt_replaces_holder() {
     let mgr = make_manager_with_device("COM3");
     mgr.acquire_exclusive("COM3", "c1", "original", false)
         .unwrap();
-    let (lease, preempted) = mgr.preempt_device("COM3", "c2", "urgent deploy").unwrap();
+    let (lease, preempted) = mgr
+        .preempt_device("COM3", "urgent deploy", grant("c2"))
+        .unwrap();
     assert_eq!(lease.client_id, "c2");
     assert_eq!(lease.lease_type, LeaseType::Exclusive);
-    assert_eq!(preempted.as_deref(), Some("c1"));
+    assert_eq!(preempted.unwrap().client_id, "c1");
     // Old holder should be gone
     let state = mgr.get_device_status("COM3").unwrap();
     assert_eq!(state.exclusive_lease.as_ref().unwrap().client_id, "c2");
@@ -124,8 +137,11 @@ fn preempt_replaces_holder() {
 fn device_not_found_errors() {
     let mgr = DeviceManager::new();
     assert!(mgr.acquire_exclusive("COM99", "c1", "x", false).is_err());
-    assert!(mgr.acquire_monitor("COM99", "c1", "x", false).is_err());
-    assert!(mgr.preempt_device("COM99", "c1", "reason").is_err());
+    assert!(
+        mgr.acquire_monitor("COM99", "c1", "x", false, None)
+            .is_err()
+    );
+    assert!(mgr.preempt_device("COM99", "reason", grant("c1")).is_err());
 }
 
 #[test]
@@ -137,8 +153,8 @@ fn disconnected_device_rejects_leases() {
         devices.get_mut("COM3").unwrap().is_connected = false;
     }
     assert!(mgr.acquire_exclusive("COM3", "c1", "x", false).is_err());
-    assert!(mgr.acquire_monitor("COM3", "c1", "x", false).is_err());
-    assert!(mgr.preempt_device("COM3", "c1", "reason").is_err());
+    assert!(mgr.acquire_monitor("COM3", "c1", "x", false, None).is_err());
+    assert!(mgr.preempt_device("COM3", "reason", grant("c1")).is_err());
 }
 
 #[test]
@@ -430,7 +446,7 @@ fn admit_allows_the_lease_holder() {
 #[test]
 fn admit_does_not_block_on_monitor_leases() {
     let mgr = make_manager_with_device("COM3");
-    mgr.acquire_monitor("COM3", "client-b", "watching", false)
+    mgr.acquire_monitor("COM3", "client-b", "watching", false, None)
         .unwrap();
     mgr.admit_operation("COM3", None).unwrap();
 }

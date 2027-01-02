@@ -558,6 +558,41 @@ pub struct DeviceStatusResponse {
     pub monitor_leases: Vec<DeviceLeaseInfoResponse>,
 }
 
+/// The process a lease request is made for.
+#[derive(Debug, Clone, Serialize)]
+pub struct LeaseOwnerClaim {
+    pub pid: u32,
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeviceLeaseRequest<'a> {
+    pub lease_type: &'a str,
+    pub description: &'a str,
+    pub track_serial: bool,
+    pub ttl_seconds: Option<std::num::NonZeroU32>,
+    pub owner: &'a LeaseOwnerClaim,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeviceReleaseRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<&'a LeaseOwnerClaim>,
+    pub force: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DevicePreemptRequest<'a> {
+    pub reason: &'a str,
+    pub description: &'a str,
+    pub ttl_seconds: Option<std::num::NonZeroU32>,
+    pub owner: &'a LeaseOwnerClaim,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DeviceLeaseResponse {
     pub success: bool,
@@ -578,6 +613,22 @@ pub struct DeviceLeaseInfoResponse {
     pub acquired_at: f64,
     #[serde(default)]
     pub track_serial: bool,
+    #[serde(default)]
+    pub expires_at: Option<f64>,
+    /// `None` for a lease granted before leases recorded their owner.
+    #[serde(default)]
+    pub owner: Option<LeaseOwnerResponse>,
+}
+
+/// The process that holds a lease, as recorded by the daemon.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LeaseOwnerResponse {
+    pub pid: u32,
+    #[serde(default)]
+    pub process: Option<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -599,8 +650,10 @@ pub struct DeviceReleaseResponse {
 #[derive(Debug, Deserialize)]
 pub struct DevicePreemptResponse {
     pub success: bool,
-    #[allow(dead_code)]
     pub lease_id: Option<String>,
+    /// The lease that was taken over, if the board had one.
+    #[serde(default)]
+    pub preempted: Option<DeviceLeaseInfoResponse>,
     pub message: String,
 }
 

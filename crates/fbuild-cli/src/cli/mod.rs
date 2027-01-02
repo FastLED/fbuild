@@ -44,6 +44,7 @@ pub mod graph_cmd;
 pub mod ide;
 pub mod ide_debug;
 pub mod install;
+mod lease_owner;
 pub mod libraries;
 pub mod link;
 pub mod lnk;

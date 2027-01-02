@@ -9,8 +9,8 @@
 //!   the two commands cannot disagree about where `data/` ends up;
 //! * the image is rebuilt when it is missing (PlatformIO's `uploadfs` implies
 //!   `buildfs`), unless `--no-build` asks for the existing file as-is;
-//! * a running daemon is asked to preempt the port first, so a monitor session
-//!   on the same device does not make the flash fail with "busy";
+//! * the board is leased from a running daemon for the length of the flash, and
+//!   a board another workflow has leased is refused;
 //! * `--verify` reads the region back with `esptool verify-flash`, proving the
 //!   bytes landed rather than only that esptool exited zero.
 //!
@@ -73,6 +73,9 @@ pub struct UploadfsArgs {
     /// Upload baud rate (defaults to the board's `upload_speed`).
     #[arg(long)]
     pub baud: Option<u32>,
+    /// Exclusive device lease you already hold on this board.
+    #[arg(long)]
+    pub lease_id: Option<String>,
     /// Read the region back after writing it.
     #[arg(long)]
     pub verify: bool,
@@ -170,21 +173,58 @@ fn detected_port_names() -> Result<Vec<String>> {
     Ok(ports.into_iter().map(|port| port.info.port_name).collect())
 }
 
-/// Ask a running daemon to release the port before we open it ourselves.
+/// Lease the board from a running daemon for the length of the flash.
 ///
-/// The daemon is the serial-lease owner; a monitor session it still holds would
-/// make esptool fail with "port busy". Best-effort: with no daemon running there
-/// is nothing to preempt.
-async fn preempt_running_daemon(port: &str) {
+/// The lease belongs to this process, so it ends with it however the flash
+/// ends. A board another workflow has leased is refused; this command opens the
+/// port itself, so nothing later would stop it. With no daemon running there is
+/// no lease to respect.
+async fn reserve_board(port: &str, lease_id: Option<&str>) -> Result<()> {
     let client = crate::daemon_client::DaemonClient::new();
     if !client.health().await {
-        return;
+        return Ok(());
     }
-    if let Err(error) = client.device_preempt(port, "uploadfs").await {
-        output::warn(format!(
-            "could not preempt {port} from the running daemon ({error}); \
-             a monitor session may still hold the port"
-        ));
+    let owner = crate::daemon_client::LeaseOwnerClaim {
+        pid: std::process::id(),
+        cwd: crate::daemon_client::caller_info().1,
+        label: None,
+    };
+    let response = client
+        .device_lease(
+            port,
+            &crate::daemon_client::DeviceLeaseRequest {
+                lease_type: "exclusive",
+                description: "fbuild uploadfs",
+                track_serial: false,
+                ttl_seconds: None,
+                owner: &owner,
+            },
+        )
+        .await?;
+    check_reservation(port, &response, lease_id)
+}
+
+fn check_reservation(
+    port: &str,
+    response: &crate::daemon_client::DeviceLeaseResponse,
+    lease_id: Option<&str>,
+) -> Result<()> {
+    if response.success {
+        return Ok(());
+    }
+    match &response.conflict {
+        Some(conflict) if Some(conflict.holder.lease_id.as_str()) == lease_id => Ok(()),
+        Some(_) => Err(FbuildError::DaemonError(format!(
+            "{}; if that is your lease, pass its id with --lease-id",
+            response.message
+        ))),
+        None => {
+            output::warn(format!(
+                "could not lease {port} from the running daemon ({})",
+                response.message
+            ));
+            Ok(())
+        }
     }
 }
 
@@ -451,7 +491,7 @@ pub async fn run(args: UploadfsArgs, project_dir: &Path) -> Result<()> {
         Some(port) => port,
         None => choose_port(&detected_port_names()?)?,
     };
-    preempt_running_daemon(&port).await;
+    reserve_board(&port, args.lease_id.as_deref()).await?;
 
     let (deployer, offset) = match plan.context.platform {
         Some(fbuild_core::Platform::Espressif8266) => (

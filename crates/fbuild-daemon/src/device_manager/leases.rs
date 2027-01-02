@@ -1,30 +1,45 @@
 //! Lease mutations serialized by the inventory mutex.
 
 use super::lease_store::StoredLease;
-use super::{DeviceInventory, DeviceLease, DeviceLeaseError, DeviceManager, LeaseType};
+use super::{DeviceInventory, DeviceLease, DeviceLeaseError, DeviceManager, LeaseOwner, LeaseType};
 use std::num::NonZeroU32;
 use uuid::Uuid;
 
-impl DeviceManager {
-    /// Acquire an exclusive lease on a device.
-    pub fn acquire_exclusive(
-        &self,
-        port: &str,
-        client_id: &str,
-        description: &str,
-        track_serial: bool,
-    ) -> Result<DeviceLease, DeviceLeaseError> {
-        self.acquire_exclusive_with_ttl(port, client_id, description, track_serial, None)
-    }
+/// What an exclusive lease records. An owner is not optional here, so no
+/// caller inside the daemon can grant a board to nobody.
+#[derive(Debug, Clone)]
+pub struct ExclusiveGrant<'a> {
+    pub client_id: &'a str,
+    pub description: &'a str,
+    pub track_serial: bool,
+    pub ttl_seconds: Option<NonZeroU32>,
+    pub owner: LeaseOwner,
+}
 
-    /// Acquire an exclusive lease, optionally expiring it after a bounded duration.
-    pub fn acquire_exclusive_with_ttl(
+impl ExclusiveGrant<'_> {
+    fn into_lease(self) -> DeviceLease {
+        let acquired_at = DeviceManager::now_unix();
+        DeviceLease {
+            lease_id: Uuid::new_v4().to_string(),
+            client_id: self.client_id.to_string(),
+            lease_type: LeaseType::Exclusive,
+            description: self.description.to_string(),
+            acquired_at,
+            track_serial: self.track_serial,
+            expires_at: self
+                .ttl_seconds
+                .map(|seconds| acquired_at + f64::from(seconds.get())),
+            owner: Some(self.owner),
+        }
+    }
+}
+
+impl DeviceManager {
+    /// Acquire an exclusive lease for a checked owner.
+    pub fn acquire_exclusive_for(
         &self,
         port: &str,
-        client_id: &str,
-        description: &str,
-        track_serial: bool,
-        ttl_seconds: Option<NonZeroU32>,
+        grant: ExclusiveGrant<'_>,
     ) -> Result<DeviceLease, DeviceLeaseError> {
         let mut inventory = self.inventory.lock().unwrap_or_else(|e| e.into_inner());
         let DeviceInventory {
@@ -52,25 +67,24 @@ impl DeviceManager {
             });
         }
 
-        let acquired_at = Self::now_unix();
-        let lease = DeviceLease {
-            lease_id: Uuid::new_v4().to_string(),
-            client_id: client_id.to_string(),
-            lease_type: LeaseType::Exclusive,
-            description: description.to_string(),
-            acquired_at,
-            track_serial,
-            expires_at: ttl_seconds.map(|seconds| acquired_at + f64::from(seconds.get())),
-        };
+        if let Some(ended) = &state.exclusive_lease {
+            tracing::info!(
+                "exclusive lease '{}' on '{}' has ended (expired, or its owner exited): {}",
+                ended.lease_id,
+                port,
+                ended.holder()
+            );
+        }
+        let lease = grant.into_lease();
 
         if let Some(store) = lease_store {
             store.update(None, Some(StoredLease::new(state, lease.clone())))?;
         }
         state.exclusive_lease = Some(lease.clone());
         tracing::info!(
-            "exclusive lease acquired on '{}' by client '{}'",
+            "exclusive lease acquired on '{}' by {}",
             port,
-            client_id
+            lease.holder()
         );
         Ok(lease)
     }
@@ -82,6 +96,7 @@ impl DeviceManager {
         client_id: &str,
         description: &str,
         track_serial: bool,
+        owner: Option<LeaseOwner>,
     ) -> Result<DeviceLease, DeviceLeaseError> {
         let mut inventory = self.inventory.lock().unwrap_or_else(|e| e.into_inner());
         let devices = &mut inventory.devices;
@@ -105,6 +120,7 @@ impl DeviceManager {
             acquired_at: Self::now_unix(),
             track_serial,
             expires_at: None,
+            owner,
         };
 
         state
@@ -154,8 +170,17 @@ impl DeviceManager {
         }
     }
 
-    /// Release all leases for a device (by port).
-    pub fn release_device_leases(&self, port: &str) -> Result<usize, String> {
+    /// Release the leases `caller` owns on a port, or with `force` every lease.
+    ///
+    /// Without `force`, another owner's lease is kept, and so is one that
+    /// records no owner. Releasing nothing because all of them belong to
+    /// someone else is an error, so the caller learns the board is not free.
+    pub fn release_device_leases(
+        &self,
+        port: &str,
+        caller: Option<&LeaseOwner>,
+        force: bool,
+    ) -> Result<usize, String> {
         let mut inventory = self.inventory.lock().unwrap_or_else(|e| e.into_inner());
         let DeviceInventory {
             devices,
@@ -164,9 +189,18 @@ impl DeviceManager {
         let state = devices
             .get_mut(port)
             .ok_or_else(|| format!("device '{}' not found", port))?;
+        let may_release = |lease: &DeviceLease| {
+            force
+                || !lease.is_active()
+                || lease
+                    .owner
+                    .as_ref()
+                    .zip(caller)
+                    .is_some_and(|(owner, caller)| owner.is_same_owner(caller))
+        };
 
         let mut count = 0;
-        if let Some(lease) = &state.exclusive_lease {
+        if let Some(lease) = state.exclusive_lease.as_ref().filter(|l| may_release(l)) {
             if let Some(store) = lease_store {
                 store
                     .update(Some(&lease.lease_id), None)
@@ -175,20 +209,34 @@ impl DeviceManager {
             state.exclusive_lease = None;
             count += 1;
         }
-        count += state.monitor_leases.len();
-        state.monitor_leases.clear();
+        let monitors = state.monitor_leases.len();
+        state.monitor_leases.retain(|_, lease| !may_release(lease));
+        count += monitors - state.monitor_leases.len();
+
+        let mut kept = state
+            .exclusive_lease
+            .iter()
+            .chain(state.monitor_leases.values());
+        if let (0, Some(lease)) = (count, kept.next()) {
+            return Err(format!(
+                "nothing released: device '{port}' is leased by {}. Pass --lease-id <id> for \
+                 your own lease, the --owner-pid and --owner-label it was leased with, or \
+                 --force to remove another owner's lease",
+                lease.holder()
+            ));
+        }
         tracing::info!("released {} lease(s) on '{}'", count, port);
         Ok(count)
     }
 
     /// Preempt a device: forcibly take it from the current holder.
-    /// Returns `(new_lease, preempted_client_id)`.
+    /// Returns the new lease and the one it replaced.
     pub fn preempt_device(
         &self,
         port: &str,
-        client_id: &str,
         reason: &str,
-    ) -> Result<(DeviceLease, Option<String>), DeviceLeaseError> {
+        grant: ExclusiveGrant<'_>,
+    ) -> Result<(DeviceLease, Option<DeviceLease>), DeviceLeaseError> {
         if reason.is_empty() {
             return Err(DeviceLeaseError::InvalidPreemption {
                 message: "preemption reason is required".to_string(),
@@ -212,30 +260,17 @@ impl DeviceManager {
             });
         }
 
-        // Capture preempted client before clearing
-        let preempted_client_id = state.active_exclusive_lease().map(|l| l.client_id.clone());
-
-        // Log the preemption
-        if let Some(existing) = state.active_exclusive_lease() {
+        let lease = grant.into_lease();
+        let preempted = state.active_exclusive_lease().cloned();
+        if let Some(existing) = &preempted {
             tracing::warn!(
-                "preempting exclusive lease on '{}': holder='{}', new_client='{}', reason='{}'",
+                "preempting exclusive lease on '{}': holder={}, new holder={}, reason='{}'",
                 port,
-                existing.client_id,
-                client_id,
+                existing.holder(),
+                lease.holder(),
                 reason
             );
         }
-
-        // Grant exclusive to new client
-        let lease = DeviceLease {
-            lease_id: Uuid::new_v4().to_string(),
-            client_id: client_id.to_string(),
-            lease_type: LeaseType::Exclusive,
-            description: format!("preempted: {}", reason),
-            acquired_at: Self::now_unix(),
-            track_serial: false,
-            expires_at: None,
-        };
 
         if let Some(store) = lease_store {
             let old = state
@@ -246,6 +281,6 @@ impl DeviceManager {
         }
         state.exclusive_lease = Some(lease.clone());
         state.monitor_leases.clear();
-        Ok((lease, preempted_client_id))
+        Ok((lease, preempted))
     }
 }
