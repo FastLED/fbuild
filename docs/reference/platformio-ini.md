@@ -186,6 +186,22 @@ board_build.build_system = espidf
   `sdkconfig.defaults.<chip>` on every build, into `<build>/idf/sdkconfig`. The
   project directory is not written to. A `sdkconfig` in the project is not used,
   and the build log says so: keep settings in `sdkconfig.defaults`.
+- fbuild extensions, not PlatformIO behaviour (FastLED/fbuild#1880):
+  - Each defaults file may live beside the sketch, in `main/`, instead of the
+    project root. The same file in both places is an error.
+  - One `.ino`, `.c` or `.cpp` file directly in `main/` may set options in its
+    leading comments. They override the defaults files:
+
+    ```c
+    // @sdkconfig
+    // CONFIG_FREERTOS_HZ=1000
+    // # CONFIG_LOG_COLORS is not set
+    // @end-sdkconfig
+    ```
+
+    A malformed, unterminated or repeated block, or an option set twice, is an
+    error with its file and line. Other ESP32 builds ignore the block with a
+    warning.
 - The chip comes from the board. Provisioned targets and their first-use
   install size:
 

@@ -1,5 +1,9 @@
 # ESP `sdkconfig` — user-override design
 
+> This covers the Arduino core build. For ESP-IDF (CMake) projects, including
+> the `@sdkconfig` block in a sketch, see
+> [ESP-IDF component builds](reference/platformio-ini.md#esp-idf-cmake-component-builds).
+
 > **Status**: design proposal. Not yet implemented. See [ROADMAP.md](ROADMAP.md) for sequencing once accepted.
 
 This doc covers how a fbuild user should be able to override ESP-IDF

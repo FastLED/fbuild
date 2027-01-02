@@ -96,11 +96,7 @@ impl FakeIdf {
     }
 
     /// The same request with a chip that has a silicon family.
-    fn p4_request(
-        &self,
-        chip: &str,
-        sdkconfig_defaults: Option<NormalizedPath>,
-    ) -> IdfBuildRequest {
+    fn p4_request(&self, chip: &str, sdkconfig_defaults: Option<String>) -> IdfBuildRequest {
         IdfBuildRequest {
             project_dir: self.project(),
             build_dir: self.build(),
@@ -508,6 +504,14 @@ fn the_silicon_defaults_never_land_in_the_idf_build_root() {
     assert_eq!(entries, 0, "the IDF build root must stay empty");
 }
 
+/// The list `delegate_build` passes for an ESP32-P4 board.
+fn defaults_list(fake: &FakeIdf, family: &NormalizedPath) -> String {
+    SketchSdkconfig::collect(&fake.project(), "esp32p4", &fake.path().join("defaults"))
+        .unwrap()
+        .env_value(Some(family))
+        .unwrap()
+}
+
 /// `SDKCONFIG_DEFAULTS` replaces IDF's own list, so the project's files are
 /// appended after the family entry — and only the ones that exist, because IDF
 /// aborts a configure that names a missing file.
@@ -515,8 +519,7 @@ fn the_silicon_defaults_never_land_in_the_idf_build_root() {
 fn the_sdkconfig_defaults_list_puts_the_family_first() {
     let fake = FakeIdf::new();
     let family = fake.build().join("silicon-rev3.defaults");
-    let list =
-        super::sdkconfig_defaults_list(&fake.p4_request("esp32p4", Some(family.clone())), &family);
+    let list = defaults_list(&fake, &family);
     assert_eq!(list, family.to_string(), "only the family entry exists");
 
     std::fs::write(
@@ -529,8 +532,7 @@ fn the_sdkconfig_defaults_list_puts_the_family_first() {
         "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y\n",
     )
     .unwrap();
-    let list =
-        super::sdkconfig_defaults_list(&fake.p4_request("esp32p4", Some(family.clone())), &family);
+    let list = defaults_list(&fake, &family);
     let entries: Vec<&str> = list.split(';').collect();
     assert_eq!(entries.len(), 3, "{list}");
     assert_eq!(entries[0], family.to_string(), "{list}");
@@ -558,7 +560,7 @@ async fn the_child_gets_the_silicon_family_defaults() {
     .unwrap();
 
     IdfDelegate::new(fake.installed())
-        .run(&fake.p4_request("esp32p4", Some(family.clone())))
+        .run(&fake.p4_request("esp32p4", Some(defaults_list(&fake, &family))))
         .await
         .unwrap();
 

@@ -337,6 +337,49 @@ async fn espidf_environments_keep_the_project_sdkconfig_and_their_own() {
     }
 }
 
+/// The sketch-side inputs reach a real image, and removing the block restores
+/// the default without `--clean` (FastLED/fbuild#1880).
+#[tokio::test]
+#[ignore = "installs the pinned ESP-IDF release with the RISC-V toolchain (~2.8 GB) and runs two real idf.py builds"]
+async fn espidf_sketch_sdkconfig_reaches_the_image_and_can_be_removed() {
+    let (_scratch, root) = build_root();
+    let project = root.join("project-sketch-sdkconfig");
+    copy_fixture("espidf_component_riscv", project.as_path());
+    let build_dir = root.join("build-sketch-sdkconfig");
+    let main_dir = project.join("main");
+    std::fs::rename(
+        project.join("sdkconfig.defaults").as_path(),
+        main_dir.join("sdkconfig.defaults").as_path(),
+    )
+    .unwrap();
+    let main = main_dir.join("main.c");
+    let source = std::fs::read_to_string(main.as_path()).unwrap();
+    let block = "// @sdkconfig\n// CONFIG_FREERTOS_HZ=1000\n// @end-sdkconfig\n\n";
+
+    for (text, hz) in [(format!("{block}{source}"), 1000), (source, 100)] {
+        std::fs::write(main.as_path(), text).unwrap();
+        let result = crate::esp32::Esp32Orchestrator
+            .build(&params(&project, &build_dir, "esp32c3"))
+            .await
+            .expect("the delegated build must succeed");
+        assert!(result.success, "{}", result.message);
+
+        let idf_dir = build_dir.join("idf");
+        let sdkconfig = std::fs::read_to_string(idf_dir.join("sdkconfig").as_path()).unwrap();
+        assert!(
+            sdkconfig.contains(&format!("CONFIG_FREERTOS_HZ={hz}\n")),
+            "expected {hz} Hz in sdkconfig"
+        );
+        assert!(sdkconfig.contains("CONFIG_LOG_DEFAULT_LEVEL_WARN=y"));
+        let header =
+            std::fs::read_to_string(idf_dir.join("config").join("sdkconfig.h").as_path()).unwrap();
+        assert!(
+            header.contains(&format!("#define CONFIG_FREERTOS_HZ {hz}\n")),
+            "expected {hz} Hz in sdkconfig.h"
+        );
+    }
+}
+
 /// ESP32-P4 rev-3 silicon builds on the moved pin, and the image is built for
 /// the rev-3 family (`CONFIG_ESP32P4_REV_MIN_FULL=300`); the pre-rev-3 board
 /// keeps its own family on the same release (FastLED/fbuild#2133).
