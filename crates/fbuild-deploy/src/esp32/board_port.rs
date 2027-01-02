@@ -18,14 +18,11 @@ use std::time::Duration;
 
 use fbuild_core::{FbuildError, Result};
 use fbuild_serial::ports::port_name_matches;
-use serialport::SerialPortType;
+use fbuild_serial::usb_reacquire::{UsbTty, port_opens, present_usb_ttys};
 
 use super::deployer::Esp32Deployer;
 use super::native_usb::{REENUMERATION_DEADLINE, mac_serial};
 use super::verify::VerifyOutcome;
-
-/// A serial port name and the USB serial number of the device behind it.
-pub(super) type UsbTty = (String, Option<String>);
 
 /// The host operations behind [`BoardPort`]. A struct so tests can replay a
 /// re-enumeration without a device.
@@ -44,7 +41,7 @@ pub(super) struct PortHost {
 impl PortHost {
     pub(super) fn live() -> Self {
         Self {
-            list: Arc::new(live_usb_ttys),
+            list: Arc::new(present_usb_ttys),
             opens: Arc::new(port_opens),
             deadline: REENUMERATION_DEADLINE,
             board: Arc::default(),
@@ -65,32 +62,6 @@ impl PortHost {
             .await
             .unwrap_or(false)
     }
-}
-
-fn live_usb_ttys() -> Result<Vec<UsbTty>> {
-    // Linux: the metadata-only walk, because the full enumeration can stall
-    // for seconds on one slow USB device (FastLED/fbuild#2260).
-    let ports = match fbuild_serial::sysfs_usb::live_root() {
-        Some(root) => fbuild_serial::ports::serial_selector_candidates(&root),
-        None => fbuild_serial::ports::available_ports().map_err(|e| {
-            FbuildError::SerialError(format!("failed to enumerate serial ports: {e}"))
-        })?,
-    };
-    Ok(ports
-        .into_iter()
-        .filter(|p| !p.health.is_known_unhealthy())
-        .map(|p| match p.info.port_type {
-            SerialPortType::UsbPort(usb) => (p.info.port_name, usb.serial_number),
-            _ => (p.info.port_name, None),
-        })
-        .collect())
-}
-
-fn port_opens(port: &str) -> bool {
-    serialport::new(port, 115_200)
-        .timeout(Duration::from_millis(50))
-        .open()
-        .is_ok()
 }
 
 /// The port of the board being deployed to.
@@ -125,7 +96,7 @@ impl BoardPort {
             }
         };
         if let Some(mac) = &mac {
-            let _ = host.board.set(mac.clone());
+            host.board.get_or_init(|| mac.clone());
         }
         Ok(Self {
             host,

@@ -15,7 +15,9 @@ use std::time::Duration;
 use fbuild_core::Result;
 use fbuild_core::path::NormalizedPath;
 
-use super::board_port::{BoardPort, PortHost, UsbTty};
+use fbuild_serial::usb_reacquire::UsbTty;
+
+use super::board_port::{BoardPort, PortHost};
 use super::deployer::Esp32Deployer;
 use super::tests::test_esptool_params;
 use crate::{Deployer, DeploymentResult};

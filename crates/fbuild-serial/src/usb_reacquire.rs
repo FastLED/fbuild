@@ -1,7 +1,40 @@
 //! Find the board again after the one-shot PnP recovery helper ran
-//! (FastLED/fbuild#1152, #1331).
+//! (FastLED/fbuild#1152, #1331), or after it re-enumerated in the middle of a
+//! deploy (FastLED/fbuild#2813).
 
 use std::time::{Duration, Instant};
+
+/// A serial port name and the USB serial number of the device behind it.
+pub type UsbTty = (String, Option<String>);
+
+/// Every serial port that is not known to be unhealthy, enumerated now.
+pub fn present_usb_ttys() -> fbuild_core::Result<Vec<UsbTty>> {
+    // Linux: the metadata-only walk, because the full enumeration can stall
+    // for seconds on one slow USB device (FastLED/fbuild#2260).
+    let ports = match crate::sysfs_usb::live_root() {
+        Some(root) => crate::ports::serial_selector_candidates(&root),
+        None => crate::ports::available_ports().map_err(|e| {
+            fbuild_core::FbuildError::SerialError(format!("failed to enumerate serial ports: {e}"))
+        })?,
+    };
+    Ok(ports
+        .into_iter()
+        .filter(|port| !port.health.is_known_unhealthy())
+        .map(|port| match port.info.port_type {
+            serialport::SerialPortType::UsbPort(usb) => (port.info.port_name, usb.serial_number),
+            _ => (port.info.port_name, None),
+        })
+        .collect())
+}
+
+/// Whether `port` can be opened right now. Blocking, and opening moves
+/// DTR/RTS, so only ask about a port nothing is talking to.
+pub fn port_opens(port: &str) -> bool {
+    serialport::new(port, 115_200)
+        .timeout(Duration::from_millis(50))
+        .open()
+        .is_ok()
+}
 
 /// Bounded post-recovery rescan (FastLED/fbuild#1152): fresh enumerations
 /// only, health-eligible records only, and a bounded open probe before any
