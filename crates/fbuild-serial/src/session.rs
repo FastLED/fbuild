@@ -9,6 +9,12 @@ use std::sync::atomic::AtomicBool;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+/// An OS serial port shared with its background reader. The reader takes the
+/// port out (`None`) when a read fails, which closes the OS handle while the
+/// session is still open: Linux keeps a `ttyACM` number reserved as long as any
+/// descriptor is open, so a held dead one renames the re-enumerated board.
+pub type SharedSerialPort = Arc<Mutex<Option<Box<dyn serialport::SerialPort>>>>;
+
 /// State for a single managed serial port.
 pub struct SerialSession {
     pub port: String,
@@ -32,7 +38,7 @@ pub struct SerialSession {
     /// Path to firmware ELF for crash decoding.
     pub elf_path: Option<PathBuf>,
     /// The underlying serial port handle.
-    pub serial_handle: Option<Arc<Mutex<Box<dyn serialport::SerialPort>>>>,
+    pub serial_handle: Option<SharedSerialPort>,
     /// Background reader task handle.
     pub reader_handle: Option<JoinHandle<()>>,
     /// Flag to signal the background reader to stop.

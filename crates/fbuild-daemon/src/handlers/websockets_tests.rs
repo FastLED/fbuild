@@ -398,6 +398,32 @@ async fn ws_open_port_timeout_returns_error_with_deadline() {
     );
 }
 
+/// The open cap expires while `open_port` is still backing off, so the timeout
+/// answer must carry the OS error. A missing node is not a wedged driver.
+#[tokio::test]
+async fn ws_open_port_timeout_reports_why_the_open_was_failing() {
+    let manager = fbuild_serial::SharedSerialManager::new();
+    let port = "/dev/fbuild-no-such-port";
+    let message = await_ws_serial_open_port(
+        &manager,
+        port,
+        manager.open_port(
+            port,
+            115200,
+            "client",
+            Some(fbuild_serial::boards::BoardFamily::CdcAcmBridge),
+            None,
+        ),
+        std::time::Duration::from_millis(100),
+    )
+    .await
+    .expect_err("a port that does not exist cannot open");
+
+    assert!(message.contains("exceeded 100ms"), "{message}");
+    assert!(message.contains("last open error: "), "{message}");
+    assert!(!message.contains("wedged"), "{message}");
+}
+
 /// FastLED/fbuild#2083: board-family inference slower than the open cap
 /// must not fail the attach. Only the open itself is charged to the cap,
 /// and the open receives the family the slow resolver produced.

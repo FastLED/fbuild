@@ -145,7 +145,14 @@ async fn open_port_timeout_message(
         Some(holder) => {
             format!("open_port({port}) exceeded {deadline}; {holder} (timeout cause unknown)")
         }
-        None => format!("open_port({port}) exceeded {deadline}; serial driver may be wedged"),
+        // The cap is shorter than `open_port`'s retry budget, so a port that
+        // keeps failing ends here: pass on what the OS said.
+        None => match manager.last_open_error(port) {
+            Some(error) => {
+                format!("open_port({port}) exceeded {deadline}; last open error: {error}")
+            }
+            None => format!("open_port({port}) exceeded {deadline}; serial driver may be wedged"),
+        },
     }
 }
 
