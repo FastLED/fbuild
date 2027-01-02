@@ -419,30 +419,10 @@ impl ToolPaths {
 /// when the result doesn't exist on disk — caller treats absent as
 /// "skip the feature", not as an error.
 fn derive_sibling_tool(nm_path: &Path, target: &str) -> Option<PathBuf> {
-    let parent = nm_path.parent().unwrap_or(Path::new("."));
-    let stem = nm_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let ext = nm_path
-        .extension()
-        .map(|e| e.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let new_stem = if let Some(prefix) = stem.strip_suffix("nm") {
-        format!("{prefix}{target}")
-    } else {
-        target.to_string()
-    };
-    let candidate = if ext.is_empty() {
-        parent.join(new_stem)
-    } else {
-        parent.join(format!("{new_stem}.{ext}"))
-    };
-    if candidate.exists() {
-        Some(candidate)
-    } else {
-        None
-    }
+    let candidate =
+        fbuild_core::platform::executable::tool_sibling_or_rename(nm_path, "nm", target)
+            .into_path_buf();
+    candidate.exists().then_some(candidate)
 }
 
 /// Public wrapper around the internal toolchain resolver — used by
