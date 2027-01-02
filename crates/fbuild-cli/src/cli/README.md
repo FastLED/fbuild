@@ -22,6 +22,7 @@ here and is dispatched from `cli::async_main`.
 - **`daemon_cmd.rs`** -- `run_daemon` and friends (status / restart / kill / locks / cache-stats / gc), process-management helpers
 - **`daemon_stop.rs`** -- `fbuild daemon stop`: `StopPlan` (the decision), termination + exit confirmation (FastLED/fbuild#1360). Tests in `daemon_stop_tests.rs`
 - **`device.rs`** -- `run_device` (list / status / lease / release / take)
+- **`device_admission.rs`** -- lease check for commands that open a serial port in the CLI process (#2817)
 - **`lease_owner.rs`** -- which process a device lease belongs to: `--owner-pid`, or the nearest ancestor that is not a shell or launcher (#2817)
 - **`doctor.rs`** -- `run_doctor`: read-only host diagnostics; `--check-disk` reports per-root free space and reclaimable caches without building (#1750), plus the wheel-build cargo target store under the home directory; `--reclaim-targets` is the only mutating path and deletes dead target dirs inside that store (#2062). Tests in `doctor_tests.rs`
 - **`show.rs`** -- `run_show`, `show_daemon_logs`

@@ -438,6 +438,11 @@ async fn run_async(
         .route("/api/devices/list", post(devices::list_devices))
         .route("/api/devices/{port}/status", get(devices::device_status))
         .route("/api/devices/{port}/lease", post(devices::device_lease))
+        .route("/api/devices/{port}/admit", post(devices::device_admit))
+        .route(
+            "/api/devices/policy",
+            get(devices::device_policy).post(devices::set_device_policy),
+        )
         .route("/api/devices/{port}/release", post(devices::device_release))
         .route("/api/devices/{port}/preempt", post(devices::device_preempt))
         .route("/api/locks/status", get(locks::lock_status))

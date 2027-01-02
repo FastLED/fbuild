@@ -104,6 +104,10 @@ pub(super) fn tool_definitions() -> Vec<ToolDefinition> {
                         "type": ["string", "null"],
                         "description": "Serial port (e.g. 'COM3'). Null for auto-detect."
                     },
+                    "lease_id": {
+                        "type": ["string", "null"],
+                        "description": "Exclusive device lease you hold on the board (from `fbuild device lease`)."
+                    },
                     "skip_build": {
                         "type": "boolean",
                         "description": "Skip the build step and flash existing firmware.",

@@ -13,6 +13,7 @@ mod daemon_log;
 pub mod daemon_ownership;
 pub mod debug_prefix_map;
 pub mod dev_daemon_namespace;
+pub mod device_policy;
 pub mod executable_hash;
 pub mod janitor;
 pub mod long_paths;

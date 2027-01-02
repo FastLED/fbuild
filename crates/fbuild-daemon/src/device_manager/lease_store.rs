@@ -116,6 +116,12 @@ impl LeaseStore {
         self.records.values().any(|record| record.lease.is_active())
     }
 
+    pub(super) fn is_active_lease(&self, lease_id: &str) -> bool {
+        self.records
+            .get(lease_id)
+            .is_some_and(|record| record.lease.is_active())
+    }
+
     pub(super) fn holder_at_last_known_port(&self, port: &str) -> Option<DeviceLease> {
         self.records
             .values()

@@ -667,4 +667,17 @@ mod tests {
         assert_eq!(req.lease_id.as_deref(), Some("lease-xyz"));
         assert_eq!(req.lease_wait_ms, 1_500);
     }
+
+    /// The daemon checks the lease for a monitor too (FastLED/fbuild#2817), so
+    /// both facades must be able to present it.
+    #[test]
+    fn monitor_requests_forward_lease_identity() {
+        let sync = crate::daemon_connection::DaemonConnection::new("p".into(), "uno".into());
+        let req = sync.monitor_request(None, None, Some("lease-abc".into()));
+        assert_eq!(req.lease_id.as_deref(), Some("lease-abc"));
+        let asyncio =
+            crate::async_daemon_connection::AsyncDaemonConnection::new("p".into(), "uno".into());
+        let req = asyncio.monitor_request(None, None, Some("lease-xyz".into()));
+        assert_eq!(req.lease_id.as_deref(), Some("lease-xyz"));
+    }
 }

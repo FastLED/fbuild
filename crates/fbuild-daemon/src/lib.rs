@@ -21,6 +21,8 @@
 //! - POST /api/devices/list
 //! - GET  /api/devices/{port}/status
 //! - POST /api/devices/{port}/lease
+//! - POST /api/devices/{port}/admit
+//! - GET, POST /api/devices/policy
 //! - POST /api/devices/{port}/release
 //! - POST /api/devices/{port}/preempt
 //!

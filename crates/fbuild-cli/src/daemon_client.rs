@@ -692,6 +692,47 @@ impl DaemonClient {
             .map_err(|e| fbuild_core::FbuildError::DaemonError(format!("invalid response: {}", e)))
     }
 
+    /// Ask whether this process may open a port itself.
+    pub async fn device_admit(
+        &self,
+        port: &str,
+        lease_id: Option<&str>,
+    ) -> fbuild_core::Result<DeviceAdmitResponse> {
+        let path = format!("devices/{}/admit", encode_port(port));
+        self.device_call(&path, Some(serde_json::json!({"lease_id": lease_id})))
+            .await
+    }
+
+    /// Read (`None`) or change whether a board may be used without a lease.
+    pub async fn device_policy(
+        &self,
+        require_lease: Option<bool>,
+    ) -> fbuild_core::Result<DevicePolicyResponse> {
+        let body = require_lease.map(|on| serde_json::json!({"require_lease": on}));
+        self.device_call("devices/policy", body).await
+    }
+
+    /// POST `body` to `/api/<path>`, or GET it without one.
+    async fn device_call<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> fbuild_core::Result<T> {
+        let url = format!("{}/api/{path}", self.base_url);
+        let request = match body {
+            Some(body) => self.client.post(url).json(&body),
+            None => self.client.get(url),
+        };
+        request
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| fbuild_core::FbuildError::DaemonError(format!("request failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| fbuild_core::FbuildError::DaemonError(format!("invalid response: {e}")))
+    }
+
     /// Release a lease on a device.
     pub async fn device_release(
         &self,

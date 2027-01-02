@@ -318,11 +318,12 @@ impl SerialMonitor {
             py.detach(|| block_on_guarded(rt, session.close()))?;
         }
         let port = self.port.clone();
+        let lease_id = self.lease_id.clone();
         let success = match self.runtime {
             Some(rt) => py.detach(|| {
                 block_on_guarded(
                     rt,
-                    crate::async_serial_monitor::post_reset_request_async(port, board),
+                    crate::async_serial_monitor::post_reset_request_async(port, board, lease_id),
                 )
             })??,
             None => {
@@ -334,7 +335,9 @@ impl SerialMonitor {
                 py.detach(|| {
                     block_on_guarded(
                         &rt,
-                        crate::async_serial_monitor::post_reset_request_async(port, board),
+                        crate::async_serial_monitor::post_reset_request_async(
+                            port, board, lease_id,
+                        ),
                     )
                 })??
             }

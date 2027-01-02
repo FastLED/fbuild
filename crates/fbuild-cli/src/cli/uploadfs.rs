@@ -181,8 +181,12 @@ fn detected_port_names() -> Result<Vec<String>> {
 /// no lease to respect.
 async fn reserve_board(port: &str, lease_id: Option<&str>) -> Result<()> {
     let client = crate::daemon_client::DaemonClient::new();
+    let required = super::device_admission::lease_is_required()?;
     if !client.health().await {
-        return Ok(());
+        if !required {
+            return Ok(());
+        }
+        crate::daemon_client::ensure_daemon_running().await?;
     }
     let owner = crate::daemon_client::LeaseOwnerClaim {
         pid: std::process::id(),
@@ -201,13 +205,14 @@ async fn reserve_board(port: &str, lease_id: Option<&str>) -> Result<()> {
             },
         )
         .await?;
-    check_reservation(port, &response, lease_id)
+    check_reservation(port, &response, lease_id, required)
 }
 
 fn check_reservation(
     port: &str,
     response: &crate::daemon_client::DeviceLeaseResponse,
     lease_id: Option<&str>,
+    required: bool,
 ) -> Result<()> {
     if response.success {
         return Ok(());
@@ -216,6 +221,10 @@ fn check_reservation(
         Some(conflict) if Some(conflict.holder.lease_id.as_str()) == lease_id => Ok(()),
         Some(_) => Err(FbuildError::DaemonError(format!(
             "{}; if that is your lease, pass its id with --lease-id",
+            response.message
+        ))),
+        None if required => Err(FbuildError::DaemonError(format!(
+            "this machine requires a device lease, and {port} could not be leased: {}",
             response.message
         ))),
         None => {

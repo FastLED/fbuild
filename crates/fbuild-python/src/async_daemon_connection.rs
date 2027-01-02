@@ -120,16 +120,17 @@ impl AsyncDaemonConnection {
     }
 
     /// Async counterpart to `DaemonConnection::monitor`.
-    #[pyo3(signature = (port=None, baud_rate=None, timeout=None))]
+    #[pyo3(signature = (port=None, baud_rate=None, timeout=None, lease_id=None))]
     fn monitor<'py>(
         &self,
         py: Python<'py>,
         port: Option<String>,
         baud_rate: Option<u32>,
         timeout: Option<f64>,
+        lease_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let url = monitor_url();
-        let req = self.monitor_request(port, baud_rate);
+        let req = self.monitor_request(port, baud_rate, lease_id);
         let t = timeout.unwrap_or(1800.0);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             Ok(send_op_async(url, req, t).await.success)
@@ -186,16 +187,17 @@ impl AsyncDaemonConnection {
     }
 
     /// Async counterpart to `DaemonConnection::monitor_result`.
-    #[pyo3(signature = (port=None, baud_rate=None, timeout=None))]
+    #[pyo3(signature = (port=None, baud_rate=None, timeout=None, lease_id=None))]
     fn monitor_result<'py>(
         &self,
         py: Python<'py>,
         port: Option<String>,
         baud_rate: Option<u32>,
         timeout: Option<f64>,
+        lease_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let url = monitor_url();
-        let req = self.monitor_request(port, baud_rate);
+        let req = self.monitor_request(port, baud_rate, lease_id);
         let t = timeout.unwrap_or(1800.0);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let outcome = send_op_async(url, req, t).await;
@@ -246,7 +248,12 @@ impl AsyncDaemonConnection {
         }
     }
 
-    fn monitor_request(&self, port: Option<String>, baud_rate: Option<u32>) -> OpRequest {
+    pub(crate) fn monitor_request(
+        &self,
+        port: Option<String>,
+        baud_rate: Option<u32>,
+        lease_id: Option<String>,
+    ) -> OpRequest {
         OpRequest {
             project_dir: self.project_dir.clone(),
             environment: Some(self.environment.clone()),
@@ -257,7 +264,7 @@ impl AsyncDaemonConnection {
             skip_build: false,
             baud_rate,
             src_dir: None,
-            lease_id: None,
+            lease_id,
             lease_wait_ms: 0,
         }
     }

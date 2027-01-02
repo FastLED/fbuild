@@ -640,6 +640,19 @@ pub struct DeviceLeaseConflictResponse {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DeviceAdmitResponse {
+    pub success: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevicePolicyResponse {
+    pub success: bool,
+    pub require_lease: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DeviceReleaseResponse {
     pub success: bool,
     #[allow(dead_code)]

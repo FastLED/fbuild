@@ -786,6 +786,9 @@ pub enum Commands {
         /// Auto-detected when omitted and exactly one CDC device is present.
         #[arg(short = 'p', long)]
         port: Option<String>,
+        /// Exclusive device lease you hold on the board
+        #[arg(long)]
+        lease_id: Option<String>,
     },
     /// Open the live Serial Plotter in a native window.
     Plotter {
@@ -1224,6 +1227,12 @@ pub enum LnkAction {
     },
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 pub enum DeviceAction {
     /// List all connected devices
@@ -1279,6 +1288,12 @@ pub enum DeviceAction {
         /// Also release leases that belong to other owners
         #[arg(long, conflicts_with = "lease_id")]
         force: bool,
+    },
+    /// Show or change whether a board may only be used under a lease
+    RequireLease {
+        /// Apply to every user of this machine's daemon; omit to show the setting
+        #[arg(value_enum)]
+        state: Option<OnOff>,
     },
     /// Forcibly take a device from the current holder
     Take {

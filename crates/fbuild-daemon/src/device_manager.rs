@@ -14,6 +14,7 @@ mod leases;
 mod owner;
 #[cfg(test)]
 mod owner_tests;
+mod policy;
 #[cfg(test)]
 mod restart_tests;
 mod wait_queue;
@@ -90,6 +91,11 @@ pub enum DeviceLeaseError {
     InvalidLeaseType {
         lease_type: String,
     },
+    /// This machine requires a lease and nobody holds one on the board.
+    LeaseRequired {
+        /// `None` for an operation that reaches its board without a port.
+        port: Option<String>,
+    },
     TtlRequiresExclusive,
     /// A mutating operation was refused because another client holds an
     /// exclusive device lease and the caller did not present that lease.
@@ -140,6 +146,18 @@ impl DeviceLeaseError {
                 "invalid lease_type '{}', must be 'exclusive' or 'monitor'",
                 lease_type
             ),
+            Self::LeaseRequired { port } => {
+                let (what, port) = match port {
+                    Some(port) => (format!("device '{port}' has no lease"), port.as_str()),
+                    None => ("this operation names no serial port".to_string(), "<port>"),
+                };
+                format!(
+                    "{what}, and this machine requires one. Lease the board with \
+                     `fbuild device lease {port} --description <why> --ttl-seconds <seconds>` and \
+                     pass the printed id with --lease-id (Python: lease_id=). \
+                     `fbuild device require-lease off` removes the requirement for everyone"
+                )
+            }
             Self::TtlRequiresExclusive => "TTL requires an exclusive device lease".to_string(),
             Self::ForeignLeaseHeld { port, holder } => format!(
                 "device '{}' is reserved by exclusive lease '{}' held by {}; \
@@ -371,6 +389,7 @@ pub struct DeviceManager {
     /// released (opt-in bounded wait, FastLED/fbuild#1864).
     waiters: Mutex<HashMap<String, VecDeque<wait_queue::LeaseWaiter>>>,
     next_waiter_seq: AtomicU64,
+    policy: policy::PolicyState,
 }
 
 impl Default for DeviceManager {
@@ -387,6 +406,7 @@ impl DeviceManager {
                 lease_store: Some(LeaseStore::open(path).await?),
                 ..DeviceInventory::default()
             }),
+            policy: policy::PolicyState::open(path)?,
             ..Self::new()
         })
     }
@@ -398,6 +418,7 @@ impl DeviceManager {
             recent_port_moves: Mutex::new(Vec::new()),
             waiters: Mutex::new(HashMap::new()),
             next_waiter_seq: AtomicU64::new(0),
+            policy: policy::PolicyState::default(),
         }
     }
 
@@ -728,9 +749,11 @@ impl DeviceManager {
     /// so any foreign exclusive lease refuses the operation. Read-only
     /// monitor leases never block admission.
     ///
-    /// An unknown port is not an admission failure: the operation's own port
-    /// resolution reports it. This keeps emulator and probe-only routes out
-    /// of the device-lease path (FastLED/fbuild#1864).
+    /// Under [`Self::requires_lease`] the caller must present the lease that
+    /// reserves the port. Otherwise an unknown port is not an admission
+    /// failure: the operation's own port resolution reports it. This keeps
+    /// emulator and probe-only routes out of the device-lease path
+    /// (FastLED/fbuild#1864).
     pub fn admit_operation(
         &self,
         port: &str,
@@ -752,6 +775,9 @@ impl DeviceManager {
             }
         }
         match inventory.exclusive_holder(port, state) {
+            None if self.requires_lease() => Err(DeviceLeaseError::LeaseRequired {
+                port: Some(port.to_string()),
+            }),
             None => Ok(()),
             Some(holder) if Some(holder.lease_id.as_str()) == lease_id => Ok(()),
             Some(holder) => Err(DeviceLeaseError::ForeignLeaseHeld {

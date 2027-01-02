@@ -87,17 +87,20 @@ pub enum ProbeAction {
         /// `--send '{"jsonrpc":"2.0","id":1,"method":"echo","params":[1]}\n'`
         #[arg(long)]
         send: Option<String>,
+        /// Exclusive device lease you hold on the board.
+        #[arg(long)]
+        lease_id: Option<String>,
     },
 }
 
 /// Top-level entry — dispatcher calls this.
-pub fn run_serial(action: SerialAction) -> Result<()> {
+pub async fn run_serial(action: SerialAction) -> Result<()> {
     match action {
-        SerialAction::Probe { action } => run_probe(action),
+        SerialAction::Probe { action } => run_probe(action).await,
     }
 }
 
-fn run_probe(action: ProbeAction) -> Result<()> {
+async fn run_probe(action: ProbeAction) -> Result<()> {
     match action {
         ProbeAction::List => list_ports(),
         ProbeAction::Find { vid_pid, env } => find_port(vid_pid.as_deref(), env.as_deref()),
@@ -106,7 +109,11 @@ fn run_probe(action: ProbeAction) -> Result<()> {
             baud,
             seconds,
             send,
-        } => read_port(&port, baud, seconds, send.as_deref()),
+            lease_id,
+        } => {
+            super::device_admission::admit_direct_open(&port, lease_id.as_deref()).await?;
+            read_port(&port, baud, seconds, send.as_deref())
+        }
     }
 }
 

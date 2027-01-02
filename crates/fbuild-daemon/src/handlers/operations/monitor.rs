@@ -339,6 +339,18 @@ pub async fn monitor(
         );
     }
 
+    // Opening the port can reset the board, so it needs the same lease check
+    // as the `/ws/serial-monitor` attach (FastLED/fbuild#2817).
+    if let Err(error) = ctx
+        .admit_device_operation(&port, req.lease_id.as_deref())
+        .await
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(OperationResponse::fail(request_id, error.message())),
+        );
+    }
+
     // FastLED/fbuild#808 (CRITICAL): wrap `open_port` in a wall-clock
     // timeout. USB re-enumeration / a wedged kernel serial driver can
     // otherwise stall this handler for an unbounded interval.

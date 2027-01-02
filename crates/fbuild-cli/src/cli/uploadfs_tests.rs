@@ -239,11 +239,18 @@ fn a_board_leased_by_another_workflow_is_refused() {
         }
     }))
     .unwrap();
-    let message = check_reservation("COM3", &response, None)
+    let message = check_reservation("COM3", &response, None, false)
         .unwrap_err()
         .to_string();
     assert!(message.contains("pid 42"), "{message}");
     assert!(message.contains("--lease-id"), "{message}");
-    assert!(check_reservation("COM3", &response, Some("other")).is_err());
-    assert!(check_reservation("COM3", &response, Some("theirs")).is_ok());
+    assert!(check_reservation("COM3", &response, Some("other"), false).is_err());
+    assert!(check_reservation("COM3", &response, Some("theirs"), true).is_ok());
+
+    let unknown = serde_json::from_value(serde_json::json!({
+        "success": false, "message": "device 'COM3' not found"
+    }))
+    .unwrap();
+    assert!(check_reservation("COM3", &unknown, None, false).is_ok());
+    assert!(check_reservation("COM3", &unknown, None, true).is_err());
 }

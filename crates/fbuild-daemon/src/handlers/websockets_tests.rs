@@ -903,6 +903,44 @@ async fn ws_serial_attach_is_refused_under_a_foreign_exclusive_lease() {
     server.abort();
 }
 
+/// FastLED/fbuild#2817: with the opt-in rule on, a serial attach on a board
+/// nobody leased is refused before the port is opened.
+#[tokio::test]
+async fn ws_serial_attach_needs_a_lease_when_the_machine_requires_one() {
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+
+    let port = "COM_TEST_2817";
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let ctx = Arc::new(DaemonContext::new(8766, shutdown_tx, "test".to_string()));
+    ctx.device_manager.insert_test_device(port);
+    ctx.device_manager.set_requires_lease(true).unwrap();
+    let router = axum::Router::new()
+        .route("/ws/serial-monitor", axum::routing::get(ws_serial_monitor))
+        .with_state(ctx.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let (mut client, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/ws/serial-monitor"))
+            .await
+            .unwrap();
+    let attach = serde_json::json!({
+        "type": "attach", "client_id": "client-a", "port": port, "baud_rate": 115200,
+        "open_if_needed": true, "pre_acquire_writer": false,
+    });
+    client
+        .send(ClientMessage::Text(attach.to_string().into()))
+        .await
+        .unwrap();
+    let refused = read_json_frame(&mut client).await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    let message = refused["message"].as_str().unwrap_or_default();
+    assert!(message.contains("fbuild device lease"), "{message}");
+    assert!(!ctx.serial_manager.has_clients(port));
+    server.abort();
+}
+
 /// Await one daemon frame and decode it as JSON. Generic over the client stream
 /// so it needs no platform gate.
 async fn read_json_frame<S>(ws: &mut S) -> serde_json::Value

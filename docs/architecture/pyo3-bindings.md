@@ -195,7 +195,8 @@ class DaemonConnection:
                lease_id: str | None = None, lease_wait_ms: int = 0,
                timeout: float = 1800.0) -> bool: ...
     def monitor(self, port: str | None = None, baud_rate: int | None = None,
-                timeout: float | None = None) -> bool: ...
+                timeout: float | None = None,
+                lease_id: str | None = None) -> bool: ...
 ```
 
 Uses `reqwest` internally to make HTTP requests to the daemon.
@@ -203,7 +204,8 @@ Uses `reqwest` internally to make HTTP requests to the daemon.
 Workflow leases (FastLED/fbuild#1864): `deploy(lease_id=..., lease_wait_ms=...)`
 forwards the exclusive device lease the workflow holds to the daemon's deploy
 admission, and `SerialMonitor(lease_id=...)` / `AsyncSerialMonitor(lease_id=...)`
-present the same lease on the serial `Attach` frame. Omitting both keeps the
+present the same lease on the serial `Attach` frame and on `reset_device()`.
+`monitor(lease_id=...)` presents it to the monitor route. Omitting both keeps the
 historical fail-fast behaviour.
 
 ## FbuildSerialAdapter (FastLED side)

@@ -170,7 +170,10 @@ pub(super) async fn execute_tool(
                 project_dir,
                 environment,
                 port,
-                lease_id: None,
+                lease_id: args
+                    .get("lease_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 lease_wait_ms: 0,
                 protocol: None,
                 transport: None,

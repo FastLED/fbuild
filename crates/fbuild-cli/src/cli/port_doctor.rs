@@ -65,7 +65,11 @@ pub fn problem_code_meaning(code: u32) -> Option<&'static str> {
     })
 }
 
-pub fn diagnose(port: &DetectedPort, power_rows: &[(String, bool)]) -> PortDiagnosis {
+pub fn diagnose(
+    port: &DetectedPort,
+    power_rows: &[(String, bool)],
+    may_open: bool,
+) -> PortDiagnosis {
     PortDiagnosis {
         port: port.info.port_name.clone(),
         presence: port.health.is_present(),
@@ -75,7 +79,13 @@ pub fn diagnose(port: &DetectedPort, power_rows: &[(String, bool)]) -> PortDiagn
         parent_instance_id: port.parent_instance_id.clone(),
         suspend_allowed: suspend_for_ancestors(power_rows, &port.ancestor_instance_ids),
         last_seen_secs_ago: None,
-        openable: probe_openable(&port.info.port_name),
+        // Asking means opening the port, which can reset a board. A machine
+        // that requires leases gets no answer instead (FastLED/fbuild#2817).
+        openable: if may_open {
+            probe_openable(&port.info.port_name)
+        } else {
+            None
+        },
     }
 }
 
@@ -450,6 +460,7 @@ pub fn build_json_report(
 /// `fbuild port doctor` entry point.
 pub fn run(only_port: Option<&str>, only_hub: Option<&str>, json: bool) -> Result<()> {
     let power_rows = query_device_power_rows();
+    let may_open = !super::device_admission::lease_is_required()?;
     let ports = fbuild_serial::ports::available_ports()
         .map_err(|e| FbuildError::SerialError(format!("serial port enumeration failed: {e}")))?;
     let mut diagnoses: Vec<_> = ports
@@ -462,7 +473,7 @@ pub fn run(only_port: Option<&str>, only_hub: Option<&str>, json: bool) -> Resul
                 only_hub,
             )
         })
-        .map(|p| diagnose(p, &power_rows))
+        .map(|p| diagnose(p, &power_rows, may_open))
         .collect();
     if diagnoses.is_empty() {
         // Being explicit beats silence: a selector that matches nothing is

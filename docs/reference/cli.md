@@ -374,6 +374,7 @@ known limitations.
 | `fbuild device lease <port>` | Acquire a device lease. |
 | `fbuild device release <port>` | Release your leases on a device; `--lease-id <id>` for one lease, `--force` for everyone's. |
 | `fbuild device take <port> --reason <text>` | Preempt the current holder. |
+| `fbuild device require-lease [on\|off]` | Show or change whether a board may only be used under a lease (off by default). |
 | `fbuild daemon status` | Show daemon status, including the daemon's resident memory and peak (`Memory:` line; omitted on hosts that cannot report it — FastLED/fbuild#1785). |
 | `fbuild daemon stop` | Stop the daemon gracefully. |
 | `fbuild daemon restart` | Restart the daemon. |
@@ -443,6 +444,27 @@ Exclusive leases survive daemon restarts within the same cache root, and the sam
 rule then decides whether they still hold. A lease saved by an fbuild that did not
 record owners has none, and lasts until it is released or expires. A CLI that old
 cannot lease or take a board from a newer daemon; the refusal says to upgrade.
+
+#### Requiring a lease
+
+By default a board that nobody has leased can be used by anyone, and a single user
+with one board never needs a lease. On a machine that several agents share,
+`fbuild device require-lease on` refuses every operation that does not present the
+board's exclusive lease: deploy, reset, `fbuild monitor`, serial attach and write,
+the Python API, `fbuild debug` and `fbuild serial probe read`. The refusal prints
+the lease command to run. `fbuild uploadfs` takes its own lease. `fbuild port
+doctor` skips its check that a port can be opened.
+
+The setting belongs to the daemon's cache root, applies to all its clients at
+once, and survives daemon restarts. `--lease-wait` does not wait under it, because
+waiting does not give the caller a lease. A deploy that uses no serial port (a
+BOOTSEL volume, a debug probe) must present any active lease. A board is always
+checked under the exact port name that was given, so use the name that
+`fbuild device list` shows.
+
+This is a rule between cooperating programs, not access control. Anyone on the
+machine can turn it off, copy a lease id from `device status`, or open the port
+with another program. OTA updates over the network are not covered.
 
 Fail-fast is the default. `fbuild deploy --lease-wait <seconds>` instead joins a
 per-port FIFO queue: the deploy waits for the holder to release, then proceeds in

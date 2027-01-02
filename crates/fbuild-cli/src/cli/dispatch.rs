@@ -606,9 +606,10 @@ pub async fn async_main() {
             environment,
             no_flash,
             port,
+            lease_id,
         }) => {
             let project_dir = resolve_project_dir(project_dir, &top_level_project_dir);
-            run_debug(project_dir, environment, no_flash, port).await
+            run_debug(project_dir, environment, no_flash, port, lease_id).await
         }
         Some(Commands::Plotter {
             port,
@@ -931,7 +932,7 @@ pub async fn async_main() {
                 .await
             }
         }
-        Some(Commands::Serial { action }) => run_serial(action),
+        Some(Commands::Serial { action }) => run_serial(action).await,
         Some(Commands::Bringup(args)) => run_bringup(args),
         Some(Commands::Port { action }) => run_port(action),
         Some(Commands::Cache { action }) => run_cache(action),

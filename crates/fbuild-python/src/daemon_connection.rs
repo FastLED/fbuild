@@ -75,11 +75,17 @@ impl DaemonConnection {
         .success
     }
 
-    #[pyo3(signature = (port=None, baud_rate=None, timeout=None))]
-    fn monitor(&self, port: Option<String>, baud_rate: Option<u32>, timeout: Option<f64>) -> bool {
+    #[pyo3(signature = (port=None, baud_rate=None, timeout=None, lease_id=None))]
+    fn monitor(
+        &self,
+        port: Option<String>,
+        baud_rate: Option<u32>,
+        timeout: Option<f64>,
+        lease_id: Option<String>,
+    ) -> bool {
         send_op(
             &monitor_url(),
-            &self.monitor_request(port, baud_rate),
+            &self.monitor_request(port, baud_rate, lease_id),
             timeout.unwrap_or(1800.0),
         )
         .success
@@ -132,17 +138,18 @@ impl DaemonConnection {
     }
 
     /// Structured-result counterpart to `monitor()`. See `build_result()`.
-    #[pyo3(signature = (port=None, baud_rate=None, timeout=None))]
+    #[pyo3(signature = (port=None, baud_rate=None, timeout=None, lease_id=None))]
     fn monitor_result<'py>(
         &self,
         py: Python<'py>,
         port: Option<String>,
         baud_rate: Option<u32>,
         timeout: Option<f64>,
+        lease_id: Option<String>,
     ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         let outcome = send_op(
             &monitor_url(),
-            &self.monitor_request(port, baud_rate),
+            &self.monitor_request(port, baud_rate, lease_id),
             timeout.unwrap_or(1800.0),
         );
         outcome_to_pydict(py, &outcome)
@@ -191,7 +198,12 @@ impl DaemonConnection {
         }
     }
 
-    fn monitor_request(&self, port: Option<String>, baud_rate: Option<u32>) -> OpRequest {
+    pub(crate) fn monitor_request(
+        &self,
+        port: Option<String>,
+        baud_rate: Option<u32>,
+        lease_id: Option<String>,
+    ) -> OpRequest {
         OpRequest {
             project_dir: self.project_dir.clone(),
             environment: Some(self.environment.clone()),
@@ -202,7 +214,7 @@ impl DaemonConnection {
             skip_build: false,
             baud_rate,
             src_dir: None,
-            lease_id: None,
+            lease_id,
             lease_wait_ms: 0,
         }
     }

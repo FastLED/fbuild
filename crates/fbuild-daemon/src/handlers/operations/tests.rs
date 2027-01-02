@@ -269,6 +269,56 @@ mod device_lease_admission_tests {
         assert!(err.message().contains("reserved"), "{}", err.message());
     }
 
+    /// The `/api/monitor` route opens the port, which can reset the board, so
+    /// it is refused before it touches a board another workflow holds.
+    #[tokio::test]
+    async fn a_monitor_request_is_refused_on_a_leased_board() {
+        let (ctx, lease_id) = ctx_with_leased_device();
+        let request = |lease_id: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "project_dir": "/tmp/p", "port": PORT, "lease_id": lease_id
+            }))
+            .unwrap()
+        };
+        let (status, axum::Json(response)) = super::super::monitor::monitor(
+            axum::extract::State(Arc::clone(&ctx)),
+            axum::Json(request(None)),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+        assert!(response.message.contains(&lease_id), "{}", response.message);
+
+        // The holder passes the check and then fails on the port, which does
+        // not exist.
+        let (status, _) = super::super::monitor::monitor(
+            axum::extract::State(ctx),
+            axum::Json(request(Some(&lease_id))),
+        )
+        .await;
+        assert_ne!(status, axum::http::StatusCode::CONFLICT);
+    }
+
+    /// With the opt-in rule on, a reset on a board nobody leased never runs.
+    #[tokio::test]
+    async fn a_reset_needs_a_lease_when_the_machine_requires_one() {
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        let ctx = Arc::new(DaemonContext::new(8765, tx, "unknown".to_string()));
+        ctx.device_manager.insert_test_device(PORT);
+        ctx.device_manager.set_requires_lease(true).unwrap();
+        let request = serde_json::from_value(serde_json::json!({"port": PORT})).unwrap();
+        let (status, axum::Json(response)) =
+            super::super::reset::reset_with_runner(ctx, request, |_, _, _| {
+                panic!("an unleased board must not be reset")
+            })
+            .await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+        assert!(
+            response.message.contains("fbuild device lease"),
+            "{}",
+            response.message
+        );
+    }
+
     #[test]
     fn holder_deploys_and_resets_under_its_own_lease() {
         let (ctx, lease_id) = ctx_with_leased_device();

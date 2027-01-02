@@ -9,7 +9,7 @@ use crate::daemon_client::{
 };
 use crate::output;
 
-use super::args::DeviceAction;
+use super::args::{DeviceAction, OnOff};
 use super::lease_owner;
 
 #[expect(
@@ -175,6 +175,15 @@ pub async fn run_device(action: DeviceAction) -> fbuild_core::Result<()> {
                 return Err(refused(resp.message));
             }
             output::result(&resp.message);
+        }
+        DeviceAction::RequireLease { state } => {
+            let on = state.map(|state| matches!(state, OnOff::On));
+            let resp = client.device_policy(on).await?;
+            if !resp.success {
+                return Err(refused(resp.message));
+            }
+            let setting = if resp.require_lease { "on" } else { "off" };
+            output::result(format!("require-lease: {setting} ({})", resp.message));
         }
         DeviceAction::Take {
             port,

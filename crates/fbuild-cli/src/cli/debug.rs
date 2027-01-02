@@ -515,7 +515,7 @@ fn resolve_debug_port(
 // Orchestration
 // ---------------------------------------------------------------------
 
-/// `fbuild debug [project_dir] [-e env] [--no-flash] [--port <serial>]`
+/// `fbuild debug [project_dir] [-e env] [--no-flash] [--port <serial>] [--lease-id <id>]`
 ///
 /// The interactive `gdb` spawn at the end of this function is
 /// deliberately untested: it inherits the parent's stdio and hands
@@ -530,6 +530,7 @@ pub async fn run_debug(
     environment: Option<String>,
     no_flash: bool,
     port: Option<String>,
+    lease_id: Option<String>,
 ) -> Result<()> {
     // Linux: make attached boards openable without root (FastLED/fbuild#1621).
     super::udev_install::ensure_device_access();
@@ -554,7 +555,13 @@ pub async fn run_debug(
     if no_flash {
         output::progress("--no-flash: using the existing build without rebuilding/reflashing");
     } else {
-        flash_for_debug(&project_dir, &target.env_name, port.as_deref()).await?;
+        flash_for_debug(
+            &project_dir,
+            &target.env_name,
+            port.as_deref(),
+            lease_id.clone(),
+        )
+        .await?;
     }
 
     let elf_path = resolve_debug_elf(&project_path)?;
@@ -563,6 +570,7 @@ pub async fn run_debug(
     let ports = fbuild_serial::ports::available_ports()
         .map_err(|e| FbuildError::Other(format!("failed to enumerate serial ports: {e}")))?;
     let serial_port = resolve_debug_port(&ports, port)?;
+    super::device_admission::admit_direct_open(&serial_port, lease_id.as_deref()).await?;
     let serial_target = windows_gdb_serial_target(&serial_port);
 
     let mcu_config = fbuild_build::esp32::mcu_config::get_mcu_config(&target.mcu)
@@ -617,7 +625,12 @@ pub async fn run_debug(
     Ok(())
 }
 
-async fn flash_for_debug(project_dir: &str, env_name: &str, port: Option<&str>) -> Result<()> {
+async fn flash_for_debug(
+    project_dir: &str,
+    env_name: &str,
+    port: Option<&str>,
+    lease_id: Option<String>,
+) -> Result<()> {
     output::progress(format!(
         "Building and flashing '{}' (env={}) before attaching gdb...",
         project_dir, env_name
@@ -626,7 +639,7 @@ async fn flash_for_debug(project_dir: &str, env_name: &str, port: Option<&str>) 
         project_dir.to_string(),
         Some(env_name.to_string()),
         port.map(str::to_string),
-        None,
+        lease_id,
         None,
         None,
         None,

@@ -24,7 +24,7 @@ Operations: `POST /api/build`, `/api/deploy`, `/api/test-emu`, `/api/monitor`, `
 
 Management: `GET /health`, `/api/daemon/info`; `POST /api/daemon/shutdown`
 
-Devices: `POST /api/devices/list`, `/api/devices/{port}/lease`, `/release`, `/preempt`; `GET /api/devices/{port}/status`
+Devices: `POST /api/devices/list`, `/api/devices/{port}/lease`, `/release`, `/preempt`, `/admit`; `GET`/`POST /api/devices/policy`; `GET /api/devices/{port}/status`
 
 Locks: `GET /api/locks/status`; `POST /api/locks/clear`
 

@@ -5,8 +5,9 @@ use crate::device_manager::{
     DeviceLease, DeviceLeaseError, DeviceState, ExclusiveGrant, LeaseOwner, LeaseType,
 };
 use crate::models::{
-    DeviceInfo, DeviceLeaseConflict, DeviceLeaseInfo, DeviceLeaseRequest, DeviceLeaseResponse,
-    DeviceListResponse, DevicePreemptRequest, DevicePreemptResponse, DeviceReleaseRequest,
+    DeviceAdmitRequest, DeviceAdmitResponse, DeviceInfo, DeviceLeaseConflict, DeviceLeaseInfo,
+    DeviceLeaseRequest, DeviceLeaseResponse, DeviceListResponse, DevicePolicyRequest,
+    DevicePolicyResponse, DevicePreemptRequest, DevicePreemptResponse, DeviceReleaseRequest,
     DeviceReleaseResponse, DeviceStatusResponse,
 };
 use axum::Json;
@@ -166,6 +167,57 @@ pub async fn device_lease(
             message: err.message(),
             conflict: lease_conflict(&err),
         }),
+    }
+}
+
+/// POST /api/devices/{port}/admit — the check every daemon operation makes,
+/// for a command that opens the port in its own process.
+pub async fn device_admit(
+    state: State<Arc<DaemonContext>>,
+    Path(port): Path<String>,
+    Json(req): Json<DeviceAdmitRequest>,
+) -> Json<DeviceAdmitResponse> {
+    let admission = state
+        .admit_device_operation(&port, req.lease_id.as_deref())
+        .await;
+    Json(DeviceAdmitResponse {
+        success: admission.is_ok(),
+        message: match admission {
+            Ok(()) => format!("device '{port}' may be used"),
+            Err(error) => error.message(),
+        },
+    })
+}
+
+/// GET /api/devices/policy
+pub async fn device_policy(state: State<Arc<DaemonContext>>) -> Json<DevicePolicyResponse> {
+    Json(policy_response(&state, Ok(())))
+}
+
+/// POST /api/devices/policy
+pub async fn set_device_policy(
+    state: State<Arc<DaemonContext>>,
+    Json(req): Json<DevicePolicyRequest>,
+) -> Json<DevicePolicyResponse> {
+    let changed = state.device_manager.set_requires_lease(req.require_lease);
+    Json(policy_response(&state, changed))
+}
+
+fn policy_response(
+    ctx: &DaemonContext,
+    result: Result<(), DeviceLeaseError>,
+) -> DevicePolicyResponse {
+    let require_lease = ctx.device_manager.requires_lease();
+    DevicePolicyResponse {
+        success: result.is_ok(),
+        require_lease,
+        message: match result {
+            Ok(()) if require_lease => {
+                "a board may only be used under an exclusive lease".to_string()
+            }
+            Ok(()) => "a board may be used without a lease".to_string(),
+            Err(error) => error.message(),
+        },
     }
 }
 

@@ -302,6 +302,11 @@ impl DeviceManager {
         // the old name would report "unknown port" and admit the workflow
         // while the lease sits on the new one (FastLED/fbuild#1864 criterion 4).
         let mut current = self.follow_renumbered(port, client_id);
+        if self.requires_lease() {
+            // Only the holder may proceed, and waiting does not make the caller
+            // the holder.
+            return self.admit_operation(&current, lease_id).map(|()| 0);
+        }
         if self.poll_admission(&current, lease_id, None).is_admitted() {
             return Ok(0);
         }

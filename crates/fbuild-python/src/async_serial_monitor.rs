@@ -354,6 +354,7 @@ impl AsyncSerialMonitor {
         timeout: f64,
     ) -> PyResult<Bound<'py, PyAny>> {
         let port = self.port.clone();
+        let lease_id = self.lease_id.clone();
         let session_slot = self.session.clone();
         let lifecycle = self.lifecycle.clone();
         let cfg = self.config();
@@ -365,7 +366,7 @@ impl AsyncSerialMonitor {
             if let Some(session) = old {
                 session.close().await;
             }
-            let success = post_reset_request_async(port, board).await?;
+            let success = post_reset_request_async(port, board, lease_id).await?;
             if was_connected {
                 let new_session = SerialSession::connect(cfg).await.map_err(map_connect_err)?;
                 *session_slot.write().await = Some(Arc::new(new_session));
@@ -400,16 +401,23 @@ impl AsyncSerialMonitor {
 pub(crate) async fn post_reset_request_async(
     port: String,
     board: Option<String>,
+    lease_id: Option<String>,
 ) -> PyResult<bool> {
     #[derive(Serialize)]
     struct ResetPayload {
         port: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         board: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lease_id: Option<String>,
     }
 
     let url = format!("{}/api/reset", fbuild_paths::get_daemon_url());
-    let payload = ResetPayload { port, board };
+    let payload = ResetPayload {
+        port,
+        board,
+        lease_id,
+    };
 
     let resp = fbuild_core::http::client()
         .post(&url)

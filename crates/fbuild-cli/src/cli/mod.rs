@@ -35,6 +35,7 @@ pub mod debug;
 mod debug_gdb;
 pub mod deploy;
 pub mod device;
+mod device_admission;
 pub mod dispatch;
 pub mod doctor;
 pub mod fqbn_build_cmd;

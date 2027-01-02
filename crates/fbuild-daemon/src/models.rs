@@ -227,6 +227,10 @@ pub struct MonitorRequest {
     /// FastLED/fbuild#532.
     #[serde(default)]
     pub auto_recover_from_download_mode: bool,
+    /// Exclusive device-lease id the caller holds. Opening the port can reset
+    /// the board, so a monitor without it is refused on a leased port.
+    #[serde(default)]
+    pub lease_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -517,6 +521,34 @@ pub struct DeviceLeaseConflict {
     pub device_id: String,
     pub description: String,
     pub holder: DeviceLeaseInfo,
+}
+
+/// POST /api/devices/{port}/admit request: may this caller open the port?
+#[derive(Debug, Deserialize)]
+pub struct DeviceAdmitRequest {
+    pub lease_id: Option<String>,
+}
+
+/// POST /api/devices/{port}/admit response.
+#[derive(Debug, Serialize)]
+pub struct DeviceAdmitResponse {
+    pub success: bool,
+    pub message: String,
+}
+
+/// POST /api/devices/policy request.
+#[derive(Debug, Deserialize)]
+pub struct DevicePolicyRequest {
+    pub require_lease: bool,
+}
+
+/// GET and POST /api/devices/policy response.
+#[derive(Debug, Serialize)]
+pub struct DevicePolicyResponse {
+    pub success: bool,
+    /// The rule in force after the request.
+    pub require_lease: bool,
+    pub message: String,
 }
 
 /// POST /api/devices/{port}/release request.
