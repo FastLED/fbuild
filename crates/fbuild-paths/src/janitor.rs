@@ -3,6 +3,10 @@
 //! derived caches under the cache root (`core`, `framework-libs`,
 //! `include-farms`, `tu-durations`) that each owner writes and no pass evicts.
 //!
+//! Wheel-build targets are also bounded by total size ([`WHEEL_STORE_CAP_BYTES`]):
+//! the oldest alive trees go until the store fits, so one warm target per
+//! checkout ever created no longer adds up forever.
+//!
 //! Doubt keeps. A tree that cannot be dated in full (unreadable, a symlink,
 //! over the scan budget) stays, and so does a target cargo holds a lock on.
 
@@ -86,11 +90,38 @@ pub fn sweep_derived(store: &Path, now: SystemTime, keep_going: &dyn Fn() -> boo
     removed
 }
 
+/// Total bytes the wheel-build store may hold before this pass evicts targets
+/// that are alive and dated (FastLED/fbuild#2780, "cap `wheel-build` by total
+/// size"). A release target dir measured 4.7-5.1 GB on this host, so this holds
+/// about six of them: a checkout still being built costs a full rebuild to
+/// recreate, and one that has sat behind six newer trees has not been built in
+/// a long while.
+pub const WHEEL_STORE_CAP_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
 /// Remove wheel-build targets whose checkout is gone, or that nothing has
-/// written to for [`DEFAULT_IDLE_DAYS`] whether or not it still exists.
+/// written to for [`DEFAULT_IDLE_DAYS`] whether or not it still exists; then
+/// evict the oldest survivors until the store is back under
+/// [`WHEEL_STORE_CAP_BYTES`].
 pub fn sweep_wheel_targets(store: &Path, now: SystemTime, keep_going: &dyn Fn() -> bool) -> usize {
+    sweep_wheel_targets_with_cap(store, WHEEL_STORE_CAP_BYTES, now, keep_going)
+}
+
+/// [`sweep_wheel_targets`] with an explicit cap, so a test can exercise the
+/// eviction without seeding [`WHEEL_STORE_CAP_BYTES`] of files.
+///
+/// The cap only ever reaches a target the walk dated and did not call dead: a
+/// tree that cannot be dated is kept, and so is one cargo holds a lock on, so a
+/// wheel build in progress never loses its tree.
+pub fn sweep_wheel_targets_with_cap(
+    store: &Path,
+    cap: u64,
+    now: SystemTime,
+    keep_going: &dyn Fn() -> bool,
+) -> usize {
     let cutoff = now.checked_sub(DAY.mul_f64(DEFAULT_IDLE_DAYS));
     let mut removed = 0;
+    let mut survivors: Vec<Survivor> = Vec::new();
+    let mut total = 0u64;
     for (path, kind) in children(store) {
         if !keep_going() {
             break;
@@ -101,12 +132,63 @@ pub fn sweep_wheel_targets(store: &Path, now: SystemTime, keep_going: &dyn Fn() 
         let Some(scan) = scan_tree(path.as_path(), SCAN_BUDGET) else {
             continue;
         };
+        total = total.saturating_add(scan.bytes);
         let owner_gone = wheel_targets::recorded_owner(path.as_path())
             .is_some_and(|owner| !Path::new(&owner).exists());
         let idle = cutoff.is_some_and(|cutoff| scan.newest < cutoff);
         if (owner_gone || idle) && remove_unlocked_target(path.as_path()) {
             tracing::info!("janitor: removed {}", path.display());
             removed += 1;
+            total -= scan.bytes;
+            continue;
+        }
+        survivors.push(Survivor {
+            path,
+            bytes: scan.bytes,
+            newest: scan.newest,
+        });
+    }
+    removed + evict_over_cap(&survivors, total, cap, keep_going)
+}
+
+/// A target that survived the idle pass, with what the cap needs to rank it.
+struct Survivor {
+    path: NormalizedPath,
+    bytes: u64,
+    newest: SystemTime,
+}
+
+/// Evict the oldest of `survivors` until `total` fits `cap`.
+///
+/// Oldest-first is the whole point: the store is a cache of warm cargo target
+/// dirs, so the tree written least recently is the one least likely to be built
+/// again. A target cargo holds a lock on is skipped and stays over the cap --
+/// an in-progress build outranks the ceiling.
+fn evict_over_cap(
+    survivors: &[Survivor],
+    total: u64,
+    cap: u64,
+    keep_going: &dyn Fn() -> bool,
+) -> usize {
+    if total <= cap {
+        return 0;
+    }
+    let mut order: Vec<&Survivor> = survivors.iter().collect();
+    order.sort_by(|left, right| {
+        left.newest
+            .cmp(&right.newest)
+            .then_with(|| left.path.as_path().cmp(right.path.as_path()))
+    });
+    let mut over = total;
+    let mut removed = 0;
+    for survivor in order {
+        if over <= cap || !keep_going() {
+            break;
+        }
+        if remove_unlocked_target(survivor.path.as_path()) {
+            tracing::info!("janitor: removed {} (over cap)", survivor.path.display());
+            removed += 1;
+            over -= survivor.bytes;
         }
     }
     removed
