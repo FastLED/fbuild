@@ -64,6 +64,7 @@ def run_cross_clippy() -> None:
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
     threads = load_aware_test_threads(len(os.sched_getaffinity(0)), os.getloadavg()[0])
+    # soldr-lint-ci: allow managed-build-defaults -- scaled to the load of a shared host
     env = {**os.environ, "CARGO_BUILD_JOBS": str(threads)}
     # These checks type-check abi3 targets without linking or running the
     # embedded Python tests. The Ubuntu lane runs those with real CPython.

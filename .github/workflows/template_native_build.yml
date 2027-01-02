@@ -141,7 +141,9 @@ jobs:
       # Six cold release lanes run concurrently on two-core hosted runners.
       # Bound rustc and soldr concurrency so cross-target codegen stays within
       # the runner memory limit instead of being killed by the host.
+      # soldr-lint-ci: allow managed-build-defaults -- two-core runners run out of memory
       CARGO_BUILD_JOBS: "1"
+      # soldr-lint-ci: allow managed-build-defaults -- two-core runners run out of memory
       SOLDR_JOBS: "1"
       # cargo-zigbuild clears generic CFLAGS while constructing a cross-target
       # environment. Use cc-rs's target-specific variables so the vendored
@@ -349,6 +351,7 @@ jobs:
           fi
           echo "Debug sidecars (.$ext) missing; relinking fbuild-cli/fbuild-daemon without the compile cache"
           soldr cargo clean --profile "$CARGO_PROFILE_NAME" --target "$TARGET" -p fbuild-cli -p fbuild-daemon
+          # soldr-lint-ci: allow managed-build-defaults -- cached links do not write the debug sidecars
           soldr --no-cache build --profile "$CARGO_PROFILE_NAME" --target "$TARGET" \
             -p fbuild-cli \
             -p fbuild-daemon

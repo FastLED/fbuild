@@ -90,4 +90,5 @@ jobs:
         # --no-cache: a single-file rustc probe gains nothing from the compile
         # cache, and the cached route fails on current soldr ("rustc primary
         # output was not found").
+        # soldr-lint-ci: allow managed-build-defaults -- single-file probe; the cached route fails
         run: soldr --no-cache rustc --edition 2021 -D warnings --crate-type lib --emit metadata ci/fixtures/platform_boundary/research_red_pass.rs
