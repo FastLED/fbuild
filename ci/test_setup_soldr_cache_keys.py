@@ -469,7 +469,7 @@ class SetupSoldrWrapperTests(unittest.TestCase):
             str(steps[0].get("uses", "")),
             # Canary (not for merge): also accept the exact setup-soldr pin.
             r"^(forge-ci/setup-soldr@v\d+"
-            r"|zackees/setup-soldr@bf6256d933217f3db0dabc5344acd5ccde99e181)$",
+            r"|zackees/setup-soldr@3d18edf44d3da21abb3878583c20ee97f9070e9a)$",
             "the wrapper owns the single channel reference (#2123 moved the "
             "exact-SHA pins to @v0); a second reference is per-workflow drift",
         )
