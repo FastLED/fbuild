@@ -314,10 +314,10 @@ mod tests {
         if !fbuild_core::platform::host::is_linux() {
             return;
         }
-        let cache_root = crate::temp_subdir(&format!(
-            "fbuild-service-def-cache-root-{}",
-            std::process::id()
-        ));
+        // A throwaway root: `temp_subdir` would create the path under the
+        // real fbuild temp root and leave it there (FastLED/fbuild#2780).
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache_root = dir.path().join("service-def-cache-root");
         let fallback = cache_root.join("running-process").join("services");
         assert_eq!(
             platform_service_definition_dir_from(None, None, || fallback.clone()),
@@ -367,7 +367,8 @@ mod tests {
 
     #[test]
     fn cache_roots_respect_fbuild_cache_dir_as_artifact_owner() {
-        let cache_root = crate::temp_subdir(&format!("fbuild-cache-roots-{}", std::process::id()));
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache_root = dir.path().join("cache-roots");
         let runtime = PathBuf::from("/opt/fbuild/bin");
         let fbuild_root = PathBuf::from("/home/test")
             .join(crate::FBUILD_DIR_NAME)
@@ -386,8 +387,8 @@ mod tests {
 
     #[test]
     fn cache_roots_keep_artifacts_stable_across_runtime_dirs() {
-        let cache_root =
-            crate::temp_subdir(&format!("fbuild-cache-roots-stable-{}", std::process::id()));
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache_root = dir.path().join("cache-roots-stable");
         let fbuild_root = PathBuf::from("/home/test")
             .join(crate::FBUILD_DIR_NAME)
             .join("prod");
