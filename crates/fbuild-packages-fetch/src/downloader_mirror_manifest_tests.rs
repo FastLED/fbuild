@@ -480,6 +480,7 @@ async fn mirror_then_primary(
         urls: vec![primary, mirror],
         order: vec![1, 0],
         mirror_sha256: Some(sha.to_string()),
+        host_cache: None,
     };
     (candidates, mirror_hits, primary_hits)
 }
@@ -581,6 +582,7 @@ async fn all_mirrors_rejected_and_primary_down_reports_the_primary() {
         urls: vec![primary.clone(), mirror],
         order: vec![1, 0],
         mirror_sha256: Some(HELLO_SHA.to_string()),
+        host_cache: None,
     };
     let err = get_from_candidates(&test_client(), &c, FAST_RETRY_TIMING)
         .await

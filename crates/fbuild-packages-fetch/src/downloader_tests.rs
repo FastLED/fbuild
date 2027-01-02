@@ -113,7 +113,7 @@ pub(super) async fn run_flaky_server(
 /// to comfortably exceed `FAST_RETRY_TIMING.chunk_read_timeout`.
 const STALL_DURATION: Duration = Duration::from_secs(30);
 
-async fn run_stalling_server(request_count: std::sync::Arc<AtomicUsize>) -> u16 {
+pub(super) async fn run_stalling_server(request_count: std::sync::Arc<AtomicUsize>) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -669,6 +669,7 @@ async fn streaming_download_gives_up_when_the_server_ignores_range() {
 /// that was about to reach `accept()` — leaving `request_count` short of
 /// 5. Real durations remove the race entirely (FastLED/fbuild#1222).
 pub(super) const FAST_RETRY_TIMING: RetryTiming = RetryTiming {
+    host_cache: false,
     chunk_read_timeout: Duration::from_millis(150),
     max_attempts: 5,
     max_wait: Duration::from_secs(1),

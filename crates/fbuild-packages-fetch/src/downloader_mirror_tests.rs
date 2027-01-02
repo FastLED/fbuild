@@ -710,6 +710,7 @@ async fn circuit_breaker_skips_mirror_after_three_consecutive_failures() {
         ],
         order: vec![1, 0],
         mirror_sha256: None,
+        host_cache: None,
     };
     for _ in 0..CIRCUIT_BREAKER_THRESHOLD {
         let bytes =
@@ -808,6 +809,7 @@ async fn tripped_mirror_is_last_resort_when_vendor_fails() {
         ],
         order: vec![0, 1],
         mirror_sha256: None,
+        host_cache: None,
     };
     let breaker = MirrorCircuitBreaker::with_cooldown(Duration::from_secs(600));
     let timing = RetryTiming {

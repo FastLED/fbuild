@@ -53,6 +53,8 @@ pub(super) const REPORT_INTERVAL: Duration = Duration::from_secs(15);
 /// (FastLED/fbuild#1222).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RetryTiming {
+    /// Host cache gets one request, even if the interrupted body made progress.
+    pub(super) host_cache: bool,
     pub(super) chunk_read_timeout: Duration,
     pub(super) backoffs: &'static [Duration],
     /// Attempts before giving up. When streaming this is the budget of
@@ -80,6 +82,7 @@ pub(super) struct RetryTiming {
 
 impl RetryTiming {
     pub(super) const PRODUCTION: Self = Self {
+        host_cache: false,
         chunk_read_timeout: CHUNK_READ_TIMEOUT,
         backoffs: RETRY_BACKOFFS,
         max_attempts: MAX_ATTEMPTS,
